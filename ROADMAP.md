@@ -1704,19 +1704,37 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
             notes, profile read) + live gate — committed `7e07871` (Part A) + Part B; live gate passed
             2026-11-24
       - [ ] **M5** live research gate (precondition done 2026-11-23: Anton added this repository's
-            `.claude/settings.json` deny rule on `mcp__orcastudio__*`, M4 amendment item 1; M4c done) — a real GOAT → Opt+Freq → SP chain driven from a research folder
+            `.claude/settings.json` deny rule on `mcp__orcastudio__*`, M4 amendment item 1; M4c done) — a real GOAT → Opt+Freq → SP chain driven from a research folder; keep a plain
+            metrics journal through it (human interventions, compute cost from the audit log and
+            jobs, false acceptances marked by Anton at the chemistry gate, recoveries)
       - **Candidates after M5** (from the external review of 2026-11-24, `wiki/log.md`; ideas only,
         no code taken). Pick by what M5 actually shows; each design fork gets its ADR first.
-        - [ ] **Computed verdicts, not narrated ones** (rule #9 for the agent; the failure modes
-              El Agente Quntur reports, arXiv 2602.04850): a TS verdict (exactly one imaginary mode,
-              and that mode moves the forming/breaking bond, not a rotor; `get_results` already gives
-              `imaginary_count`); structure identity (aligned RMSD with atom order, plus multiplicity
-              and energy) so two optimized copies of one minimum are recognised as one; NEB endpoint
-              check (same atom order, aligned)
-        - [ ] **The hypothesis as an object** (after ARCHE / Arche-Harness, non-commercial licence —
-              the idea only): a group carries the hypothesis text, its prediction (e.g.
-              ΔG‡(A) < ΔG‡(B)), a status, and the jobs that count as its evidence, so "why do we
-              believe A wins" is a chain hypothesis → job → verified result
+        - [ ] **Scientific Validator — ADR-028, designed right after M5** (order: Anton, 2026-11-24;
+              rule #9 for the agent; the failure modes El Agente Quntur reports, arXiv 2602.04850).
+              Proposed scope (the orchestrator's, not yet accepted): a layer of its own above execution
+              validity (rule #6) and numerical validity, returning structured evidence, not a pass/fail
+              bit. Proposed P0 set: **structure equivalence** (fixed order + bond graph first, symmetric
+              permutations later — the base of the IRC/conformer/NEB checks), **stationary point**
+              (`get_results` already gives `imaginary_count`), **energy comparability** (over the method
+              signature, `src-tauri/src/mcp/signature.rs` / `src/reactions/compare.ts`), **reaction
+              balance** (atoms, charge), **NEB endpoint readiness**, **reaction mode** (the imaginary mode
+              against expected bond changes from a reaction definition the app stores — **to be built**,
+              today `reactions` holds only a name; never supplied by the agent). The `.hess` mode
+              convention is already settled (Cartesian, not mass-weighted, `$atoms` in Bohr —
+              `wiki/orca/parse-sources.md`); the overlap metric itself is new. Reuse, not rebuild: the
+              displaced-endpoint connectivity check `connectivityVerdict` and `reactionCoordinateChanges`
+              (`src/spectrum/mode.ts`), `buildConnectivityChildren` (`src/scene/connectivity.ts`),
+              `wiki/orca/connectivity.md`. Proposed P1: IRC connectivity (no reader of ORCA's IRC output
+              yet, probe first), spin contamination, thermochemistry (qRRHO), conformer uniqueness
+        - [ ] **The hypothesis as an entity** (after ARCHE / Arche-Harness, non-commercial licence —
+              the idea only): standalone, many-to-many with jobs/groups; text, prediction (e.g.
+              ΔG‡(A) < ΔG‡(B)), status `untested | supported | contradicted | inconclusive` (never
+              "proven" — evidence holds within a model); its evidence is a validator verdict with the
+              validator's version, so "why do we believe A wins" is hypothesis → evidence → verified
+              result. The full research graph (question → conclusion) is not built yet
+        - [ ] **Autonomy only on measured grounds**: any widening of the grant (CPU-hours, method
+              allowlist, molecule size) is its own ADR, justified by the metrics kept from M5
+              (interventions, false acceptance rate), not by impression
         - [ ] **The screening cascade as a protocol** (OpenEvolve's cascade evaluation): xtb/GOAT →
               r²SCAN-3c → DFT, a cheap tier gating the expensive one; written as guidance for the
               research session (a skill from `wiki/orca/`), not as new code
