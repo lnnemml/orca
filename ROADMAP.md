@@ -1705,6 +1705,21 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
             2026-11-24
       - [ ] **M5** live research gate (precondition done 2026-11-23: Anton added this repository's
             `.claude/settings.json` deny rule on `mcp__orcastudio__*`, M4 amendment item 1; M4c done) — a real GOAT → Opt+Freq → SP chain driven from a research folder
+      - **Candidates after M5** (from the external review of 2026-11-24, `wiki/log.md`; ideas only,
+        no code taken). Pick by what M5 actually shows; each design fork gets its ADR first.
+        - [ ] **Computed verdicts, not narrated ones** (rule #9 for the agent; the failure modes
+              El Agente Quntur reports, arXiv 2602.04850): a TS verdict (exactly one imaginary mode,
+              and that mode moves the forming/breaking bond, not a rotor; `get_results` already gives
+              `imaginary_count`); structure identity (aligned RMSD with atom order, plus multiplicity
+              and energy) so two optimized copies of one minimum are recognised as one; NEB endpoint
+              check (same atom order, aligned)
+        - [ ] **The hypothesis as an object** (after ARCHE / Arche-Harness, non-commercial licence —
+              the idea only): a group carries the hypothesis text, its prediction (e.g.
+              ΔG‡(A) < ΔG‡(B)), a status, and the jobs that count as its evidence, so "why do we
+              believe A wins" is a chain hypothesis → job → verified result
+        - [ ] **The screening cascade as a protocol** (OpenEvolve's cascade evaluation): xtb/GOAT →
+              r²SCAN-3c → DFT, a cheap tier gating the expensive one; written as guidance for the
+              research session (a skill from `wiki/orca/`), not as new code
 - [ ] TS refinement automation: scan maximum → OptTS → Freq → ΔG‡ pipeline
       (if not completed in Phase 4.5)
 

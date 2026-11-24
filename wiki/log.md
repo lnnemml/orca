@@ -14391,3 +14391,10 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
   - **Not exercised live:** a not-run-target profile, a deleted profile, and the unread state. These are covered by unit tests and controls.
 - **M4c is complete:** ROADMAP M4c `[x]`.
 - **Next:** M5, the live research gate. The research session recreates its GOAT drafts, which now keep their target.
+
+## [2026-11-24] ingest | External review for agentic research: Quntur, Arche-Harness, OpenEvolve
+- Read (ideas only, no code taken): El Agente Quntur (arXiv 2602.04850v3, Aspuru-Guzik group; a hierarchical ORCA 6.0 agent on Claude Opus 4.5, 90.5/100 vs Claude Code + skills 61.7 on 17 expert-graded tasks, ~4× fewer tokens; closed code); Arche-Harness (ARCHE, competing mechanistic hypotheses per isolated session, `VerifiedEvidenceRecord`, bounded repairs; Academic and Non-Commercial licence, patents filed); OpenEvolve (AlphaEvolve-style program evolution, Apache-2.0; cascade evaluation).
+- What OrcaStudio already has: human choice before compute (the PROPOSED draft + Run), a job budget (`max_jobs` in the grant), read tools apart from spend tools, structured facts instead of raw output (the Rust readers) — the last being the likely source of Quntur's margin over Claude Code.
+- Quntur's stated failures are geometric and checkable: TS results "likely incorrect", two optimized triplets not recognised as identical, NEB endpoints aligned by hand, overconfidence.
+- Not taken: a many-agent hierarchy, unattended repair, an evolutionary loop (one evaluation here is an hours-long DFT run).
+- Anton's decision: record three candidates in ROADMAP after M5 (computed TS/identity/NEB-endpoint verdicts; the hypothesis as an object on a group; the xtb → r²SCAN-3c → DFT cascade as a protocol), picked by what M5 shows.
