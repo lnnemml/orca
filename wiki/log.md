@@ -14404,3 +14404,23 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
 - Anton decided the order: **M5 first**, with a plain metrics journal (human interventions; compute cost from the `mcp_audit` table and the jobs' times; false acceptances marked by Anton at the chemistry gate; recoveries). **ADR-028 (Scientific Validator) right after M5**, shaped by where Claude actually erred.
 - Proposed by the orchestrator, recorded in ROADMAP as candidate scope, **not accepted**: expected bond changes come from a reaction definition the app stores (to be built; `reactions` holds only a name today), never from the agent; energy comparability and reaction balance in P0, IRC connectivity in P1 (no reader of ORCA's IRC output yet); structure equivalence as the base of the other checks; reuse of `connectivityVerdict` / `reactionCoordinateChanges` (`src/spectrum/mode.ts`). The `.hess` mode convention needs no new probe — it is settled in `wiki/orca/parse-sources.md` (Cartesian, not mass-weighted; `$atoms` in Bohr).
 - Also proposed, not accepted: the hypothesis as a standalone entity, many-to-many with jobs, status `untested | supported | contradicted | inconclusive`, its evidence a validator verdict with the validator's version; any widening of the grant only by its own ADR, on M5's measured metrics.
+
+## [2026-11-24] fix | UI-process heap aborts: tao's `Rc` cloned off the main thread (vendored tao patch)
+- **Symptom:** six glibc aborts (`malloc_printerr`, size class 0x50) in the UI process during the SP
+  batch; the WebKitGTK 2.52.6 upgrade did not stop them (crash #6, core 134930).
+- **Cause, proven from core 134930:** the live `tao::EventLoop`'s `windows`
+  `Rc<RefCell<HashSet<WindowId>>>` (a 72-byte RcBox) points to the corrupted **free** chunk. Its
+  `strong` count, at offset 0, was incremented after the free: `fd …aea0 → …aea6`.
+  - tauri-runtime-wry 2.11.4 clones that target inside `Context` on any thread, under `unsafe impl
+    Send`. That covers every `AppHandle`/`Webview` clone and every `emit` from the poller, the local
+    backend and MCP.
+  - A lost update frees the box while the event loop still holds it.
+  - The earlier WebKit attribution was the chunk's last occupant, not the writer.
+- **Fix:** `vendor/tao` (tao 0.35.3) with `windows: Arc<…>`, wired by `[patch.crates-io]` in the root
+  `Cargo.toml`. `[workspace] exclude = ["vendor"]` keeps it out of `cargo test --workspace`.
+- **Checks:**
+  - Negative control: a standalone `Rc`-under-`unsafe Send` program aborts the heap in 3/3 runs; `Arc` ends with count 1 in 3/3.
+  - The patched build compiles. tao keeps its 3 pre-existing deprecation warnings, which are no longer lint-capped.
+  - A 21-second isolated smoke run had no panic.
+- **Upstream:** tao 0.37.3 and tauri-runtime-wry 2.12.5 are still unfixed (tauri-apps/tauri#16639). Drop the patch when that issue's fix ships.
+- **Not done:** the verifier CODE run, Anton's live gate (an SP-batch-sized event load on the patched build), and the commit. See `wiki/debugging/025`.

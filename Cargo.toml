@@ -12,4 +12,14 @@
 # workspace-aware, but that path cannot be exercised headless here.
 [workspace]
 members = ["src-tauri", "orcastudio-core"]
+# vendor/ holds patched third-party crates; path dependencies inside the workspace would
+# otherwise become members (and their tests would run under `cargo test --workspace`).
+exclude = ["vendor"]
 resolver = "2"
+
+# tao 0.35.3 with one change: `EventLoopWindowTarget::windows` is an `Arc`, not an `Rc`.
+# tauri-runtime-wry clones that target off the main thread, the non-atomic count loses
+# updates, and the freed box is then written to — the glibc heap aborts of 2026-11-24
+# (wiki/debugging/025). Drop this patch once tao/tauri ship the fix (tauri-apps/tauri#16639).
+[patch.crates-io]
+tao = { path = "vendor/tao" }
