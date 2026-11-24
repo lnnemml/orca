@@ -14398,3 +14398,23 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
 - Quntur's stated failures are geometric and checkable: TS results "likely incorrect", two optimized triplets not recognised as identical, NEB endpoints aligned by hand, overconfidence.
 - Not taken: a many-agent hierarchy, unattended repair, an evolutionary loop (one evaluation here is an hours-long DFT run).
 - Anton's decision: record three candidates in ROADMAP after M5 (computed TS/identity/NEB-endpoint verdicts; the hypothesis as an object on a group; the xtb → r²SCAN-3c → DFT cascade as a protocol), picked by what M5 shows.
+
+## [2026-11-24] fix | UI-process heap aborts: tao's `Rc` cloned off the main thread (vendored tao patch)
+- **Symptom:** six glibc aborts (`malloc_printerr`, size class 0x50) in the UI process during the SP
+  batch; the WebKitGTK 2.52.6 upgrade did not stop them (crash #6, core 134930).
+- **Cause, proven from core 134930:** the live `tao::EventLoop`'s `windows`
+  `Rc<RefCell<HashSet<WindowId>>>` (a 72-byte RcBox) points to the corrupted **free** chunk. Its
+  `strong` count, at offset 0, was incremented after the free: `fd …aea0 → …aea6`.
+  - tauri-runtime-wry 2.11.4 clones that target inside `Context` on any thread, under `unsafe impl
+    Send`. That covers every `AppHandle`/`Webview` clone and every `emit` from the poller, the local
+    backend and MCP.
+  - A lost update frees the box while the event loop still holds it.
+  - The earlier WebKit attribution was the chunk's last occupant, not the writer.
+- **Fix:** `vendor/tao` (tao 0.35.3) with `windows: Arc<…>`, wired by `[patch.crates-io]` in the root
+  `Cargo.toml`. `[workspace] exclude = ["vendor"]` keeps it out of `cargo test --workspace`.
+- **Checks:**
+  - Negative control: a standalone `Rc`-under-`unsafe Send` program aborts the heap in 3/3 runs; `Arc` ends with count 1 in 3/3.
+  - The patched build compiles. tao keeps its 3 pre-existing deprecation warnings, which are no longer lint-capped.
+  - A 21-second isolated smoke run had no panic.
+- **Upstream:** tao 0.37.3 and tauri-runtime-wry 2.12.5 are still unfixed (tauri-apps/tauri#16639). Drop the patch when that issue's fix ships.
+- **Not done:** the verifier CODE run, Anton's live gate (an SP-batch-sized event load on the patched build), and the commit. See `wiki/debugging/025`.
