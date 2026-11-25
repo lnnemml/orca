@@ -14424,3 +14424,54 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
   - A 21-second isolated smoke run had no panic.
 - **Upstream:** tao 0.37.3 and tauri-runtime-wry 2.12.5 are still unfixed (tauri-apps/tauri#16639). Drop the patch when that issue's fix ships.
 - **Not done:** the verifier CODE run, Anton's live gate (an SP-batch-sized event load on the patched build), and the commit. See `wiki/debugging/025`.
+
+## [2026-11-25] feat | Mode frame export — Part A (pure exporter)
+- **Decision (Anton, 2026-11-25):** export the geometry of a normal-mode frame — the frame the viewer shows
+  plus the ±A turning points; the comment line records the mode number, ν and the signed displacement.
+- **Landed (Part A, frontend only, pure):** `src/spectrum/mode-export.ts` — `modeFrameExportXyz`,
+  `modeTurningPointXyz`, `modeTableLabel`, `modeExportStem`, `verifyModeFrameXyz`. Coordinates come from
+  the viewer's own `modeFrameXyz`. `#` is the frequency table's ordinal among real modes (not
+  `modeIndex + 1`; imaginary modes have none → `i<k>`). Buttons (Part B) not wired.
+- **Post-condition (rule #9):** atom count and element order; recomputed max displacement = stated
+  (1e-6 Å); direction sign; per-atom `eq + (stated/vmax)·v`.
+- **Tests:** `src/spectrum/mode-export.test.ts`, 17 tests; whole `src/spectrum` 75 pass; `tsc --noEmit` clean.
+  Negative controls run and reverted: (a) `/vmax` dropped in `modeFrameCoords` → 8 tests red, e.g.
+  `written max atomic displacement 0.129746 Å ≠ stated 0.180000 Å`; (b) first C/H rows swapped in the
+  exporter → 6 red (`atom 0 is H, expected C (element order changed)`); (c) an atom dropped → 6 red
+  (`32 atom rows, expected 33`). Permanent controls on `verifyModeFrameXyz` (wrong scale, ×1.889, sign
+  flip, swapped atoms, permuted mode vectors, dropped atom).
+- **Not done:** Part B (buttons, `saveText`, passing the job title into `ModeAnimator`), verifier CODE run, live gate.
+
+## [2026-11-25] feat | Mode frame export — Part B (buttons)
+- **Landed:** `frame .xyz` / `+A .xyz` / `−A .xyz` in `ModeAnimator`'s `.mode-controls`, saved via
+  `saveText(exportName(jobTitle, modeExportStem(label, kind), "xyz"), …)`. `ModeAnimator` gained `jobTitle` and
+  `modeLabel`; `IrSpectrumPanel` passes the job title and `modeTableLabel(selected, f.frequencies_cm)`
+  (the only `<ModeAnimator` caller).
+- **Rules:** `frame .xyz` is enabled only while paused (the viewer's frame and the click cannot be a timer tick
+  apart); it reads the current render's `phaseStep`/`amplitude`. ±A are always enabled. A post-condition or
+  write failure shows an inline `banner err` and `console.error("[export]")`; a cancelled save shows nothing.
+  Verifier LOW 1 fixed: the `mode-export.ts` header now lists the per-atom check.
+- **Tests:** `src/spectrum/ModeAnimator.export.test.tsx` (jsdom, `saveText` and the viewer mocked; the viewer
+  mock prints its xyz so the file is compared with what is on screen), 6 tests. Full vitest 108 files passed,
+  1 skipped; 1566 tests passed, 2 skipped; `tsc --noEmit` clean.
+- **Negative controls (run, red, reverted):** (a) frame exports phase 0.25 → the frame test fails
+  (`expected [ …(33) ] to deeply equal [ …(33) ]`); (b) `disabled={false}` → the disabled test fails
+  (`expected false to be true`); (c) error swallowed → both error-display tests fail
+  (`Unable to find an element with the text: /Export failed: …/`).
+- **Not done:** Anton's live WebKitGTK gate; the verifier CODE run on Part B; the commit.
+
+## [2026-11-25] fix | Mode frame export — verifier findings
+- **Panel label wiring is now tested** (`src/spectrum/IrSpectrumPanel.export.test.tsx`, jsdom): a real mode is
+  saved under the table row's `#` (read from the row's first cell, and derived independently as `index − 6 zero
+  modes + 1`), not `modeIndex + 1`; an imaginary mode as `i1`.
+- **A mode switch clears the export banner**, and an export that settles after the mode changed is ignored (a
+  `currentModeRef` compared after the await), so a late failure never appears under another mode.
+- **The label cannot crash a render:** the panel calls `modeLabelOrColumn`, which falls back to `col<modeIndex>`
+  (the raw `.hess` column, visibly not a table `#`; exports stay enabled) instead of throwing — there is no ErrorBoundary.
+- **Wiki:** the Export section's "Where the buttons live" lists the three mode buttons.
+- **Tests:** full vitest 109 files passed, 1 skipped; 1571 tests passed, 2 skipped; `tsc --noEmit` clean.
+- **Negative controls (run, red, reverted):** (1) `modeLabel={String(selected + 1)}` in the panel → both panel
+  tests fail (`expected '…-mode-85-plusA.xyz' to be '…-mode-79-plusA.xyz'`; `'…-mode-7-minusA.xyz'` vs `'…-mode-i1-minusA.xyz'`);
+  (2) `setExportError(null)` removed from the `[modeIndex]` effect → the switch test fails
+  (`expected <div class="banner err"> to be null`); (3) the stale-settle guard removed → the late-failure test fails
+  (same assertion).

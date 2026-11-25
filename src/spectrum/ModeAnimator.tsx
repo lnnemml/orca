@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { MoleculeViewer, type Representation } from "../viewer/MoleculeViewer";
 import { RepresentationToggle } from "../viewer/RepresentationToggle";
 import { elementsAgree, frameToXyz } from "../trajectory/frame";
+import { saveText, exportName } from "../export/save";
 import {
   modeDisplacements,
   modeFrameXyz,
@@ -16,6 +17,12 @@ import {
   PHASE_FRAMES,
   MIN_SAFE_DISTANCE_ANGSTROM,
 } from "./mode";
+import {
+  modeFrameExportXyz,
+  modeTurningPointXyz,
+  modeExportStem,
+  type ModeExportKind,
+} from "./mode-export";
 
 /**
  * Normal-mode animation (unit 3.12, made chemically honest in unit 3.13). Click a
@@ -59,6 +66,11 @@ interface ModeAnimatorProps {
   modeIndex: number;
   /** The mode's signed wavenumber (cm⁻¹) — negative ⇒ imaginary (reaction coordinate). */
   frequencyCm: number;
+  /** The job's title — the comment line's prefix and the export file-name base. */
+  jobTitle: string;
+  /** The number the frequency table shows for this mode (`modeTableLabel`) — it labels
+   * the exported file, never `modeIndex + 1` (the table skips zero/imaginary modes). */
+  modeLabel: string;
 }
 
 export function ModeAnimator({
@@ -69,6 +81,8 @@ export function ModeAnimator({
   nModes,
   modeIndex,
   frequencyCm,
+  jobTitle,
+  modeLabel,
 }: ModeAnimatorProps) {
   // Phase as an integer 0…PHASE_FRAMES−1 (phase 0 = equilibrium exactly); the app
   // owns it, never the viewer. Auto-plays on select (clicking a peak starts it).
@@ -78,11 +92,19 @@ export function ModeAnimator({
   const [amplitude, setAmplitude] = useState(DEFAULT_AMPLITUDE_ANGSTROM);
   const [fps, setFps] = useState(DEFAULT_FPS);
   const [representation, setRepresentation] = useState<Representation>("stick");
+  // The last export failure (post-condition or write), shown inline — never only in the
+  // console (rule #9). Cleared by the next successful export or a mode change.
+  const [exportError, setExportError] = useState<string | null>(null);
+  // The mode currently selected — an export that settles after the user switched modes
+  // must not show its outcome under the new mode.
+  const currentModeRef = useRef(modeIndex);
 
   // Selecting a different mode restarts the oscillation from equilibrium.
   useEffect(() => {
     setPhaseStep(0);
     setPlaying(true);
+    setExportError(null);
+    currentModeRef.current = modeIndex;
   }, [modeIndex]);
 
   // The play timer lives HERE (app layer), looping the period forever while playing.
@@ -141,6 +163,41 @@ export function ModeAnimator({
     );
   }
   if (!derived) return null; // no normal modes / bad shape — table stays, no animator
+
+  // Export one frame as .xyz. The handler is rebuilt every render, so it reads THIS
+  // render's `phaseStep`/`amplitude` — the very values `frameXyz` was just built from;
+  // the "frame" button is enabled only while paused so no tick can land between the
+  // draw and the click. A throw (post-condition or write) is shown, not swallowed; a
+  // cancelled save dialog (`saveText` → false) is not an error.
+  const exportFrame = async (kind: ModeExportKind) => {
+    const startedOnMode = modeIndex;
+    try {
+      const common = {
+        elements,
+        equilibrium,
+        disp: derived.disp,
+        amplitudeAngstrom: amplitude,
+        modeLabel,
+        frequencyCm,
+        jobTitle,
+      };
+      const text =
+        kind === "frame"
+          ? modeFrameExportXyz({ ...common, phase: phaseStep / PHASE_FRAMES })
+          : modeTurningPointXyz(common, kind);
+      const saved = await saveText(
+        exportName(jobTitle, modeExportStem(modeLabel, kind), "xyz"),
+        text,
+        "xyz",
+      );
+      if (currentModeRef.current !== startedOnMode) return; // a stale settle — another mode now
+      if (saved) setExportError(null);
+    } catch (e) {
+      console.error("[export]", e);
+      if (currentModeRef.current !== startedOnMode) return;
+      setExportError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const isImaginary = frequencyCm < 0;
   const collapsing = derived.minDist < MIN_SAFE_DISTANCE_ANGSTROM;
@@ -216,7 +273,42 @@ export function ModeAnimator({
             </option>
           ))}
         </select>
+
+        {/* Export (WYSIWYG): the frame ON SCREEN — paused only, so it is the frame the
+            viewer drew — and the two turning points (phase ¼ / ¾), always available. */}
+        <button
+          className="btn btn-sm"
+          disabled={playing}
+          title={
+            playing
+              ? "Pause first — exports the frame currently shown (.xyz)"
+              : "Export the frame currently shown (.xyz)"
+          }
+          onClick={() => void exportFrame("frame")}
+        >
+          frame .xyz
+        </button>
+        <button
+          className="btn btn-sm"
+          title={`Export the +A turning point (busiest atom +${amplitude.toFixed(2)} Å) as .xyz`}
+          onClick={() => void exportFrame("plusA")}
+        >
+          +A .xyz
+        </button>
+        <button
+          className="btn btn-sm"
+          title={`Export the −A turning point (busiest atom −${amplitude.toFixed(2)} Å) as .xyz`}
+          onClick={() => void exportFrame("minusA")}
+        >
+          −A .xyz
+        </button>
       </div>
+
+      {exportError ? (
+        <div className="banner err" style={{ marginTop: 6 }}>
+          Export failed: {exportError}
+        </div>
+      ) : null}
 
       <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
         <strong>A</strong> is the maximum atomic displacement (a viewing choice) — the

@@ -14,6 +14,7 @@ import {
 import type { ParsedResults } from "../types";
 import { useContainerWidth } from "../charts/useContainerWidth";
 import { ModeAnimator } from "./ModeAnimator";
+import { modeLabelOrColumn } from "./mode-export";
 import { frequenciesCsv } from "../export/exporters";
 import { saveText, saveBytes, exportName } from "../export/save";
 import { svgToPngBytes } from "../export/png";
@@ -376,6 +377,8 @@ export function IrSpectrumPanel({
           nModes={f.n_modes}
           modeIndex={selected}
           frequencyCm={f.frequencies_cm[selected]}
+          jobTitle={jobTitle}
+          modeLabel={modeLabelOrColumn(selected, f.frequencies_cm)}
         />
       ) : null}
 

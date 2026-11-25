@@ -297,6 +297,43 @@ this is why it is a gate, not an assumption.
   the animator — never filtered out as noise.
 - **Empty states:** no `.hess` (SP/GOAT) → the whole panel is absent; frequencies but no `$normal_modes`
   (or a bad shape) → no animator, the frequency table still stands.
+- **Mode-frame export — `mode-export.ts` (pure, node-tested) and the three buttons in `ModeAnimator`.** Decision (Anton,
+  2026-11-25): export **the frame the viewer shows** plus the two turning points **±A**. Exporting a
+  displaced TS as the next calculation's start is the use case, so the file must be exactly what was seen.
+  - `modeFrameExportXyz({elements, equilibrium, disp, amplitudeAngstrom, phase, modeLabel, frequencyCm,
+    jobTitle})` takes its coordinates from **`modeFrameXyz`** (the viewer's own path; Å, 6 dp, the
+    `.hess $atoms` order the caller passes) and replaces only the comment line. `modeTurningPointXyz(…,
+    "plusA" | "minusA")` fixes the phase at `MODE_PLUS_A_PHASE = 0.25` / `MODE_MINUS_A_PHASE = 0.75`.
+  - **Comment line** (one line, newlines in the title flattened like `finalGeometryXyz`):
+    `<job> · mode <#> · ν <1 dp> cm⁻¹[ (imaginary)] · displacement <±3 dp> Å (max atomic) · phase <4 dp>`.
+    The displacement is the busiest atom's signed move `A·sin(2πφ)`, computed independently of
+    `modeFrameCoords`; a value that rounds to zero prints `+0.000`.
+  - **`#` is the frequency table's number, NOT `modeIndex + 1`.** The table numbers only the real
+    vibrations (`classifyModes(...).active`, `ordinal` in `FrequencyTable`), so the exact-zero
+    translation/rotation modes and the imaginary modes are skipped. `modeTableLabel(modeIndex, freqs)`
+    reuses `classifyModes` and returns that ordinal; an imaginary mode has no `#` (it is a button above the
+    table) and is labelled `i<k>` by button order; a zero mode throws. The panel calls
+    `modeLabelOrColumn`, which never throws during render (no ErrorBoundary) and falls back to
+    `col<modeIndex>` — the raw `.hess` column, visibly not a table `#`.
+  - **Post-condition (rule #9) — `verifyModeFrameXyz`,** run on the text about to be returned, throws on:
+    atom count or **element order** changed; recomputed max |written − eq| ≠ the stated |displacement|
+    (> 1e-6 Å — catches a dropped `/vmax`, Bohr-for-Å); the direction contradicting the stated sign (a
+    sign flip, which the max-norm check cannot see); any atom off `eq + (stated/vmax)·v` (displacement
+    vectors permuted between atoms, which count/order/max cannot see). A rigid (all-zero) mode and
+    non-finite input throw before any text is built.
+  - File-name stems for `exportName`: `modeExportStem(label, "frame" | "plusA" | "minusA")` →
+    `mode-<label>-frame` / `-plusA` / `-minusA`.
+  - **The buttons** (`.mode-controls`, `btn btn-sm`, `saveText(exportName(jobTitle, stem, "xyz"), …)` like
+    the scan/NEB exports). `ModeAnimator` takes `jobTitle` and `modeLabel`; `IrSpectrumPanel` passes
+    `modeTableLabel(selected, f.frequencies_cm)` — the same array it feeds `classifyModes`.
+    - **`frame .xyz` is enabled only while paused.** The handler is rebuilt each render, so it reads the
+      same `phaseStep`/`amplitude` the `frameXyz` memo drew; pausing removes the timer-tick race between
+      the draw and the click. While playing it is disabled with a "pause first" title.
+    - **`+A .xyz` / `−A .xyz`** are always enabled (phase ¼ / ¾ do not depend on the animation).
+    - **A failure is loud.** A post-condition throw or a failed write shows `Export failed: <message>` in a
+      `banner err` under the controls (and `console.error("[export]", e)`); the next successful export or a
+      mode change clears it; an export that settles after the mode changed is ignored (never shown under the
+      new mode). A cancelled save dialog (`saveText` → `false`) is not an error and shows nothing.
 
 ### Cross-checked against ORCA's own tool
 The broadening was verified against `/opt/orca/orca_mapspc` (domain rules #9/#10) — flags taken from
@@ -397,7 +434,8 @@ refuse any path under the app data dir). Default filename = `{job}-{what}.{ext}`
   imperative `toPngBytes()` (3Dmol `pngURI()` readback). Fixed 2× resolution, named.
 - **Where the buttons live:** data-export bar in `ResultsCard` (xyz/charges/MO/thermo — each present only
   when its data is); the frequency CSV + spectrum PNG in `IrSpectrumPanel` (it owns the display scale and
-  the chart); the energy PNG in `TrajectoryPlayer`; the 3D snapshot in `OrbitalPanel`. Absent data → the
+  the chart; the normal-mode `frame .xyz` / `+A .xyz` / `−A .xyz` in `ModeAnimator`, under the mode
+  controls); the energy PNG in `TrajectoryPlayer`; the 3D snapshot in `OrbitalPanel`. Absent data → the
   button is disabled with a reason, never an empty file.
 
 ## `src/charts/useContainerWidth.ts`
