@@ -1,6 +1,6 @@
 # ADR-027: The MCP orchestration server — T3, Stage 1
 
-**Status:** Accepted · 2026-11-19 (forks decided by Anton 2026-11-19; accepted by Anton the same day)
+**Status:** Accepted · 2026-11-19 (forks decided by Anton 2026-11-19; accepted by Anton the same day) · amended 2026-11-25 (ADR-024 o27: the shared `%maxcore` core `fitted_maxcore_for`, P < 300 → 300)
 - DESIGN round 1: FAIL (4 HIGH + 12 MED + LOW). All findings applied.
 - Four follow-up forks were decided by Anton the same day: the SMILES and molecule sources, the
   cancel scope, TightOpt, and data leaving the machine.
@@ -324,6 +324,8 @@ tool's shape.
 - **A server with known memory facts.** P from the 5.5 preflight.
 - **A server with unknown memory.** 2000, the builder's server default (unit 5.5 Part B), and the job
   goes to P4.
+- *(ADR-024 o27, 2026-11-25: the rule is one Rust core, `fitted_maxcore_for`, shared with the fan-outs;
+  a server whose P is below 300 now gets 300, not 2000.)*
 
 The response reports it as "set by the app", and the stored input shows it.
 
@@ -1745,7 +1747,8 @@ Each of these carries a pointer here.
        `runTarget`). A deleted profile is caught by Rust only: the detail does not load profiles.
    - **Who never reaches the refusal.**
      - Fan-out child submits (`target: null`: scan, 2D surface, NEB band, connectivity, re-opt) act
-       on fresh **user** jobs, so the refusal never fires for them.
+       on fresh **user** jobs, so the refusal never fires for them. *(ADR-024 o27: they now carry a chosen target, still on
+       user jobs.)*
      - Retry and re-enqueue act on jobs that are no longer drafts.
    - **Window and reachability.** A stored server target outside its window, or unreachable, behaves
      like any remote submit today (ADR-024).

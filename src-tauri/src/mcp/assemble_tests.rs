@@ -3,7 +3,8 @@
 use orcastudio_core::emit::emit_coordinate_block;
 use orcastudio_core::scene::Scene;
 
-use super::assemble::{assemble, assemble_with, comment_safe_label, AssemblyError, SERVER_DEFAULT_MAXCORE_MIB};
+use super::assemble::{assemble, assemble_with, comment_safe_label, AssemblyError};
+use crate::memory::SERVER_DEFAULT_MAXCORE_MIB;
 use super::charge_mult::{locate_charge_mult, ChargeMult};
 use super::classify::SourceAtom;
 use crate::memory::read_maxcore;

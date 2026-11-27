@@ -46,7 +46,7 @@ pub fn memory_estimate(db: &DbState, meminfo: &Path, data_dir: &Path, header: &s
         Err(why) => return Err(ToolError::refused(format!("the header's %maxcore line does not read: {why}"))),
     }
     let target = target_of(target.to_string());
-    let app_maxcore = mcp_maxcore(db, meminfo, data_dir, header, &target).map_err(ToolError::from_app)?;
+    let app_maxcore = mcp_maxcore(db, meminfo, data_dir, &target).map_err(ToolError::from_app)?;
     let input = apply_maxcore(header, app_maxcore.mib).map_err(ToolError::refused)?;
     let profile = match &target {
         Target::Local => None,

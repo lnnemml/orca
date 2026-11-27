@@ -38,6 +38,11 @@ pub const MAXCORE_STEP_MIB: u64 = 100;
 pub const MIN_PROPOSAL_MIB: u64 = 300;
 /// The local default when the host facts are unreadable — today's builder value (o26.5, o26.13.4).
 pub const FALLBACK_MAXCORE_MIB: u64 = 2000;
+/// The `%maxcore` the app sets for a server whose RAM is unknown or that has no usable core mask
+/// (ADR-024 o27.3, o27.12.4; ADR-027 decision 4): the builder's server default (TS
+/// `REMOTE_DEFAULT_MAXCORE_MIB`, `src/memory/preflight.ts`). The local fallback stays
+/// [`FALLBACK_MAXCORE_MIB`].
+pub const SERVER_DEFAULT_MAXCORE_MIB: u64 = 2000;
 /// `/proc/meminfo` is ~1.5 KB; a reader refuses a file larger than this (rule #5's spirit).
 const MEMINFO_CAP_BYTES: u64 = 64 * 1024;
 const KIB_PER_MIB: u64 = 1024;
@@ -229,8 +234,9 @@ pub fn proposal_mib(mem_total_kib: u64, ranks: u32) -> Option<u64> {
     u64::try_from(raw_proposal_mib(mem_total_kib, ranks)).ok().filter(|p| *p >= MIN_PROPOSAL_MIB)
 }
 
-/// The local default `%maxcore` (o26.5, o26.13.4): P for the preset's ranks; 2000 when the host's
-/// RAM is unknown; 300 when P is below it.
+/// The fitted `%maxcore` for `ranks` on a target with `mem_total_kib` of RAM (o26.5, o26.13.4,
+/// o27.3): P; 300 when P is below it; 2000 when the RAM is unknown. The local default (the preset's
+/// ranks) and a server's (its mask's ranks, `commands::memory::server_fitted_maxcore`) both use it.
 pub fn fitted_default_mib(mem_total_kib: Option<u64>, ranks: u32) -> u64 {
     match mem_total_kib {
         None => FALLBACK_MAXCORE_MIB,

@@ -1177,10 +1177,18 @@ Recorded in [remote-live-run-b4.md](../architecture/remote-live-run-b4.md):
 - **A run target is chosen only through Create & Run** (ADR-024 o20.2) — **except for a Claude
   draft**, which runs on the target Claude assembled it for, or not at all (ADR-027 M4c amendment):
   its `%maxcore` was fitted for that target. A user draft made with "Create Job" and later run from
-  the Jobs table's "Run locally" button runs locally, and every fan-out submits locally
-  (`target: null`) and says so — the DFT re-opt, the OptTS refines of the 1D scan, the 2D surface and
-  the NEB band, and the connectivity check (each acts on a fresh **user** job). Choosing a target there
-  is not built in 5.3. A Claude draft stores its target in `jobs.mcp_target` (schema v25); `submit_job`
+  the Jobs table's "Run locally" button runs locally. **The five fan-outs** — the DFT re-opt, the
+  OptTS refines of the 1D scan, the 2D surface and the NEB band, and the connectivity check (each acts
+  on a fresh **user** job) — have a **Run on** select of their own (ADR-024 o27): the source job's
+  target preselected (`resolveSourceTarget` on its `backend_id`), the choice never written to
+  `last_run_target`. The child's `%maxcore` is fitted for that target by Rust's gated
+  `fitted_maxcore` — the core MCP shares, so a server that is not a current run target refuses the
+  fan-out before anything is created. Re-opt and connectivity submit their children (`submitChild`),
+  stopping at the first that is neither enqueued nor waiting for the slot; the refines open the child
+  with auto-run on that target (`onOpenAndRun`), and the detail submits it. A child whose submit is
+  still refused before persist stays a `draft` and is named, with "fitted for <server> (`%maxcore` P)
+  — the Jobs table can only run it locally, where P may not fit; re-run the fan-out instead"
+  (`modules/frontend.md`, "The fan-out core"). A Claude draft stores its target in `jobs.mcp_target` (schema v25); `submit_job`
   refuses it on any other target, when the target was never stored (a draft from before v25), and
   when its profile was deleted (`modules/mcp-server.md`, "The `submit_job` guard"). The UI side is
   `remote.ts`'s `runSlot` ("Run on <name>", "Run locally", a note, or a disabled Run with Rust's

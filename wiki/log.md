@@ -14475,3 +14475,118 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
   (2) `setExportError(null)` removed from the `[modeIndex]` effect → the switch test fails
   (`expected <div class="banner err"> to be null`); (3) the stale-settle guard removed → the late-failure test fails
   (same assertion).
+
+## [2026-11-25] decision | ADR-024 o27 — a run target for the five fan-outs, accepted
+- **Why:** Anton could not run the connectivity check of a TS that ran on uni on uni itself — every
+  fan-out submitted `target: null` by o20.2.
+- **Decided (Anton):** all five fan-outs (connectivity, DFT re-opt, scan-profile / NEB-band / 2D-surface
+  OptTS refines) get a Run-on select preselecting the **source job's** target (`backend_id`); a server
+  child gets **that server's fitted P** as `%maxcore`; the navigating refines **submit through the
+  child's detail** (as Create & Run); a fan-out choice **never writes** `last_run_target`; unknown server
+  RAM → 2000 and P < 300 → 300, **for fan-outs and MCP alike**; the run target is **pre-checked before
+  anything is created**, and a still-refused child is an honest draft ("fitted for <server> … re-run the
+  fan-out instead"); re-opt **stops at the first child neither enqueued nor waiting for the slot**.
+- **Settled by the orchestrator:** one Rust core `fitted_maxcore_for` shared with `mcp_maxcore`, a gated
+  read-only `fitted_maxcore` command; `%maxcore` a required builder argument with a runtime
+  post-condition; one `runFanout` core and one `submitChild` path (the detail's auto-run included);
+  separate `onOpenJob(id)` (view) and `onOpenAndRun(id, target)` props; remote child labels from
+  `remoteView` via `trackRemoteStates`; connectivity records child ids at create, submits backward
+  only after forward is enqueued or pending, and refuses Reset while a child is live. No schema change.
+- **Review:** DESIGN round 1 FAIL (2 HIGH + 5 MED + 12 LOW), applied; round 2 PASS WITH FINDINGS
+  (3 MED + 9 LOW), applied as o27.12. ADR-027's status line and decision 4 carry pointers.
+- **Open:** New Job's server default stays 2000 (o26.5) while a fan-out child gets P; the CREST cluster
+  re-opt buffer carries the local P; the `! PALn` edge.
+- **2026-11-26:** o27.13 (Part A clarifications) accepted by Anton: `mcp_maxcore` takes no input header (server n = mask count, for MCP too); `McpMaxcore` is the shared `FittedMaxcore` with `clamped`.
+
+## [2026-11-26] feat | ADR-024 o27 Part A — the shared %maxcore core, the fan-out core (pure)
+- **Rust — one `%maxcore` rule for MCP and the fan-outs** (`commands/memory.rs`): `fitted_maxcore_for(db,
+  meminfo, data_dir, target)`, ungated, over the pure `server_fitted_maxcore(profile)`. Local is
+  `local_fitted_maxcore_with`'s default; a server is P (`fitted_default_mib`) for its stored
+  `mem_total_kib` at n = the mask's distinct CPUs (`memory::ranks("", Remote)`, the count
+  `align_remote_pal` gives an input without `%pal`); **P < 300 → 300**, `ServerProposal` with
+  `clamped: true`; 2000 `ServerDefault` only for unknown RAM or a missing/unreadable mask.
+  `MaxcoreSource` and `FittedMaxcore { mib, source, clamped }` move here; `SERVER_DEFAULT_MAXCORE_MIB`
+  moves to `crate::memory`; `ssh_backend::run_target` becomes `pub(crate)`.
+- **The read-only command `fitted_maxcore(target)`** (registered): the core behind the submit's own
+  `run_target` gate — an unknown id is `NotFound`, a profile that is not a current run target is an error.
+- **MCP behaviour change:** `mcp_maxcore(db, meminfo, data_dir, target)` now calls the core and takes no
+  header (o27.13.1). P < 300 on a server was 2000 `ServerDefault`; it is now 300 `ServerProposal`,
+  clamped. `memory_estimate`'s `app_maxcore` gains `clamped` (o27.13.2) and, for a `%pal`/`PALn`
+  header, is the mask-count P.
+- **TS:** the fan-out builders take `%maxcore` as a **required** argument (`buildReoptInput`, so
+  `buildConnectivityChildren`, and both paths of `buildOptTSInput`) with a post-condition
+  (`src/memory/fanout-maxcore.ts`: exactly one `%maxcore`, equal to the argument, else throw before
+  create); the five panel call sites pass `localMaxcore()` explicitly, marked `// o27 Part B:
+  fitted_maxcore(target)` — behaviour unchanged; the accessor now serves only CREST and the New Job form.
+  `resolveSourceTarget` (`remote.ts`); `src/jobs/fanout.ts`: `classifySubmit`, `submitChild` (throws the
+  raw refusal), `fittedMaxcore`, `runFanout` (target read once; fit failure → nothing created; re-read
+  after a thrown submit; the stop rule; connectivity's `onCreated` before any submit), the composers
+  (`fanoutSummary`, `refusedChildMessage` with the "fitted for <server>" sentence for a server draft
+  only, `fanoutReport`); `src/jobs/fanout-children.ts`: `isConnectivityChildTerminal`, `childLabel`
+  (via `remoteView`), `resetRefusal`/`resetAllowed`; `aggregateReopt(raw, ensemble, childRows?)` reads a
+  draft as "not submitted (draft)" and a remote child by `childLabel`. Not wired to any panel: fan-outs
+  still run locally until Part B.
+- **Tests:** `cargo test` lib 1540 passed, 31 ignored, integration 3 passed; `tsc --noEmit` clean; full
+  vitest 111 files passed, 1 skipped; 1607 tests passed, 2 skipped. `cargo clippy` is not installed.
+- **Negative controls (each run red, then restored byte-identical):** Rust — the 300 clamp dropped
+  (mib 0); the preset's 8 ranks (7100) and the host's 16 CPUs (3500) for a server; 2000 for a known RAM;
+  MCP's own P < 300 rule (2000 `ServerDefault` for `tiny`); the command's gate skipped. TS — the enabled
+  check dropped from `resolveSourceTarget`; a builder on `DEFAULT_BUILDER_STATE.maxcore`; a second
+  `%maxcore` line in OptTS; the post-condition a no-op; pending read off the refusal's text; `target:
+  null` in the submit; the select re-read after the fit; the stop rule ignored; backward submitted after
+  a refused forward; the re-read dropped; the ids reported after the submits; a `last_run_target`
+  write in `runFanout`; the fitted-for sentence on a local draft; the old "no jobs created" text;
+  `lost` dropped from `isConnectivityChildTerminal`; the aggregate's draft reason reverted to "still
+  running"; Reset allowed while live; the Retry pointer dropped from `childLabel`.
+- **Wiki:** `execution-backends.md` (the command, the one rule), `mcp-server.md` (P < 300 → 300, no
+  header, `clamped`), `frontend.md` (the builders' argument, the post-condition, the fan-out core, the
+  accessor's two readers), `remote-jobs.md` (the core exists, fan-outs still local); ROADMAP `[~]`.
+- **Next:** Part B — `RunTargetSelect`, the panels' selects, `onOpenJob`/`onOpenAndRun`, the pages'
+  `trackRemoteStates`, the detail's auto-run on `submitChild`, the wording; Anton's live gate.
+- **2026-11-26:** o27.14 (Part A verification, CODE PASS WITH FINDINGS at `f437283`) decided by Anton: a gone child allows connectivity's Reset; every draft a fan-out leaves is named, server-fitted ones with the "fitted for" sentence; pending mirrors Rust's `makes_pending`; connectivity records every created child.
+
+## [2026-11-26] feat | ADR-024 o27 Part B — the run target in the five fan-outs
+- **Part A findings folded in (o27.14):** F1 `resetRefusal`/`resetAllowed` take a tri-state `ChildRead`
+  (`read` / `unread` / `gone`); a gone child (a `NotFound` read, `isNotFound`) allows Reset. F2
+  `leftChildMessages` names every child left as a draft by its title (refused, held back by the stop
+  rule, a failed group assignment, a sibling's failed create), a server one with "fitted for
+  <server>"; `fanoutReport` uses it. F3 `classifySubmit` reads `pending` only at `step: "submit"`, as
+  Rust's `makes_pending`. F4 `createAllThenSubmit` calls `onCreated` with the forward child when the
+  backward create fails. F5 an MCP tool-level test: `memory_estimate`'s `app_maxcore` JSON carries
+  `clamped` and stays the mask-count P for a `%pal`/`PALn` header.
+- **Built:** `RunTargetSelect` (extracted from New Job's inline select; New Job unchanged);
+  `useFanoutTarget(sourceBackendId)` (the source's target preselected, a choice during the load wins, a
+  failed or non-list load → Local with the error, writes nothing; `read()` at the click), `FanoutRunOn`,
+  `useRemoteRecords`, `tauriFanoutDeps` (`src/jobs/fanout-hooks.tsx`); `runOptTsRefine`
+  (`src/jobs/fanout-refine.ts`) for the three refines. Each fan-out calls `runFanout` with the real
+  `fitted_maxcore`: re-opt (`submitEach`) and connectivity (`createAllThenSubmit`) through `submitChild`,
+  the scan-profile / NEB / 2D refines through the required `onOpenAndRun(id, target)` →
+  `openDetail(id, true, target, { fanoutChild: true })`, threaded App → JobDetailScreen → ResultsCard →
+  panels with `sourceBackendId`; the view-only `onOpenJob(id)` stays for connectivity's badges. Every
+  `// o27 Part B` `localMaxcore()` call site is gone; the accessor serves only CREST and New Job.
+- **The detail's auto-run** goes through `autoRunRefusal`, then `submitChild`; Create & Run's handling is
+  unchanged; for a fan-out child refused before persist on a server, `fanoutChildRefusal` re-reads the row
+  and, if still a draft, appends "The job is left as a draft. It was fitted for <server> (%maxcore P) …
+  re-run the fan-out instead" (P read back from the child's input). A local child gets the reason only.
+- **Connectivity:** full child rows polled (NotFound → gone), `childLabel` via `trackRemoteStates`,
+  `isConnectivityChildTerminal`, ids + target persisted through `onCreated`, the banner on `failed`/`lost`
+  with the child's `error_message`, Reset by `resetRefusal` with its reason. **Re-opt:** the aggregate gets
+  the child rows and remote records. **Wording:** each site names the target ("runs on uni" / "runs
+  locally on this machine"); the false "no job(s) created" texts are gone (the report says "no job was
+  created" only when nothing was).
+- **Tests:** `cargo test` lib 1541 passed, 31 ignored, integration 3 passed; `tsc --noEmit` clean; full
+  vitest 115 files passed, 1 skipped; 1637 tests passed, 2 skipped. New: `ConnectivityPanel.fanout.test.tsx`,
+  `refine-panels.fanout.test.tsx` (2D surface with the contour stubbed, NEB band, 1D profile),
+  `JobDetailScreen.fanout.test.tsx`, `fanout-hooks.test.tsx`, plus the F1–F4 cases. The two detail tests
+  (`.claude`, `.memory`) gain only the required `onOpenAndRun={() => {}}` prop.
+- **Negative controls (run red, restored byte-identical):** F1 gone read as unread; F2 drafts counted but
+  not named (3 tests); F3 the step check dropped; F4 no `onCreated` on the failed backward create; F5
+  `clamped` not serialized, and the old header-ranks P (14300 vs 2300); connectivity `target` hard-coded
+  null (4 tests), the select read after the TS read, a badge that auto-runs, `lost` dropped from the
+  banner; the refines' target hard-coded null (9 tests), the select read after the source read (3 panels);
+  re-opt target hard-coded null; the fan-out child's sentence removed; the raw `backend_id` preselected; the
+  `touched` check dropped.
+- **Wiki:** `frontend.md`, `remote-jobs.md` (fan-outs are no longer local), `reactions-ui.md`,
+  `conformer-reoptimization.md`, `scan-surface-2d.md`, `mcp-server.md` (fan-out children on any target,
+  never an `mcp_target`); ROADMAP l.1469 / l.1564 pointers, the o27 item still `[~]`.
+- **Next:** Anton's live WebKitGTK gate on uni.

@@ -29,7 +29,7 @@ import {
   type BuilderState,
   type MethodSlice,
 } from "../input-builder/build-input";
-import { localMaxcore } from "../memory/local-maxcore";
+import { assertFanoutMaxcore, requireMaxcoreArgument } from "../memory/fanout-maxcore";
 import {
   normalizeElement,
   sceneFromAtomLines,
@@ -104,14 +104,19 @@ function splitSolvation(token: string): { solvationModel: string; solvent: strin
  * immaterial to ORCA; the recipe is `wiki/orca/optts.md`).
  *
  * @throws if the source has no inline `* xyz` block (never defaults to charge 0), the seed has no
- * atoms or mismatched element/coordinate lengths, or the emitted child's (charge, mult) or
- * atom count/order does not match — a bad child never reaches the create boundary.
+ * atoms or mismatched element/coordinate lengths, or the emitted child's (charge, mult),
+ * atom count/order or `%maxcore` does not match — a bad child never reaches the create boundary.
+ *
+ * `maxcoreMib` is REQUIRED (ADR-024 o27.3) on both paths: the `%maxcore` Rust's `fitted_maxcore`
+ * fitted for the child's run target.
  */
 export function buildOptTSInput(
   sourceInput: string,
   seedGeometry: TsGuessGeometry,
+  maxcoreMib: number,
   options: OptTSOptions = {},
 ): string {
+  requireMaxcoreArgument(maxcoreMib, "OptTS");
   // 1. Inherit (charge, mult) from the SOURCE — the existing parser, not a regex. `null` = no inline
   //    `* xyz` block (or `* xyzfile`); refuse rather than default charge to 0 (the footgun).
   const sourceScene = sceneFromOrcaInput(sourceInput);
@@ -167,8 +172,8 @@ export function buildOptTSInput(
     ? {
         ...DEFAULT_BUILDER_STATE,
         ...options.methodState,
-        // The local fitted %maxcore (ADR-024 o26.13.4), not DEFAULT_BUILDER_STATE's 2000.
-        maxcore: localMaxcore(),
+        // The target's fitted %maxcore (ADR-024 o27.3), never DEFAULT_BUILDER_STATE's 2000.
+        maxcore: maxcoreMib,
         jobType: "OptTS Freq",
         scfConv: "TightSCF",
         ...splitSolvation(solvation),
@@ -177,7 +182,7 @@ export function buildOptTSInput(
       }
     : {
         ...DEFAULT_BUILDER_STATE,
-        maxcore: localMaxcore(),
+        maxcore: maxcoreMib,
         methodFamily: "composite",
         composite: [method, solvation].filter((t) => t.length > 0).join(" "),
         jobType: "OptTS Freq",
@@ -219,6 +224,8 @@ export function buildOptTSInput(
       );
     }
   }
+  // (c) its `%maxcore` is the fitted value, exactly once (ADR-024 o27.3), on either path.
+  assertFanoutMaxcore(input, maxcoreMib, "OptTS");
 
   return input;
 }

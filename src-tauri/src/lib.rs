@@ -213,6 +213,7 @@ pub fn run() {
             commands::memory::apply_maxcore,
             commands::memory::host_resources,
             commands::memory::local_fitted_maxcore,
+            commands::memory::fitted_maxcore,
             commands::groups::create_group,
             commands::groups::list_groups,
             commands::groups::rename_group,

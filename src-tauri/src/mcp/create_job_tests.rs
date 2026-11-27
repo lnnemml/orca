@@ -69,7 +69,7 @@ fn stored_maxcore(w: &World, job_id: &str) -> (Option<String>, u64) {
 
 /// `mcp_maxcore` for `target` on the world's database and host files: the value `create_job` fits.
 fn fitted(w: &World, target: &Target) -> u64 {
-    mcp_maxcore(&w.state, &w.db.dir.join("meminfo"), &w.db.dir, HEADER, target).unwrap().mib
+    mcp_maxcore(&w.state, &w.db.dir.join("meminfo"), &w.db.dir, target).unwrap().mib
 }
 
 /// The stored target is the one `%maxcore` was fitted for (ADR-027 M4c amendment, items 2 and 7),

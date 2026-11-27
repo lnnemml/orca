@@ -56,6 +56,31 @@ fn the_estimate_uses_the_apps_maxcore_and_gives_the_verdict() {
     assert_eq!(unitless_numeric_keys(&v, &["ranks", "mib"]), Vec::<String>::new());
 }
 
+/// ADR-024 o27.13: `app_maxcore` is the shared `FittedMaxcore` — its JSON carries `clamped` (a tight
+/// server: `{ 300, server_proposal, clamped: true }`), and a header's `%pal`/`PALn` does not change it
+/// (n is the mask's count: uni stays 2300). CONTROL: drop `clamped` from the struct, or fit n to the
+/// header → red.
+#[test]
+fn app_maxcore_carries_clamped_and_ignores_the_headers_pal() {
+    let w = world();
+    w.state
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO server_profiles (id, name, host, remote_orca_path, remote_scratch_dir, core_mask, mem_total_kib) VALUES
+                ('tiny', 'tiny', 'lab3', '/opt/orca/orca', '/s', '0-23', 1048576);",
+        )
+        .unwrap();
+    let tiny = serde_json::to_value(memory_estimate(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, "tiny").unwrap()).unwrap();
+    assert_eq!(tiny["app_maxcore"], serde_json::json!({ "mib": 300, "source": "server_proposal", "clamped": true }));
+    let uni = serde_json::to_value(memory_estimate(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, "uni").unwrap()).unwrap();
+    assert_eq!(uni["app_maxcore"], serde_json::json!({ "mib": 2300, "source": "server_proposal", "clamped": false }));
+    for header in ["! wB97X-3c CPCM(DMF) Opt\n%pal nprocs 4 end\n", "! wB97X-3c CPCM(DMF) Opt PAL4\n"] {
+        let v = memory_estimate(&w.state, &w.dir.join("meminfo"), &w.dir, header, "uni").unwrap();
+        assert_eq!(v.app_maxcore.mib, 2300, "{header:?}: the mask-count P, not one fitted to the header's ranks");
+    }
+}
+
 #[test]
 fn a_header_with_its_own_maxcore_or_an_unknown_target_is_refused() {
     let w = world();

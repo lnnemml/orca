@@ -48,7 +48,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `allowlist.rs` | `allowlist_findings` → `Vec<P2Finding { block, key, detail }>`; `constraint_entries` → `Vec<ConstraintEntry { text, index_tokens }>`; `parse_index` (ASCII digits within `u32`) |
 | `charge_mult.rs` | `locate_charge_mult` → `Result<ChargeMult, ChargeMultError>` |
 | `classify.rs` | `classify_mcp_job(&ClassifyInput) -> Disposition`; the input types and the typed reasons (below); `MAX_OPEN_PROPOSALS = 50`, `OPT_FAMILY`, `FREQ_TYPE`, `NEB_FAMILY` |
-| `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `SERVER_DEFAULT_MAXCORE_MIB = 2000`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver |
+| `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver |
 | `grant.rs` | `create_grant_conn`, `revoke_grant_conn`, `get_grant_conn`, `active_grant_conn`, `grant_snapshot_conn -> Option<CurrentGrant { id, snapshot }>`, `in_flight_conn`; `Grant` (with `status_at(now)`), `NewGrant`; `target_text`/`target_of` (`"local"` or a profile id); `begin_immediate`, `now_utc_conn`, `check_utc_text` |
 | `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`; `McpReason { row, message }` and its constructors; `SUBMITTING` |
 | `audit.rs` | the audit log: `append_audit_conn(conn, &AuditEntry)`, `audit_rows_conn -> Vec<AuditRow>` (test-only; a `reasons` that does not parse is its error), `bounded_reasons`, `AuditDisposition`; `CREATE_JOB`, `AUDIT_REASONS_MAX` (20), `REASON_MESSAGE_MAX_BYTES` (400) |
@@ -61,7 +61,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `create_job_tests.rs`, `step_a_tests.rs`, `step_b_tests.rs`, `create_job_test_support.rs` | the pipeline's tests, step A's and the audit's, the real step B's (over a scratch `SubmitWorld` and the `ssh_backend` fake runners), and their shared world (a profile with known memory facts, a grant on it, a converged source job, `FakeStepB`, `RecordingEmit`) |
 | `resolve.rs` | `SourceRef::parse`, `resolve_source(&DbState, reference, &dyn SmilesTo3d)`, `resolve_db_conn`, `header_of_input`; the `SmilesTo3d` seam and `SmilesStructure` |
 | `sidecar_smiles.rs` | `SidecarSmiles: SmilesTo3d` (`from_status(&SidecarStatus)`), `check_reply`; `SMILES_CONNECT_TIMEOUT` (5 s), `SMILES_TIMEOUT` (30 s) |
-| `preflight.rs` | `mcp_maxcore -> McpMaxcore { mib, source }`, `memory_verdict_for -> MemoryVerdict`, the pure `verdict_of` |
+| `preflight.rs` | `mcp_maxcore(db, meminfo, data_dir, target) -> McpMaxcore` (= the shared `FittedMaxcore { mib, source, clamped }`), `memory_verdict_for -> MemoryVerdict`, the pure `verdict_of` |
 | `tools/mod.rs` | the read tools' shared core: `ToolError` (`Refused`, `Measure`, `TooLarge`, `App`; `from_app` reads `NotFound` as a refusal), `ToolError::refused` (message ≤ 600 bytes), `echo` (echoed input ≤ 200 bytes), `CLIENT_SPILL_CHARS` (50,000), `RESULT_CAP_BYTES` (40,000), `size_of_text` (UTF-8 bytes), `result_text`, `within_cap` (the size post-condition), `clip` (serialised bytes, escapes counted), `page_limit` |
 | `tools/jobs.rs` | `list_jobs(conn, &JobFilter, offset, limit) -> JobsPage`, `get_job(conn, id) -> JobView`; `JobSummary`, `ChargeMultView`, `ReasonView`; the field-level guard (`WITHHELD`, `withheld_fields`) and `tripwire`, the backstop on the serialised view |
 | `tools/header_view.rs` | `reconstruct(input)`: `get_job`'s header built from `parse_header`, the allowlist and the display-only list, never raw text; `coordinate_row(line, Field)` (the tripwire's detector; `Field::Header`/`Text`); `GEOMETRY_BLOCKS`, `DISPLAY_INTEGER_KEYS`, `hides_bang_token` (`is_numeric_token` or `has_decimal_number`), `HIDDEN_TOKEN`, `is_identifier` |
@@ -770,10 +770,12 @@ The request is read as `Backend::for_submit` reads it: `None` is this machine, `
 profile `x`, so `Some("local")` never matches a stored `local` (it would look for a profile named
 "local"). `mcp_target` is written once, in step A's insert, so a check that passes stays true; a
 profile deleted after it is the remote submit's own `NotFound`. Only `submit_job` carries this
-guard: fan-out child submits act on fresh **user** jobs, and Retry and the re-enqueue act on jobs
-that are no longer drafts. The Jobs screen's pure helpers mirror it on the UI side (`frontend.md`):
-`autoRunRefusal` declines the legacy and mismatch cases; a deleted profile is caught by Rust only on
-that path (the detail loads no profiles).
+guard: fan-out child submits act on fresh **user** jobs — on any run target since ADR-024 o27, with
+`%maxcore` fitted by the same core as `mcp_maxcore`, and never an `mcp_target` (the schema's `CHECK
+(mcp_target IS NULL OR origin = 'mcp')`) — and Retry and the re-enqueue act on jobs that are no longer
+drafts. The Jobs screen's pure helpers mirror it on the UI side (`frontend.md`): `autoRunRefusal`
+declines the legacy and mismatch cases; a deleted profile is caught by Rust only on that path (the
+detail's auto-run reads no profile list before it submits).
 
 Tests (`mcp/submit_guard_tests.rs`): the guarded read refuses a `submitting` job and passes a user
 draft; the job submits by hand once step C has cleared the flag; the retry's guard; the place of each
@@ -884,10 +886,22 @@ throwaway `TcpListener` on `127.0.0.1:0`, so no sidecar runs.
 Both functions are computed before step A and take **no lock of their own**: `memory_estimate_with`
 and `local_fitted_maxcore_with` lock `DbState` themselves.
 
-- **`mcp_maxcore(db, meminfo, data_dir, header, target)`.** For Local it is `local_fitted_maxcore_with`'s
-  default (`LocalFitted`). For a server it is the 5.5 proposal P from the stored facts and the core mask
-  (`ServerProposal`), else `SERVER_DEFAULT_MAXCORE_MIB` (`ServerDefault`: unknown memory, no mask, or
-  P below 300).
+- **`mcp_maxcore(db, meminfo, data_dir, target)`** is the app's one `%maxcore` rule, the shared core
+  `commands::memory::fitted_maxcore_for` ([execution-backends.md](execution-backends.md); ADR-024
+  o27.3, o27.12.4, o27.13), which the fan-outs' `fitted_maxcore` command calls too. For Local it is
+  `local_fitted_maxcore_with`'s default (`LocalFitted`). For a server it is P from the stored RAM at n =
+  the distinct CPUs of the core mask (`ServerProposal`); **P below 300 is 300**, `ServerProposal` with
+  `clamped: true`; `SERVER_DEFAULT_MAXCORE_MIB` (`ServerDefault`) only for unknown RAM or no usable
+  mask. It is ungated: an unverified profile still gets its value.
+  - **It takes no input header** (o27.13.1). n is the mask's count whatever the header says, so the
+    `memory_estimate` tool, given a header with `%pal` or `PALn`, reports the mask-count P (smaller,
+    so more conservative); `create_job` refuses such a header anyway (R3).
+  - **`McpMaxcore` is the shared `FittedMaxcore { mib, source, clamped }`** (o27.13.2): the
+    `memory_estimate` output's `app_maxcore` carries `clamped`.
+  - Test: `mcp_and_the_fan_out_core_agree_and_a_tight_server_gets_300` (`preflight_tests.rs`) —
+    `mcp_maxcore` equals the core for uni, an unknown-RAM server, a no-mask server, a tight one and
+    Local, and the tight one is `{ 300, ServerProposal, clamped }`. Control: giving MCP its own P < 300
+    rule (2000, `ServerDefault`) turns it red.
 - **`memory_verdict_for(db, meminfo, data_dir, input, target)`**, on the assembled input. A RAM or disk
   warning gives `Warns`; a missing RAM fact, disk fact or estimate gives `Unknown`; only all known and
   quiet gives `Fits`.
@@ -1401,6 +1415,8 @@ local.
 **`memory_estimate`** estimates the header **with the app's `%maxcore`** (`mcp_maxcore`, inserted by
 `apply_maxcore`, the assembly's route), checks it with `memory_estimate_with`, and gives the
 classifier's verdict (`verdict_of`). A header with its own `%maxcore` is refused: the app sets it.
+`app_maxcore` is `{ mib, source, clamped }`; for a header with `%pal`/`PALn` its `mib` is the
+mask-count P, not one fitted to the header's ranks (ADR-024 o27.13.1).
 
 **`list_groups`** pages `list_groups_conn` (`created_at, id`).
 

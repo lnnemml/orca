@@ -2,13 +2,12 @@
 
 use std::sync::Mutex;
 
-use super::assemble::SERVER_DEFAULT_MAXCORE_MIB;
 use super::classify::{MemoryVerdict, Target};
 use super::preflight::{mcp_maxcore, memory_verdict_for, verdict_of, MaxcoreSource, McpMaxcore};
 use super::test_db::TestDb;
-use crate::commands::memory::local_fitted_maxcore_with;
+use crate::commands::memory::{fitted_maxcore_for, local_fitted_maxcore_with};
 use crate::commands::settings::DbState;
-use crate::memory::{apply_maxcore, check, estimate, Fact, RankRule};
+use crate::memory::{apply_maxcore, check, estimate, Fact, RankRule, SERVER_DEFAULT_MAXCORE_MIB};
 
 const MEMINFO: &str = "MemTotal:       15988408 kB\nMemFree:         2683044 kB\n";
 const HEADER: &str = "! wB97X-3c CPCM(DMF) Opt\n";
@@ -64,7 +63,7 @@ fn the_verdict_is_fits_only_when_every_fact_is_known_and_quiet() {
 #[test]
 fn a_known_server_gets_its_proposal_and_fits() {
     let w = world();
-    let m = mcp_maxcore(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, &server("uni")).unwrap();
+    let m = mcp_maxcore(&w.state, &w.dir.join("meminfo"), &w.dir, &server("uni")).unwrap();
     assert_eq!(m.source, MaxcoreSource::ServerProposal);
     assert!(m.mib >= 300 && m.mib != SERVER_DEFAULT_MAXCORE_MIB, "{m:?}");
     let input = apply_maxcore(HEADER, m.mib).unwrap();
@@ -82,12 +81,12 @@ fn a_known_server_gets_its_proposal_and_fits() {
 fn an_unknown_server_gets_the_default_and_unknown() {
     let w = world();
     for id in ["dark", "nomask"] {
-        let m = mcp_maxcore(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, &server(id)).unwrap();
-        assert_eq!(m, McpMaxcore { mib: SERVER_DEFAULT_MAXCORE_MIB, source: MaxcoreSource::ServerDefault }, "{id}");
+        let m = mcp_maxcore(&w.state, &w.dir.join("meminfo"), &w.dir, &server(id)).unwrap();
+        assert_eq!(m, McpMaxcore { mib: SERVER_DEFAULT_MAXCORE_MIB, source: MaxcoreSource::ServerDefault, clamped: false }, "{id}");
         let input = apply_maxcore(HEADER, m.mib).unwrap();
         assert_eq!(memory_verdict_for(&w.state, &w.dir.join("meminfo"), &w.dir, &input, &server(id)).unwrap(), MemoryVerdict::Unknown, "{id}");
     }
-    assert!(mcp_maxcore(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, &server("gone")).is_err(), "no such profile");
+    assert!(mcp_maxcore(&w.state, &w.dir.join("meminfo"), &w.dir, &server("gone")).is_err(), "no such profile");
 }
 
 /// Local takes `local_fitted_maxcore_with`'s default; with this machine's RAM unreadable the verdict
@@ -96,10 +95,37 @@ fn an_unknown_server_gets_the_default_and_unknown() {
 fn local_takes_the_fitted_default_and_an_unreadable_ram_never_fits() {
     let w = world();
     let meminfo = w.dir.join("meminfo");
-    let m = mcp_maxcore(&w.state, &meminfo, &w.dir, HEADER, &Target::Local).unwrap();
+    let m = mcp_maxcore(&w.state, &meminfo, &w.dir, &Target::Local).unwrap();
     assert_eq!(m.source, MaxcoreSource::LocalFitted);
     assert_eq!(m.mib, local_fitted_maxcore_with(&w.state, &meminfo, &w.dir).unwrap().default_maxcore_mib);
     let input = apply_maxcore(HEADER, m.mib).unwrap();
     let missing = w.dir.join("no-meminfo");
     assert_ne!(memory_verdict_for(&w.state, &missing, &w.dir, &input, &Target::Local).unwrap(), MemoryVerdict::Fits);
+}
+
+/// MCP and the fan-outs share one rule (ADR-024 o27.3): `mcp_maxcore` equals the core for every
+/// server state, and a server whose P is below 300 gets 300, `ServerProposal`, clamped (o27.12.4; it
+/// was 2000). CONTROL: give MCP its own P < 300 rule (2000, `ServerDefault`) → red.
+#[test]
+fn mcp_and_the_fan_out_core_agree_and_a_tight_server_gets_300() {
+    let w = world();
+    w.state
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO server_profiles (id, name, host, remote_orca_path, remote_scratch_dir, core_mask, mem_total_kib) VALUES
+                ('tiny', 'tiny', 'lab3', '/opt/orca/orca', '/s', '0-23', 1048576);",
+        )
+        .unwrap();
+    let meminfo = w.dir.join("meminfo");
+    for id in ["uni", "dark", "nomask", "tiny"] {
+        let core = fitted_maxcore_for(&w.state, &meminfo, &w.dir, Some(id)).unwrap();
+        assert_eq!(mcp_maxcore(&w.state, &meminfo, &w.dir, &server(id)).unwrap(), core, "{id}");
+    }
+    assert_eq!(
+        mcp_maxcore(&w.state, &meminfo, &w.dir, &server("tiny")).unwrap(),
+        McpMaxcore { mib: 300, source: MaxcoreSource::ServerProposal, clamped: true }
+    );
+    assert_eq!(mcp_maxcore(&w.state, &meminfo, &w.dir, &server("uni")).unwrap().mib, 2300);
+    assert_eq!(mcp_maxcore(&w.state, &meminfo, &w.dir, &Target::Local).unwrap(), fitted_maxcore_for(&w.state, &meminfo, &w.dir, None).unwrap());
 }

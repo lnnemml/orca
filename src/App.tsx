@@ -32,7 +32,7 @@ type Screen =
   | { kind: "reactions" }
   | { kind: "manual" }
   | { kind: "settings" }
-  | { kind: "job-detail"; jobId: string; autoRun: boolean; runTarget: string | null };
+  | { kind: "job-detail"; jobId: string; autoRun: boolean; runTarget: string | null; fanoutChild: boolean };
 
 const DOT_COLOR: Record<SidecarState, string> = {
   healthy: "var(--ok)",
@@ -62,7 +62,8 @@ const TABS: {
 
 function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "new-job" });
-  // The fan-out accessor's cache of the local default %maxcore (ADR-024 o26.13.4): loaded once at
+  // The local accessor's cache of this machine's default %maxcore (ADR-024 o26.13.4) — the New Job
+  // form's default and the CREST buffer's; the fan-outs fit theirs per target (o27.3). Loaded once at
   // start; Settings re-reads it when the CPU preset is saved. 2000 until it loads.
   useEffect(() => {
     void reloadLocalMaxcore();
@@ -83,10 +84,15 @@ function App() {
     setScreen({ kind: "new-job", seed, seedId: mintSeedId() });
   }, []);
 
-  // `runTarget` is where an `autoRun` submits (New Job's "Run on" choice); null = this machine.
-  const openDetail = useCallback((jobId: string, autoRun: boolean, runTarget: string | null = null) => {
-    setScreen({ kind: "job-detail", jobId, autoRun, runTarget });
-  }, []);
+  // `runTarget` is where an `autoRun` submits (New Job's or a fan-out's "Run on" choice); null = this
+  // machine. `fanoutChild`: a navigating refine's child (ADR-024 o27.12.2) — a refused server submit
+  // then says it was fitted for that server.
+  const openDetail = useCallback(
+    (jobId: string, autoRun: boolean, runTarget: string | null = null, opts: { fanoutChild?: boolean } = {}) => {
+      setScreen({ kind: "job-detail", jobId, autoRun, runTarget, fanoutChild: opts.fanoutChild ?? false });
+    },
+    [],
+  );
 
   const refreshSidecar = useCallback(async () => {
     try {
@@ -214,10 +220,12 @@ function App() {
           jobId={screen.jobId}
           autoRun={screen.autoRun}
           runTarget={screen.runTarget}
+          fanoutChild={screen.fanoutChild}
           onBack={() => setScreen({ kind: "jobs" })}
           onIterate={(job) => seedNewJob({ kind: "iteration", job })}
           onUseConformer={(seed) => (seed ? seedNewJob(seed) : setScreen({ kind: "new-job" }))}
           onOpenJob={(id) => openDetail(id, false)}
+          onOpenAndRun={(id, target) => openDetail(id, true, target, { fanoutChild: true })}
         />
       )}
 

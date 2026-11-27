@@ -13,7 +13,8 @@ import {
 } from "recharts";
 
 import type { NebResults, Job, NebImageGeometry } from "../types";
-import { buildOptTSInput } from "../scene/optts";
+import { runOptTsRefine } from "../jobs/fanout-refine";
+import { FanoutRunOn, tauriFanoutDeps, useFanoutTarget } from "../jobs/fanout-hooks";
 import {
   OptTSMethodPicker,
   useSourceIsXtb,
@@ -72,14 +73,16 @@ export function NebBandPanel({
   neb,
   jobId,
   jobTitle,
-  onOpenJob,
+  sourceBackendId,
+  onOpenAndRun,
 }: {
   neb: NebResults;
   jobId: string;
   jobTitle: string;
-  /** Navigate to a newly-created job (the OptTS-refine child). Optional so the panel
-   * renders in isolation (tests) without a router. */
-  onOpenJob?: (jobId: string) => void;
+  /** Where this NEB ran: the refine's preselected "Run on" (ADR-024 o27.2). */
+  sourceBackendId: string | null;
+  /** Open the refined child with auto-run on `target` — the detail submits it (o27.4.3, o27.12.1). */
+  onOpenAndRun: (jobId: string, target: string | null) => void;
 }) {
   const iterations = neb.iterations;
   const last = iterations.length - 1;
@@ -104,6 +107,8 @@ export function NebBandPanel({
   // Destination-group picker for the OptTS-refine child (unit 2b): defaults to THIS NEB
   // job's group (the source), overridable. Not the active sidebar group.
   const picker = useGroupPicker(useJobGroupId(jobId));
+  // The refine's "Run on" (ADR-024 o27.2): this NEB job's own target preselected.
+  const runOn = useFanoutTarget(sourceBackendId);
 
   // ── MEP band geometries (N3): the 3D image stepper + the saddle (TS) view ──────
   // The band-image geometries are loaded on demand; the selected image AND the
@@ -595,26 +600,22 @@ export function NebBandPanel({
             setRefining(true);
             setRefineError(null);
             try {
-              // Read the NEB job's OWN input as the context — never reconstruct it. The pure
-              // engine inherits + asserts (charge, multiplicity); a failure throws before create.
-              const source = await invoke<Job>("get_job", { id: jobId });
-              // `methodOverride` is `{}` (inherit) unless the user picked a level — default byte-identical.
-              const input = buildOptTSInput(source.input_content, neb.ts_geometry, methodOverride);
-              const child = await invoke<Job>("create_optts_job", {
-                sourceJobId: jobId,
-                title: `OptTS — ${jobTitle}`,
-                inputContent: input,
-              });
-              // Move the child into the picked group (default = this NEB job's group) before
-              // submitting/navigating (unit 2b). No-op when untouched + ungrouped source.
-              await picker.assignPicked(child.id);
-              // ADR-024 o20.2: this fan-out has no "Run on" choice — submit locally and say so.
-              await invoke("submit_job", { id: child.id, target: null });
-              onOpenJob?.(child.id);
-            } catch (e) {
-              // A charge/post-condition failure (buildOptTSInput) lands here — no job created.
-              console.error("[optts]", e);
-              setRefineError(String(e));
+              // The shared refine (ADR-024 o27.4.3), seeded from the converged climbing image: the
+              // target read at the click, this NEB job's OWN input as the context, fitted, built
+              // (charge, multiplicity and %maxcore asserted), created, grouped, opened with auto-run.
+              setRefineError(
+                await runOptTsRefine({
+                  readTarget: runOn.read,
+                  sourceJobId: jobId,
+                  title: `OptTS — ${jobTitle}`,
+                  seed: neb.ts_geometry,
+                  options: methodOverride,
+                  getJob: (id) => invoke<Job>("get_job", { id }),
+                  create: (input) => invoke<Job>("create_optts_job", { sourceJobId: jobId, title: `OptTS — ${jobTitle}`, inputContent: input }),
+                  deps: tauriFanoutDeps((id) => picker.assignPicked(id)),
+                  openAndRun: onOpenAndRun,
+                }),
+              );
             } finally {
               setRefining(false);
             }
@@ -622,7 +623,7 @@ export function NebBandPanel({
         >
           {refining ? "Refining…" : "Refine TS with OptTS"}
         </button>
-        <span className="muted">runs locally on this machine</span>
+        <FanoutRunOn choice={runOn} disabled={refining} />
         <label
           className="scan-control"
           style={{ marginLeft: 8 }}
@@ -643,7 +644,7 @@ export function NebBandPanel({
       <OptTSMethodPicker sourceIsXtb={sourceIsXtb} onChange={setMethodOverride} />
       {refineError ? (
         <div className="banner err" style={{ marginTop: 6 }}>
-          OptTS refine failed (no job created): {refineError}
+          OptTS refine: {refineError}
         </div>
       ) : null}
     </section>

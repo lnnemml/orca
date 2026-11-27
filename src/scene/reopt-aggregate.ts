@@ -25,6 +25,9 @@ import {
   isTerminalSuccessStatus,
   type Conformer,
 } from "./ensemble";
+import { childLabel, DRAFT_CHILD_LABEL } from "../jobs/fanout-children";
+import { coordinateState } from "../jobs/remote";
+import type { Job, RemoteState } from "../types";
 
 /**
  * Energies within this (kcal/mol) are treated as **practically degenerate**
@@ -57,6 +60,24 @@ export interface ReoptAggregateRaw {
   children: ReoptChild[];
   freq_requested_count: number;
   mode_inconsistent: boolean;
+}
+
+/** A child's full row and its remote record (`trackRemoteStates`), keyed by job id — what a remote
+ *  child's label needs (ADR-024 o27.12.3). */
+export type ReoptChildRows = ReadonlyMap<string, { job: Job; record: RemoteState | null }>;
+
+/** Why a child that has not reached a terminal success is excluded (o27.6). A failed, lost or
+ *  cancelled child says so; a draft reads "not submitted (draft)"; a remote child with its row reads
+ *  the detail's own label (`childLabel`); a local one still in flight is "still running". */
+function notDoneReason(c: ReoptChild, rows: ReoptChildRows | undefined): string {
+  if (c.status === "failed") return "job failed";
+  // `lost` (ADR-024 o25.1: a remote run interrupted without an exit code) is a failed child.
+  if (c.status === "lost") return "job failed (lost on the server)";
+  if (c.status === "cancelled") return "cancelled";
+  if (c.status === "draft") return DRAFT_CHILD_LABEL;
+  const row = rows?.get(c.job_id);
+  if (row && coordinateState(row.job) !== "local") return childLabel(row.job, row.record);
+  return "still running";
 }
 
 /** Which energy the DFT weighting uses, and how the DFT column is labelled. */
@@ -142,7 +163,8 @@ export function detectReoptMode(agg: ReoptAggregateRaw): ReoptMode {
 }
 
 /**
- * Build the xTB-vs-DFT comparison from the raw fan-out + the xTB ensemble. Reuses
+ * Build the xTB-vs-DFT comparison from the raw fan-out + the xTB ensemble (+ the children's rows and
+ * remote records, when the page has them: a remote child's reason is then the detail's label). Reuses
  * `boltzmannWeights` for BOTH levels over the same included subset. Honest-or-absent:
  * a child that is not a terminal success, has a composition mismatch, optimized to a
  * saddle (imaginary_count > 0), or lacks the mode's usable energy is EXCLUDED from the
@@ -151,6 +173,7 @@ export function detectReoptMode(agg: ReoptAggregateRaw): ReoptMode {
 export function aggregateReopt(
   agg: ReoptAggregateRaw,
   ensemble: Conformer[],
+  childRows?: ReoptChildRows,
 ): ReoptComparison {
   const mode = detectReoptMode(agg);
   const usableEnergy = (c: ReoptChild): number | null =>
@@ -171,16 +194,7 @@ export function aggregateReopt(
       continue;
     }
     if (!isTerminalSuccessStatus(c.status)) {
-      // `lost` (ADR-024 o25.1: a remote run interrupted without an exit code) is a failed child.
-      const reason =
-        c.status === "failed"
-          ? "job failed"
-          : c.status === "lost"
-            ? "job failed (lost on the server)"
-            : c.status === "cancelled"
-              ? "cancelled"
-              : "still running";
-      excluded.push({ ...base, reason });
+      excluded.push({ ...base, reason: notDoneReason(c, childRows) });
       continue;
     }
     if (c.imaginary_count != null && c.imaginary_count > 0) {

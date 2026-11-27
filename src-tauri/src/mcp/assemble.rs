@@ -26,11 +26,6 @@ use super::classify::{normalise_element, RefusedReason, SourceAtom};
 use crate::memory::{apply_maxcore, read_maxcore};
 use crate::parse::elements::z_of;
 
-/// The `%maxcore` the app sets for a server whose memory facts are unknown: the builder's server
-/// default (TS `REMOTE_DEFAULT_MAXCORE_MIB`, `src/memory/preflight.ts`). Such a job also gets P4.
-/// The local fallback stays [`crate::memory::FALLBACK_MAXCORE_MIB`].
-pub const SERVER_DEFAULT_MAXCORE_MIB: u64 = 2000;
-
 /// How far a re-parsed coordinate may lie from its source, in Å. The emitter writes 8 decimals,
 /// so an honest round-trip is within 5e-9 Å.
 pub const COORD_TOLERANCE_ANG: f64 = 1e-6;

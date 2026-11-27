@@ -12,7 +12,8 @@ import {
 } from "recharts";
 
 import type { ScanProfileJson, ScanGeometry, Job } from "../types";
-import { buildOptTSInput } from "../scene/optts";
+import { runOptTsRefine } from "../jobs/fanout-refine";
+import { FanoutRunOn, tauriFanoutDeps, useFanoutTarget } from "../jobs/fanout-hooks";
 import {
   OptTSMethodPicker,
   useSourceIsXtb,
@@ -57,7 +58,8 @@ export function ScanProfilePanel({
   referenceElements,
   jobId,
   jobTitle,
-  onOpenJob,
+  sourceBackendId,
+  onOpenAndRun,
 }: {
   scan: ScanProfileJson;
   /** The element order the result geometry is drawn in — a point geometry must
@@ -65,9 +67,10 @@ export function ScanProfilePanel({
   referenceElements: string[];
   jobId: string;
   jobTitle: string;
-  /** Navigate to a newly-created job (the OptTS-refine child). Optional so the panel
-   * renders in isolation (tests, storybook) without a router. */
-  onOpenJob?: (jobId: string) => void;
+  /** Where this scan ran: the refine's preselected "Run on" (ADR-024 o27.2). */
+  sourceBackendId: string | null;
+  /** Open the refined child with auto-run on `target` — the detail submits it (o27.4.3, o27.12.1). */
+  onOpenAndRun: (jobId: string, target: string | null) => void;
 }) {
   const points = scan.points;
   const unit = scan.coordinate_unit;
@@ -91,6 +94,8 @@ export function ScanProfilePanel({
   // Destination-group picker for the OptTS-refine child (unit 2b): defaults to THIS scan
   // job's group (the source), overridable. Not the active sidebar group.
   const picker = useGroupPicker(useJobGroupId(jobId));
+  // The refine's "Run on" (ADR-024 o27.2): this scan's own target preselected.
+  const runOn = useFanoutTarget(sourceBackendId);
   const { ref, width } = useContainerWidth();
   const chartRef = useRef<HTMLDivElement | null>(null);
 
@@ -234,32 +239,28 @@ export function ScanProfilePanel({
           }
           onClick={async () => {
             if (refining) return;
+            const seed = geometries?.[tsIndex];
+            if (!seed) return;
             setRefining(true);
             setRefineError(null);
             try {
-              const seed = geometries?.[tsIndex];
-              if (!seed) return;
-              // Read the scan job's OWN input as the context (method/solvation/charge) —
-              // never reconstruct it. The pure engine inherits + asserts (c,m).
-              const source = await invoke<Job>("get_job", { id: jobId });
-              // `methodOverride` is `{}` (inherit) unless the user picked a level — so the
-              // default refine is byte-identical to before this control existed.
-              const input = buildOptTSInput(source.input_content, seed, methodOverride);
-              const child = await invoke<Job>("create_optts_job", {
-                sourceJobId: jobId,
-                title: `OptTS — ${jobTitle}`,
-                inputContent: input,
-              });
-              // Move the child into the picked group (default = this scan's group) before
-              // submitting/navigating (unit 2b). No-op when untouched + ungrouped source.
-              await picker.assignPicked(child.id);
-              // ADR-024 o20.2: this fan-out has no "Run on" choice — submit locally and say so.
-              await invoke("submit_job", { id: child.id, target: null });
-              onOpenJob?.(child.id);
-            } catch (e) {
-              // A charge/Scan post-condition failure (buildOptTSInput) lands here — no job created.
-              console.error("[optts]", e);
-              setRefineError(String(e));
+              // The shared refine (ADR-024 o27.4.3): target read at the click, this scan job's OWN
+              // input as the context (never reconstructed), fitted, built (the pure engine inherits +
+              // asserts (c,m) and %maxcore), created, grouped, opened with auto-run on that target.
+              // `methodOverride` is `{}` (inherit) unless the user picked a level.
+              setRefineError(
+                await runOptTsRefine({
+                  readTarget: runOn.read,
+                  sourceJobId: jobId,
+                  title: `OptTS — ${jobTitle}`,
+                  seed,
+                  options: methodOverride,
+                  getJob: (id) => invoke<Job>("get_job", { id }),
+                  create: (input) => invoke<Job>("create_optts_job", { sourceJobId: jobId, title: `OptTS — ${jobTitle}`, inputContent: input }),
+                  deps: tauriFanoutDeps((id) => picker.assignPicked(id)),
+                  openAndRun: onOpenAndRun,
+                }),
+              );
             } finally {
               setRefining(false);
             }
@@ -267,7 +268,7 @@ export function ScanProfilePanel({
         >
           {refining ? "Refining…" : "Refine with OptTS (Stage E)"}
         </button>
-        <span className="muted">runs locally on this machine</span>
+        <FanoutRunOn choice={runOn} disabled={refining} />
         <label className="scan-control" title="Destination group for the refined child job">
           group
           <GroupSelect
@@ -284,7 +285,7 @@ export function ScanProfilePanel({
       <OptTSMethodPicker sourceIsXtb={sourceIsXtb} onChange={setMethodOverride} />
       {refineError ? (
         <div className="banner err" style={{ marginTop: 6 }}>
-          OptTS refine failed (no job created): {refineError}
+          OptTS refine: {refineError}
         </div>
       ) : null}
 

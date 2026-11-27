@@ -75,8 +75,11 @@ Gated on the INPUT (not results), because a 2D scan has no `results.scan`; the p
   dropped. Snapping makes the whole contour clickable.)*
 - The snapped node → `nodeRow` → `geometries[row-1]` → the **verbatim `ScanProfilePanel` OptTS handoff**:
   `buildOptTSInput(source.input_content, seed)` (rebuilds a fresh OptTS input — the Scan block can't leak) →
-  `create_optts_job` → the **2b `useGroupPicker`** (default = the scan's group, overridable) → `submit_job`
-  → navigate. **No node is preselected** — the user reads the surface and clicks the col.
+  `create_optts_job` → the **2b `useGroupPicker`** (default = the scan's group, overridable) → navigate
+  with auto-run: the shared `runOptTsRefine` (ADR-024 o27.4.3) reads the **Run on** select **above the
+  grid** (the scan's own target preselected) once at the click, fits `%maxcore` for it
+  (`fitted_maxcore`), and calls `onOpenAndRun(id, target)`; the child's detail submits it. The hint
+  names the target ("runs on uni" / "runs locally on this machine"). **No node is preselected** — the user reads the surface and clicks the col.
 
 ## The plotly dependency (and the WebKitGTK gate)
 

@@ -26,7 +26,7 @@ import {
   buildOrcaInput,
   type BuilderState,
 } from "../input-builder/build-input";
-import { localMaxcore } from "../memory/local-maxcore";
+import { assertFanoutMaxcore, requireMaxcoreArgument } from "../memory/fanout-maxcore";
 import {
   normalizeElement,
   sceneFromAtomLines,
@@ -62,14 +62,20 @@ export interface ReoptOptions {
  * throws — we never fall back to charge 0. The conformer's own atoms (its order)
  * carry the geometry.
  *
+ * `maxcoreMib` is REQUIRED (ADR-024 o27.3): the `%maxcore` Rust's `fitted_maxcore` fitted for the
+ * child's run target. The emitted child must carry exactly that value once.
+ *
  * @throws if the source has no inline coordinate block, the conformer has no
- * atoms, or the emitted child's (charge, multiplicity) does not match the source.
+ * atoms, the emitted child's (charge, multiplicity) does not match the source, or its
+ * `%maxcore` is not exactly `maxcoreMib`, once.
  */
 export function buildReoptInput(
   sourceInputText: string,
   conformer: Conformer,
+  maxcoreMib: number,
   opts: ReoptOptions = {},
 ): string {
+  requireMaxcoreArgument(maxcoreMib, "re-opt");
   // 1. Inherit (charge, mult) from the SOURCE — the existing parser, not a regex.
   //    `null` means no inline `* xyz` block (or `* xyzfile`); we refuse rather than
   //    default charge to 0 (the footgun). NOTE: `sceneFromOrcaInput` defaults to
@@ -108,8 +114,8 @@ export function buildReoptInput(
   const freq = opts.freq ?? true;
   const state: BuilderState = {
     ...DEFAULT_BUILDER_STATE,
-    // The local fitted %maxcore (ADR-024 o26.13.4), not DEFAULT_BUILDER_STATE's 2000.
-    maxcore: localMaxcore(),
+    // The target's fitted %maxcore (ADR-024 o27.3), never DEFAULT_BUILDER_STATE's 2000.
+    maxcore: maxcoreMib,
     methodFamily: "composite",
     composite: opts.method ?? DEFAULT_REOPT_METHOD,
     jobType: freq ? "Opt Freq" : "Opt",
@@ -153,6 +159,8 @@ export function buildReoptInput(
       );
     }
   }
+  //    (c) its `%maxcore` is the fitted value, exactly once (ADR-024 o27.3).
+  assertFanoutMaxcore(input, maxcoreMib, "re-opt");
 
   return input;
 }

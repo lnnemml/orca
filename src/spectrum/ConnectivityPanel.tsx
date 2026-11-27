@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-import type { Job, JobStatus, ParsedResults, Pathway, Reaction } from "../types";
+import type { Job, ParsedResults, Pathway, Reaction, RemoteState } from "../types";
 import { buildConnectivityChildren } from "../scene/connectivity";
 import { reactantHint } from "../reactions/compare";
 import { GroupSelect } from "../groups/GroupSelect";
 import { useGroupPicker, useJobGroupId } from "../groups/useGroupPicker";
+import { fanoutReport, keepsGoing, runFanout, type FanoutTarget } from "../jobs/fanout";
+import {
+  childLabel,
+  isConnectivityChildTerminal,
+  isNotFound,
+  resetRefusal,
+  type ChildRead,
+} from "../jobs/fanout-children";
+import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget, useRemoteRecords } from "../jobs/fanout-hooks";
 import {
   connectivityVerdict,
   reactionCoordinateChanges,
@@ -14,6 +23,27 @@ import {
   type Geometry,
 } from "./mode";
 
+/** What the panel remembers per TS job (`localStorage`, no schema change): the children it created —
+ *  `backwardId` null when only the forward child could be created (ADR-024 o27.14.4) — and the run
+ *  target chosen at the click (absent in an entry from before o27). */
+interface StoredChildren {
+  forwardId: string;
+  backwardId: string | null;
+  target?: FanoutTarget;
+}
+
+/** A stored entry, or null when absent or unreadable. */
+function readStored(storageKey: string): StoredChildren | null {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as Partial<StoredChildren>;
+    return typeof v.forwardId === "string" ? { forwardId: v.forwardId, backwardId: v.backwardId ?? null, target: v.target } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Connectivity check on a LOCATED transition state (Stage E2). Displaces the TS ±δ
  * along its single imaginary mode, creates TWO plain-Opt children (the app generates
@@ -21,21 +51,26 @@ import {
  * whether they reached two distinct basins. The imaginary mode IS the reaction
  * coordinate; see `wiki/orca/connectivity.md`.
  *
- * Rendered only for a located TS (`imaginary_count === 1`). The two child job ids are
- * persisted in `localStorage` keyed by the TS job (no schema change) so the verdict
- * survives a reload. Honest-absent throughout: while a child is running / has not
- * parsed / failed, the panel says so and never fabricates a verdict.
+ * The children run on the target chosen beside the button — the TS's own preselected — through the
+ * shared fan-out core (ADR-024 o27): `%maxcore` fitted for that target before anything is created,
+ * both ids recorded right after the create (state + `localStorage`, keyed by the TS job), backward
+ * submitted only once forward is queued or waiting for the slot. Honest-absent throughout: while a
+ * child is running / has not parsed / failed, the panel says so and never fabricates a verdict.
  */
 export function ConnectivityPanel({
   tsJobId,
   tsJobTitle,
   results,
+  sourceBackendId,
   onOpenJob,
 }: {
   tsJobId: string;
   tsJobTitle: string;
   results: ParsedResults;
-  onOpenJob?: (jobId: string) => void;
+  /** Where the TS ran: the preselected "Run on" (o27.2). */
+  sourceBackendId: string | null;
+  /** Open a child to look at it — never runs it (o27.12.1). */
+  onOpenJob: (jobId: string) => void;
 }) {
   const f = results.frequencies;
   const storageKey = `orcastudio.connectivity.${tsJobId}`;
@@ -43,21 +78,21 @@ export function ConnectivityPanel({
   const [delta, setDelta] = useState(DEFAULT_CONNECTIVITY_DELTA_ANGSTROM);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What the last Verify did (a counted report, every draft named) or why Reset was refused.
+  const [message, setMessage] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   // ONE destination-group picker governs BOTH children (forward + backward): defaults to the
   // TS job's group (the source), overridable. Not the active sidebar group (unit 2b).
   const picker = useGroupPicker(useJobGroupId(tsJobId));
-  const [children, setChildren] = useState<{ forwardId: string; backwardId: string } | null>(
-    () => {
-      try {
-        const raw = localStorage.getItem(storageKey);
-        return raw ? (JSON.parse(raw) as { forwardId: string; backwardId: string }) : null;
-      } catch {
-        return null;
-      }
-    },
+  const runOn = useFanoutTarget(sourceBackendId);
+  const [children, setChildren] = useState<StoredChildren | null>(() => readStored(storageKey));
+  const [fwd, setFwd] = useState<ChildView | null>(null);
+  const [bwd, setBwd] = useState<ChildView | null>(null);
+  const childIds = useMemo(
+    () => (children ? [children.forwardId, ...(children.backwardId ? [children.backwardId] : [])] : []),
+    [children],
   );
-  const [fwd, setFwd] = useState<ChildState | null>(null);
-  const [bwd, setBwd] = useState<ChildState | null>(null);
+  // The children's remote records (o27.12.3): their labels come from the detail's own view.
+  const records = useRemoteRecords(childIds);
 
   // "Study from this OptTS" (Stage F3): once BOTH connectivity children are parsed, turn the TS +
   // its two children into a reaction study. The user DESIGNATES which child is the reactant basin
@@ -82,78 +117,47 @@ export function ConnectivityPanel({
     }
   }, [f]);
 
-  // Poll the two children until both are terminal; read results once a child is parsed.
+  // Poll the children until each is at rest (or gone); read results once a child is parsed.
   useEffect(() => {
     if (!children) return;
     let live = true;
-    const poll = async () => {
-      const read = async (id: string): Promise<ChildState> => {
-        const j = await invoke<Job>("get_job", { id });
-        let res: ParsedResults | null = null;
-        if (j.status === "parsed") {
-          res = await invoke<ParsedResults | null>("read_job_results", { id });
-        }
-        return { id, status: j.status, results: res };
-      };
+    const read = async (id: string, before: ChildView | null): Promise<ChildView> => {
       try {
-        const [a, b] = await Promise.all([read(children.forwardId), read(children.backwardId)]);
-        if (!live) return;
-        setFwd(a);
-        setBwd(b);
-      } catch {
-        /* a transient read error — the next tick retries */
+        const j = await invoke<Job>("get_job", { id });
+        const res = j.status === "parsed" ? await invoke<ParsedResults | null>("read_job_results", { id }) : null;
+        return { id, read: { kind: "read", job: j }, results: res };
+      } catch (e) {
+        // A deleted child is gone (o27.14.1); any other failure is transient — keep what we had.
+        if (isNotFound(e)) return { id, read: { kind: "gone" }, results: null };
+        return before ?? { id, read: { kind: "unread" }, results: null };
       }
+    };
+    const poll = async () => {
+      const [a, b] = await Promise.all([
+        read(children.forwardId, fwd),
+        children.backwardId ? read(children.backwardId, bwd) : Promise.resolve(null),
+      ]);
+      if (!live) return;
+      setFwd(a);
+      setBwd(b);
     };
     void poll();
     const timer = setInterval(() => {
-      // Stop once both are terminal (parsed/failed/cancelled).
-      if (isTerminal(fwd?.status) && isTerminal(bwd?.status)) return;
+      // Stop once every child is at rest or gone.
+      if (atRest(fwd) && (children.backwardId === null || atRest(bwd))) return;
       void poll();
     }, 2000);
     return () => {
       live = false;
       clearInterval(timer);
     };
-  }, [children, fwd?.status, bwd?.status]);
+    // The poll restarts when a child's status or message changes (as before: on the status).
+  }, [children, fwd?.read.kind, bwd?.read.kind, statusKey(fwd), statusKey(bwd)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const disabled = !f || f.imaginary_count !== 1 || imaginaryMode == null;
 
-  const onVerify = useCallback(async () => {
-    if (disabled || creating || imaginaryMode == null) return;
-    setCreating(true);
-    setError(null);
-    try {
-      // Read the TS job's OWN input as the context (method/solvation/charge) — never
-      // reconstruct it. The pure builder inherits + asserts (c, m) and method/solvation.
-      const ts = await invoke<Job>("get_job", { id: tsJobId });
-      const tsGeometry: Geometry = results.final_geometry;
-      const { forwardInput, backwardInput } = buildConnectivityChildren(
-        ts.input_content,
-        tsGeometry,
-        imaginaryMode,
-        delta,
-      );
-      // Reuse the GENERIC source-agnostic child-create path (create_optts_job): source
-      // = the TS job, so both children join the TS's pathway. Nothing here is
-      // OptTS/scan-specific — the SAME path is E3's NEB reuse.
-      const forward = await invoke<Job>("create_optts_job", {
-        sourceJobId: tsJobId,
-        title: `Connectivity → forward — ${tsJobTitle}`,
-        inputContent: forwardInput,
-      });
-      const backward = await invoke<Job>("create_optts_job", {
-        sourceJobId: tsJobId,
-        title: `Connectivity ← backward — ${tsJobTitle}`,
-        inputContent: backwardInput,
-      });
-      // ONE picker → BOTH children land in the one picked group (default = the TS's group)
-      // before submitting (unit 2b). No-op each when untouched + ungrouped source.
-      await picker.assignPicked(forward.id);
-      await picker.assignPicked(backward.id);
-      // ADR-024 o20.2: this fan-out has no "Run on" choice — submit locally and say so.
-      await invoke("submit_job", { id: forward.id, target: null });
-      await invoke("submit_job", { id: backward.id, target: null });
-      const next = { forwardId: forward.id, backwardId: backward.id };
+  const persist = useCallback(
+    (next: StoredChildren) => {
       try {
         localStorage.setItem(storageKey, JSON.stringify(next));
       } catch {
@@ -162,17 +166,78 @@ export function ConnectivityPanel({
       setFwd(null);
       setBwd(null);
       setChildren(next);
-    } catch (e) {
-      // A charge / no-`* xyz` post-condition failure (buildConnectivityChildren) lands
-      // here — no job created.
-      console.error("[connectivity]", e);
-      setError(String(e));
+    },
+    [storageKey],
+  );
+
+  const onVerify = useCallback(async () => {
+    if (disabled || creating || imaginaryMode == null) return;
+    // The run target is read once, at the click (o27.2): the fit and both submits get this value.
+    const target = runOn.read();
+    setCreating(true);
+    setError(null);
+    setMessage(null);
+    try {
+      // Read the TS job's OWN input as the context (method/solvation/charge) — never
+      // reconstruct it. The pure builder inherits + asserts (c, m), method/solvation and %maxcore.
+      let ts: Job;
+      try {
+        ts = await invoke<Job>("get_job", { id: tsJobId });
+      } catch (e) {
+        setError(`could not read the TS job: ${String(e)} — no job was created`);
+        return;
+      }
+      const tsGeometry: Geometry = results.final_geometry;
+      // Reuse the GENERIC source-agnostic child-create path (create_optts_job): source = the TS
+      // job, so both children join the TS's pathway. Nothing here is OptTS/scan-specific.
+      const result = await runFanout(
+        {
+          readTarget: () => target,
+          build: (mib) => {
+            const { forwardInput, backwardInput } = buildConnectivityChildren(ts.input_content, tsGeometry, imaginaryMode, delta, mib);
+            return [forwardInput, backwardInput];
+          },
+          // Both ids are recorded right after the create, before any submit (o27.5, o27.14.4): a
+          // new Verify can never create a third and fourth child while two are live.
+          run: {
+            kind: "createAllThenSubmit",
+            onCreated: (jobs) => persist({ forwardId: jobs[0].id, backwardId: jobs[1]?.id ?? null, target }),
+          },
+        },
+        {
+          // ONE picker → BOTH children land in the one picked group (default = the TS's group).
+          ...tauriFanoutDeps((id) => picker.assignPicked(id)),
+          create: (input, i) =>
+            invoke<Job>("create_optts_job", {
+              sourceJobId: tsJobId,
+              title: i === 0 ? `Connectivity → forward — ${tsJobTitle}` : `Connectivity ← backward — ${tsJobTitle}`,
+              inputContent: input,
+            }),
+        },
+      );
+      if (result.kind === "notCreated") {
+        setError(fanoutReport(result));
+        return;
+      }
+      const clean =
+        result.failure === null &&
+        result.notCreated === 0 &&
+        result.children.every((c) => c.kind === "submitted" && keepsGoing(c.submit.outcome));
+      setMessage({ text: `Connectivity check ${runsOnText(result.target)}: ${fanoutReport(result)}`, tone: clean ? "ok" : "warn" });
     } finally {
       setCreating(false);
     }
-  }, [disabled, creating, imaginaryMode, tsJobId, tsJobTitle, results, delta, storageKey, picker]);
+  }, [disabled, creating, imaginaryMode, tsJobId, tsJobTitle, results, delta, picker, runOn, persist]);
 
   const onReset = useCallback(() => {
+    // Never while a child is live, briefly not while one is unread; a deleted one allows it (o27.14.1).
+    const reads: ChildRead[] = [fwd?.read ?? { kind: "unread" }];
+    if (children?.backwardId) reads.push(bwd?.read ?? { kind: "unread" });
+    const refused = resetRefusal(reads);
+    if (refused !== null) {
+      setMessage({ text: `Reset refused: ${refused}`, tone: "warn" });
+      return;
+    }
     try {
       localStorage.removeItem(storageKey);
     } catch {
@@ -182,7 +247,8 @@ export function ConnectivityPanel({
     setFwd(null);
     setBwd(null);
     setError(null);
-  }, [storageKey]);
+    setMessage(null);
+  }, [storageKey, fwd, bwd, children]);
 
   if (!f || f.imaginary_count !== 1) return null;
 
@@ -197,7 +263,7 @@ export function ConnectivityPanel({
       </div>
 
       {!children ? (
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <label className="mono" style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 4 }}>
             δ (Å)
             <input
@@ -223,6 +289,7 @@ export function ConnectivityPanel({
           >
             {creating ? "Creating…" : "Verify connectivity (± imaginary mode)"}
           </button>
+          <FanoutRunOn choice={runOn} disabled={creating} />
           <label
             className="scan-control"
             title="Destination group for BOTH connectivity children (forward + backward)"
@@ -240,21 +307,29 @@ export function ConnectivityPanel({
       ) : (
         <ConnectivityVerdict
           fwd={fwd}
-          bwd={bwd}
+          bwd={children.backwardId ? bwd : null}
+          hasBackward={children.backwardId !== null}
+          records={records}
+          ranOn={children.target ?? null}
           tsGeometry={results.final_geometry}
           onOpenJob={onOpenJob}
           onReset={onReset}
         />
       )}
 
+      {message ? (
+        <div className={`banner ${message.tone}`} style={{ marginTop: 6 }} data-testid="connectivity-message">
+          {message.text}
+        </div>
+      ) : null}
       {error ? (
-        <div className="banner err" style={{ marginTop: 6 }}>
-          Connectivity check failed (no jobs created): {error}
+        <div className="banner err" style={{ marginTop: 6 }} data-testid="connectivity-error">
+          Connectivity check: {error}
         </div>
       ) : null}
 
       {/* Stage F3 — a reaction STUDY from this OptTS: shown once both children are parsed. */}
-      {children && fwd?.results && bwd?.results ? (
+      {children && children.backwardId && fwd?.results && bwd?.results ? (
         <StudyFromOptTs
           tsJobId={tsJobId}
           tsJobTitle={tsJobTitle}
@@ -395,48 +470,75 @@ function StudyFromOptTs({
   );
 }
 
-interface ChildState {
+/** One child as the panel sees it: its read (row, not yet read, or gone) and, once parsed, its results. */
+interface ChildView {
   id: string;
-  status: JobStatus;
+  read: ChildRead<Job>;
   results: ParsedResults | null;
 }
 
-// Local children only: the connectivity check submits both relaxations locally (ADR-024 o20.2), so a
-// child is never remote and never `lost` (o25.1, a remote-only status) — left out on purpose.
-function isTerminal(s: JobStatus | undefined): boolean {
-  return s === "parsed" || s === "failed" || s === "cancelled";
+/** A child that needs no more polling: at rest (`isConnectivityChildTerminal`, o27.6) or gone. */
+function atRest(c: ChildView | null): boolean {
+  if (!c) return false;
+  if (c.read.kind === "gone") return true;
+  return c.read.kind === "read" && isConnectivityChildTerminal(c.read.job);
+}
+
+/** What restarts the poll: a child's status and message. */
+function statusKey(c: ChildView | null): string {
+  return c?.read.kind === "read" ? `${c.read.job.status}|${c.read.job.error_message ?? ""}` : "";
 }
 
 /** The verdict once (or before) both children have relaxed. Honest-pending: no verdict
- * is shown until BOTH are parsed; a failed/cancelled child is reported as such. */
+ * is shown until BOTH are parsed; a failed or lost child is reported with its message. */
 function ConnectivityVerdict({
   fwd,
   bwd,
+  hasBackward,
+  records,
+  ranOn,
   tsGeometry,
   onOpenJob,
   onReset,
 }: {
-  fwd: ChildState | null;
-  bwd: ChildState | null;
+  fwd: ChildView | null;
+  bwd: ChildView | null;
+  hasBackward: boolean;
+  records: ReadonlyMap<string, RemoteState | null>;
+  /** The target chosen at the click (null for an entry from before o27). */
+  ranOn: FanoutTarget | null;
   tsGeometry: Geometry;
-  onOpenJob?: (jobId: string) => void;
+  onOpenJob: (jobId: string) => void;
   onReset: () => void;
 }) {
   const bothParsed = fwd?.results != null && bwd?.results != null;
+  const rows = [fwd, bwd].flatMap((c) => (c?.read.kind === "read" ? [c.read.job] : []));
+  const broken = rows.filter((j) => j.status === "failed" || j.status === "lost");
 
   let body: React.ReactNode;
-  if (fwd?.status === "failed" || bwd?.status === "failed") {
+  if (broken.length > 0) {
     body = (
-      <div className="banner err">
-        A child job failed — connectivity is undetermined. Re-run after fixing the input.
+      <div className="banner err" data-testid="connectivity-failed">
+        {broken.map((j) => (
+          <div key={j.id}>
+            “{j.title}” {j.status === "lost" ? "was lost on the server" : "failed"} — connectivity is undetermined
+            {j.error_message ? `: ${j.error_message}` : "."}
+          </div>
+        ))}
+      </div>
+    );
+  } else if (!hasBackward) {
+    body = (
+      <div className="banner warn">
+        Only the forward child was created — connectivity cannot be decided. Reset and verify again.
       </div>
     );
   } else if (!bothParsed) {
+    const word = (c: ChildView | null) => (c?.read.kind === "read" ? c.read.job.status : c?.read.kind === "gone" ? "deleted" : "…");
     body = (
       <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
-        pending — forward: <strong>{fwd?.status ?? "…"}</strong>, backward:{" "}
-        <strong>{bwd?.status ?? "…"}</strong> (verdict appears when both parse; both run locally on
-        this machine)
+        pending — forward: <strong>{word(fwd)}</strong>, backward: <strong>{word(bwd)}</strong> (verdict appears when
+        both parse{ranOn ? `; both ${runsOnText(ranOn)}` : ""})
       </div>
     );
   } else {
@@ -452,8 +554,8 @@ function ConnectivityVerdict({
   return (
     <div style={{ display: "grid", gap: 6 }}>
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-        <ChildBadge label="forward →" child={fwd} onOpenJob={onOpenJob} />
-        <ChildBadge label="← backward" child={bwd} onOpenJob={onOpenJob} />
+        <ChildBadge label="forward →" child={fwd} records={records} onOpenJob={onOpenJob} />
+        {hasBackward ? <ChildBadge label="← backward" child={bwd} records={records} onOpenJob={onOpenJob} /> : null}
         <button className="btn btn-sm" onClick={onReset} title="Forget these children and start over">
           reset
         </button>
@@ -463,29 +565,40 @@ function ConnectivityVerdict({
   );
 }
 
+/** A child's badge: the detail's own label (`childLabel`, o27.6); a click only OPENS it, never runs it
+ *  (the view-only `onOpenJob`, o27.12.1). */
 function ChildBadge({
   label,
   child,
+  records,
   onOpenJob,
 }: {
   label: string;
-  child: ChildState | null;
-  onOpenJob?: (jobId: string) => void;
+  child: ChildView | null;
+  records: ReadonlyMap<string, RemoteState | null>;
+  onOpenJob: (jobId: string) => void;
 }) {
+  let badge: React.ReactNode;
+  if (child?.read.kind === "read") {
+    const job = child.read.job;
+    badge = (
+      <button
+        onClick={() => onOpenJob(job.id)}
+        title="Open this job"
+        aria-label={`Open the ${label} child`}
+        style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
+      >
+        <span className={`badge ${job.status}`}>{childLabel(job, records.get(job.id) ?? null)}</span>
+      </button>
+    );
+  } else if (child?.read.kind === "gone") {
+    badge = <span className="badge">deleted</span>;
+  } else {
+    badge = <span className="badge">…</span>;
+  }
   return (
     <span className="mono" style={{ fontSize: 12 }}>
-      {label}{" "}
-      {child ? (
-        <button
-          onClick={() => onOpenJob?.(child.id)}
-          title="Open this job"
-          style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
-        >
-          <span className={`badge ${child.status}`}>{child.status}</span>
-        </button>
-      ) : (
-        <span className="badge">…</span>
-      )}
+      {label} {badge}
     </span>
   );
 }

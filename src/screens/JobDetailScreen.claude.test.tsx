@@ -90,6 +90,7 @@ const screenFor = (autoRun: boolean) => (
     onIterate={() => {}}
     onUseConformer={() => {}}
     onOpenJob={() => {}}
+    onOpenAndRun={() => {}}
   />
 );
 
@@ -189,6 +190,7 @@ describe("JobDetailScreen: the auto-run submit of a Claude draft keeps its targe
       onIterate={() => {}}
       onUseConformer={() => {}}
       onOpenJob={() => {}}
+      onOpenAndRun={() => {}}
     />
   );
 

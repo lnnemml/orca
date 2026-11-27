@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { Job, ScanSurface2d } from "../types";
-import { buildOptTSInput } from "../scene/optts";
+import { runOptTsRefine } from "../jobs/fanout-refine";
+import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget } from "../jobs/fanout-hooks";
 import {
   OptTSMethodPicker,
   useSourceIsXtb,
@@ -34,11 +35,15 @@ import { ContourPlot } from "./ContourPlot";
 export function ScanSurface2dPanel({
   jobId,
   jobTitle,
-  onOpenJob,
+  sourceBackendId,
+  onOpenAndRun,
 }: {
   jobId: string;
   jobTitle: string;
-  onOpenJob?: (jobId: string) => void;
+  /** Where this scan ran: the refine's preselected "Run on" (ADR-024 o27.2). */
+  sourceBackendId: string | null;
+  /** Open the refined child with auto-run on `target` — the detail submits it (o27.4.3, o27.12.1). */
+  onOpenAndRun: (jobId: string, target: string | null) => void;
 }) {
   // undefined = loading; null = no surface (absent .dat); else the payload.
   const [surface, setSurface] = useState<ScanSurface2d | null | undefined>(undefined);
@@ -52,6 +57,9 @@ export function ScanSurface2dPanel({
 
   // 2b group picker — default = THIS scan job's group; rides the create_optts_job handoff.
   const picker = useGroupPicker(useJobGroupId(jobId));
+  // The refine's "Run on" (ADR-024 o27.2): this scan's own target preselected. Above the grid, since
+  // the trigger is a node click.
+  const runOn = useFanoutTarget(sourceBackendId);
 
   useEffect(() => {
     let live = true;
@@ -126,24 +134,26 @@ export function ScanSurface2dPanel({
       const row = grid.nodeRow(i1, i2); // 1-based row = point-file NNN = geometries[row-1]
       const seed = surface.geometries[row - 1];
       if (!seed) throw new Error(`no geometry for node (${i1}, ${i2}) → row ${row}`);
-      // Reuse the ScanProfilePanel handoff verbatim: read THIS job's own input (method/charge),
-      // seed the source-agnostic OptTS engine from the picked node, create + submit + navigate.
-      const source = await invoke<Job>("get_job", { id: jobId });
-      // `methodOverride` is `{}` (inherit) unless the user picked a level — default is byte-identical.
-      const input = buildOptTSInput(source.input_content, seed, methodOverride);
-      const child = await invoke<Job>("create_optts_job", {
-        sourceJobId: jobId,
-        title: `OptTS — ${jobTitle}`,
-        inputContent: input,
-      });
-      await picker.assignPicked(child.id); // the 2b group picker rides along
-      // ADR-024 o20.2: this fan-out has no "Run on" choice — submit locally and say so.
-      await invoke("submit_job", { id: child.id, target: null });
-      onOpenJob?.(child.id);
+      // The shared refine (ADR-024 o27.4.3), as the 1D profile's: the target read at the click, THIS
+      // job's own input (method/charge), the picked node as the seed, fitted, created, grouped and
+      // opened with auto-run on that target. `methodOverride` `{}` = inherit (byte-identical).
+      setRefineError(
+        await runOptTsRefine({
+          readTarget: runOn.read,
+          sourceJobId: jobId,
+          title: `OptTS — ${jobTitle}`,
+          seed,
+          options: methodOverride,
+          getJob: (id) => invoke<Job>("get_job", { id }),
+          create: (input) => invoke<Job>("create_optts_job", { sourceJobId: jobId, title: `OptTS — ${jobTitle}`, inputContent: input }),
+          deps: tauriFanoutDeps((id) => picker.assignPicked(id)),
+          openAndRun: onOpenAndRun,
+        }),
+      );
     } catch (e) {
-      // A charge/post-condition failure (buildOptTSInput) lands here — no job created.
+      // Only the node lookup throws here, before anything is read or created.
       console.error("[optts-2d]", e);
-      setRefineError(String(e));
+      setRefineError(`${String(e)} — no job was created`);
     } finally {
       setRefining(false);
     }
@@ -167,13 +177,17 @@ export function ScanSurface2dPanel({
         <div className="muted scan-surface-hint">
           Click a grid node to refine THAT geometry with OptTS. The global maximum is a stepwise
           corner, not the transition state — pick the col yourself (no auto-selection). The
-          refined job runs locally on this machine.
+          refined job {runsOnText(runOn.read())}.
         </div>
       )}
 
       {refineError ? (
-        <div className="banner err">OptTS refine failed (no job created): {refineError}</div>
+        <div className="banner err">OptTS refine: {refineError}</div>
       ) : null}
+
+      <div className="scan-surface-grouprow">
+        <FanoutRunOn choice={runOn} disabled={refining} />
+      </div>
 
       <div className="scan-surface-grouprow">
         <span className="muted">refined child group:</span>

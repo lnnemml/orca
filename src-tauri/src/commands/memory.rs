@@ -9,6 +9,17 @@
 //! - [`host_resources`] — this machine's RAM and free space under the data dir, read now (o26.6).
 //! - [`local_fitted_maxcore`] — the local P for the current CPU preset, and the builder's local
 //!   default derived from it (o26.5, o26.13.4).
+//! - [`fitted_maxcore`] — the `%maxcore` a fan-out child gets on its chosen run target (o27.3): the
+//!   shared core [`fitted_maxcore_for`] (MCP's `mcp_maxcore` calls it too), behind the run-target
+//!   gate (o27.12.4).
+//!
+//! **One rule for "the app's `%maxcore` on this target"** ([`fitted_maxcore_for`], ADR-024 o27.3,
+//! o27.12.4; ADR-027 decision 4). Local: `local_fitted_maxcore_with`'s default. A server: P for its
+//! stored `mem_total_kib` (KiB, converted to MiB once, inside `proposal_mib`) at n = the distinct
+//! CPUs of its core mask — the ranks `align_remote_pal` gives an input without `%pal`, which every
+//! fan-out child is; 300 when P is below it (`ServerProposal`, clamped); 2000 when the RAM is unknown
+//! or the mask is missing or unreadable (`ServerDefault`, only those). The core is **ungated**; the
+//! command adds the run-target gate, so MCP keeps answering for an unverified profile.
 //!
 //! A server's facts are the ones its last full-pass connection test stored (schema v23); NULL is
 //! "unknown — re-run the connection test", never 0.
@@ -24,8 +35,11 @@ use crate::commands::settings::DbState;
 use crate::error::AppError;
 use crate::local_backend::{resolve_cpu_config, JobRunner};
 use crate::memory::{
-    check, estimate, fitted_default_mib, host_resources_at, proposal_mib, Fact, HostResources, MemoryCheck, RankRule,
+    check, estimate, fitted_default_mib, host_resources_at, proposal_mib, ranks, Fact, HostResources, MemoryCheck, RankRule,
+    SERVER_DEFAULT_MAXCORE_MIB,
 };
+use crate::models::server_profile::ServerProfile;
+use crate::ssh_backend::run_target;
 
 /// This machine's memory file. A constant here, a parameter of every core below (the tests' seam).
 pub(crate) const PROC_MEMINFO: &str = "/proc/meminfo";
@@ -129,6 +143,76 @@ pub(crate) fn local_fitted_maxcore_with(db: &DbState, meminfo: &Path, data_dir: 
     })
 }
 
+// --- The app's `%maxcore` for a target (o27.3) -----------------------------
+
+/// Where the app's `%maxcore` came from (MCP's "set by the app", the fan-out's pre-check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaxcoreSource {
+    /// This machine: `local_fitted_maxcore_with`'s default.
+    LocalFitted,
+    /// A server: P from its stored RAM and its mask's ranks (300 when P is below it, `clamped`).
+    ServerProposal,
+    /// A server whose RAM is unknown, or with no usable core mask: [`SERVER_DEFAULT_MAXCORE_MIB`].
+    ServerDefault,
+}
+
+/// The app's `%maxcore` for one target, in MiB, and where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct FittedMaxcore {
+    pub mib: u64,
+    pub source: MaxcoreSource,
+    /// P was below 300 and `mib` is the floor 300: memory is tight for these ranks.
+    pub clamped: bool,
+}
+
+/// n for a server: the distinct CPUs of `mask`, as the submit's `align_remote_pal` derives them for
+/// an input without `%pal` (`RankRule::Remote` on an empty input). `None` for an unreadable mask.
+fn mask_ranks(mask: &str) -> Option<u32> {
+    ranks("", RankRule::Remote { core_mask: mask }).ok()
+}
+
+/// A server's `%maxcore` from its stored facts (o27.3, o27.12.4). Pure and ungated.
+pub fn server_fitted_maxcore(profile: &ServerProfile) -> FittedMaxcore {
+    match (profile.mem_total_kib, profile.core_mask.as_deref().and_then(mask_ranks)) {
+        (Some(kib), Some(n)) => FittedMaxcore {
+            mib: fitted_default_mib(Some(kib), n),
+            source: MaxcoreSource::ServerProposal,
+            clamped: proposal_mib(kib, n).is_none(),
+        },
+        _ => FittedMaxcore { mib: SERVER_DEFAULT_MAXCORE_MIB, source: MaxcoreSource::ServerDefault, clamped: false },
+    }
+}
+
+/// The shared core: the app's `%maxcore` for `target` (`None` = this machine, else a profile id).
+/// Ungated: an unverified profile still gets its value; an unknown id is `NotFound`. Takes the
+/// database lock itself, so it must not be called under it.
+pub(crate) fn fitted_maxcore_for(db: &DbState, meminfo: &Path, data_dir: &Path, target: Option<&str>) -> Result<FittedMaxcore, AppError> {
+    match target {
+        None => {
+            let local = local_fitted_maxcore_with(db, meminfo, data_dir)?;
+            Ok(FittedMaxcore {
+                mib: local.default_maxcore_mib,
+                source: MaxcoreSource::LocalFitted,
+                clamped: local.mem_total_kib.value().is_some() && local.proposal_mib.is_none(),
+            })
+        }
+        Some(id) => Ok(server_fitted_maxcore(&get_profile_conn(&*db.lock()?, id)?)),
+    }
+}
+
+/// [`fitted_maxcore_for`] behind the run-target gate (o27.4.1, o27.12.4): a profile the submit would
+/// refuse (unverified, wrong slot count, bad host, no or invalid mask) is an error, so a fan-out is
+/// never built for it. The gate is the submit's own `run_target`, never re-derived.
+pub(crate) fn fitted_maxcore_with(db: &DbState, meminfo: &Path, data_dir: &Path, target: Option<&str>) -> Result<FittedMaxcore, AppError> {
+    let Some(id) = target else {
+        return fitted_maxcore_for(db, meminfo, data_dir, None);
+    };
+    let profile = get_profile_conn(&*db.lock()?, id)?;
+    run_target(&profile)?;
+    Ok(server_fitted_maxcore(&profile))
+}
+
 // --- Tauri commands ---------------------------------------------------------
 
 /// The New Job screen's check of `input` (o26.7): Local always, and the server `target` when one is
@@ -160,6 +244,13 @@ pub fn host_resources(runner: State<'_, JobRunner>) -> Result<HostResources, App
 #[tauri::command]
 pub fn local_fitted_maxcore(db: State<'_, DbState>, runner: State<'_, JobRunner>) -> Result<LocalFittedMaxcore, AppError> {
     local_fitted_maxcore_with(&db, Path::new(PROC_MEMINFO), runner.data_dir())
+}
+
+/// The `%maxcore` a fan-out child gets on `target` (`null` = this machine; ADR-024 o27.3). Read-only.
+/// Errors for an unknown profile id and for a profile that is not a current run target.
+#[tauri::command]
+pub fn fitted_maxcore(db: State<'_, DbState>, runner: State<'_, JobRunner>, target: Option<String>) -> Result<FittedMaxcore, AppError> {
+    fitted_maxcore_with(&db, Path::new(PROC_MEMINFO), runner.data_dir(), target.as_deref())
 }
 
 #[cfg(test)]
@@ -293,6 +384,94 @@ mod tests {
         let unreadable = local_fitted_maxcore_with(&w.db, &w.dir.join("no-such"), &w.dir).unwrap();
         assert!(matches!(unreadable.mem_total_kib, Fact::Unknown { .. }));
         assert_eq!((unreadable.proposal_mib, unreadable.default_maxcore_mib), (None, 2000));
+    }
+
+    // --- The shared `%maxcore` core and the fan-out command (ADR-024 o27.3, o27.12.4) ---------
+
+    /// uni's measured facts (memory.md): 65 795 232 KiB.
+    const UNI_MEM_KIB: u64 = 65_795_232;
+
+    impl World {
+        fn fitted(&self, target: Option<&str>) -> FittedMaxcore {
+            fitted_maxcore_for(&self.db, &self.dir.join("meminfo"), &self.dir, target).unwrap()
+        }
+
+        fn command(&self, target: Option<&str>) -> Result<FittedMaxcore, AppError> {
+            fitted_maxcore_with(&self.db, &self.dir.join("meminfo"), &self.dir, target)
+        }
+    }
+
+    fn proposal(mib: u64, clamped: bool) -> FittedMaxcore {
+        FittedMaxcore { mib, source: MaxcoreSource::ServerProposal, clamped }
+    }
+
+    const SERVER_DEFAULT: FittedMaxcore =
+        FittedMaxcore { mib: SERVER_DEFAULT_MAXCORE_MIB, source: MaxcoreSource::ServerDefault, clamped: false };
+
+    /// A server gets P for its stored RAM at n = its mask's distinct CPUs, whatever this machine's
+    /// preset: uni (24 CPUs) → (57 827 − 140) div 24 − 100 = 2303 → 2300; the same RAM on a mask
+    /// `0-2` → (57 687 div 3) − 100 = 19 129 → 19 100. CONTROLS: the local preset's ranks (8 → 7100)
+    /// or this machine's CPU count for a server → red; 2000 for a known RAM → red.
+    #[test]
+    fn a_server_gets_p_for_its_mask_from_its_stored_ram() {
+        let w = World::new();
+        w.sql(&format!("UPDATE server_profiles SET mem_total_kib = {UNI_MEM_KIB} WHERE id = 'uni'"));
+        assert_eq!(w.fitted(Some("uni")), proposal(2300, false));
+        w.sql("INSERT INTO settings (key, value) VALUES ('cpu_preset', 'custom'), ('cpu_nprocs', '4') \
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        assert_eq!(w.fitted(Some("uni")), proposal(2300, false), "the local preset never reaches a server");
+        w.sql("UPDATE server_profiles SET core_mask = '0-2' WHERE id = 'uni'");
+        assert_eq!(w.fitted(Some("uni")), proposal(19_100, false), "n = 3, the mask's distinct CPUs");
+        w.sql("UPDATE server_profiles SET core_mask = '0-2,1,2' WHERE id = 'uni'");
+        assert_eq!(w.fitted(Some("uni")), proposal(19_100, false), "overlaps counted once, as align_remote_pal does");
+    }
+
+    /// P below 300 is 300, reported as the proposal, clamped (o27.12.4); unknown RAM, no mask or an
+    /// unreadable mask is the 2000 default — and only those. CONTROL: drop the clamp → red.
+    #[test]
+    fn a_tight_server_gets_300_clamped_and_an_unknown_one_2000() {
+        let w = World::new();
+        assert_eq!(w.fitted(Some("uni")), SERVER_DEFAULT, "never tested: RAM unknown");
+        w.sql(&format!("UPDATE server_profiles SET mem_total_kib = {UNI_MEM_KIB}"));
+        assert_eq!(w.fitted(Some("nomask")), SERVER_DEFAULT, "no mask");
+        w.sql("UPDATE server_profiles SET core_mask = 'x-y' WHERE id = 'nomask'");
+        assert_eq!(w.fitted(Some("nomask")), SERVER_DEFAULT, "an unreadable mask");
+        // 1 GiB at 24 ranks: (943 − 140) div 24 − 100 < 0.
+        w.sql("UPDATE server_profiles SET mem_total_kib = 1048576 WHERE id = 'uni'");
+        assert_eq!(w.fitted(Some("uni")), proposal(300, true));
+        assert!(matches!(fitted_maxcore_for(&w.db, &w.dir.join("meminfo"), &w.dir, Some("gone")), Err(AppError::NotFound(_))));
+    }
+
+    /// Local is `local_fitted_maxcore_with`'s default, unchanged (1600 on the laptop at 8 ranks).
+    #[test]
+    fn local_is_the_local_fitted_default() {
+        let w = World::new();
+        let local = local_fitted_maxcore_with(&w.db, &w.dir.join("meminfo"), &w.dir).unwrap();
+        assert_eq!(w.fitted(None), FittedMaxcore { mib: local.default_maxcore_mib, source: MaxcoreSource::LocalFitted, clamped: false });
+        assert_eq!(w.fitted(None).mib, 1600);
+    }
+
+    /// The command answers only for a current run target (o27.4.1, o27.12.4): unverified, no mask, an
+    /// unknown id → an error; a verified one → the core's own value. CONTROL: skip the gate → red.
+    #[test]
+    fn the_command_answers_only_for_a_run_target() {
+        let w = World::new();
+        w.sql(&format!("UPDATE server_profiles SET mem_total_kib = {UNI_MEM_KIB}, core_count = 24"));
+        assert_eq!(w.fitted(Some("uni")), proposal(2300, false), "the core is ungated");
+        let unverified = w.command(Some("uni")).unwrap_err();
+        assert!(unverified.to_string().contains("not a run target"), "{unverified}");
+        w.sql("UPDATE server_profiles SET verified_at = '2026-11-25 10:00:00'");
+        assert_eq!(w.command(Some("uni")).unwrap(), w.fitted(Some("uni")));
+        assert!(w.command(Some("nomask")).is_err(), "verified, but no core mask");
+        assert!(matches!(w.command(Some("gone")), Err(AppError::NotFound(_))));
+        assert_eq!(w.command(None).unwrap(), w.fitted(None));
+    }
+
+    /// The wire shape the frontend's `FittedMaxcore` mirrors.
+    #[test]
+    fn the_fitted_maxcore_serializes_for_the_view() {
+        let json = serde_json::to_value(proposal(300, true)).unwrap();
+        assert_eq!(json, serde_json::json!({ "mib": 300, "source": "server_proposal", "clamped": true }));
     }
 
     #[test]

@@ -66,9 +66,17 @@ auto-detects it from the input rather than a stored flag.
 
 On trigger (`reoptTopK`): the k lowest-energy conformers' inputs are **built + charge-checked
 FIRST**; if any `buildReoptInput` throws, the whole fan-out aborts having created nothing (the
-create boundary refuses). Only once all k are proven does it create each via the
-`create_reopt_job` command (status `draft`, tagged with the two FKs) and `submit_job` it into
-the sequential queue (concurrency 1). All k share one mode — no mixing within a fan-out.
+create boundary refuses). The fan-out runs through the shared `runFanout` core (ADR-024 o27) on the
+**Run on** select beside the button (this GOAT job's own target preselected): `%maxcore` is fitted
+for that target first (`fitted_maxcore`; a server that is not a run target refuses, nothing
+created), then each child is created via the `create_reopt_job` command (status `draft`, tagged with
+the two FKs), moved to the picked group and submitted (`submitChild`) on that target — **stopping at
+the first child that is neither queued nor waiting for the slot**; the rest are not created. The
+message counts by outcome ("2 queued, 1 waiting for the slot, 1 not on the server (Retry in its
+detail), 2 not created") and names every draft, with "fitted for <server>" for a server child. All k
+share one mode — no mixing within a fan-out. The aggregate gets each child's full row and remote
+record (`trackRemoteStates`): a draft child reads "not submitted (draft)", a remote one the detail's
+own label (`childLabel`).
 
 `create_reopt_job` (Rust, `commands/jobs.rs`) reuses `create_job_conn` (so the child mints its
 OWN `index_map` from its OWN input) then stamps the two linkage FKs; its create-boundary

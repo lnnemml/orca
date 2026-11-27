@@ -756,6 +756,17 @@ export interface LocalFittedMaxcore {
   default_maxcore_mib: number;
 }
 
+/** Mirrors `commands/memory.rs::MaxcoreSource` (ADR-024 o27.3, o27.12.4). */
+export type MaxcoreSource = "local_fitted" | "server_proposal" | "server_default";
+
+/** Mirrors `commands/memory.rs::FittedMaxcore` — `fitted_maxcore(target)`: the `%maxcore` a fan-out
+ *  child gets on its run target, MiB. `clamped`: P was below 300 and this is the floor 300. */
+export interface FittedMaxcore {
+  mib: number;
+  source: MaxcoreSource;
+  clamped: boolean;
+}
+
 /** Mirrors `memory::HostResources` — `host_resources()`. */
 export interface HostResources {
   mem_total_kib: Fact<number>;

@@ -1466,7 +1466,7 @@ preflight. The remaining items (remote `orca_plot`, pause) moved to Phase 6 on 2
               `job:log`/`job:convergence` for watched remote jobs (`watch_job_log`, refcounted, every open
               re-streams from 0, `job:log-reset`), the log poll unguarded and sequenced with the status
               step per job, the tail drained from the verified local copy before the terminal status.
-        - [x] **B3 — UI** (**Part A ✅ 2026-10-06**: `RemoteState` record + `job:remote-state` + `remote_job_state`, TS types and pure view logic, ADR-024 o19/o19.11; **Part B ✅ 2026-10-17** `fbea751` (Anton's live WebKitGTK gate passed): "Run on" select, `openJobView` / `trackRemoteStates` listener order, `RemotePanel` + Jobs-table badges; ADR-024 o20: the last Create & Run's target remembered app-wide (`last_run_target`, the load never writes), a run target only via Create & Run — the table's "Run locally" and every fan-out (re-opt, scan/2D/NEB refines, connectivity) stay local and say so (choosing there not built in 5.3), a plugin-dialog confirm + re-check before Withdraw) (implementer `sonnet`): TS `Job` gains `backend_id`, `remote_host`,
+        - [x] **B3 — UI** (**Part A ✅ 2026-10-06**: `RemoteState` record + `job:remote-state` + `remote_job_state`, TS types and pure view logic, ADR-024 o19/o19.11; **Part B ✅ 2026-10-17** `fbea751` (Anton's live WebKitGTK gate passed): "Run on" select, `openJobView` / `trackRemoteStates` listener order, `RemotePanel` + Jobs-table badges; ADR-024 o20: the last Create & Run's target remembered app-wide (`last_run_target`, the load never writes), a run target only via Create & Run — the table's "Run locally" and every fan-out (re-opt, scan/2D/NEB refines, connectivity) stay local and say so (choosing there not built in 5.3; *since ADR-024 o27 each fan-out has its own Run on — see the o27 item below*), a plugin-dialog confirm + re-check before Withdraw) (implementer `sonnet`): TS `Job` gains `backend_id`, `remote_host`,
               `remote_job_dir`, `remote_socket`; run-target dropdown (n2 predicate, disabled reasons,
               last choice per project *(amended by o20: app-wide)*); "not on the server" / "submit interrupted" / "handled in 5.4"
               states with retry/withdraw; refusal messages; the live view per o16.7 (`watch_job_log`
@@ -1561,9 +1561,24 @@ preflight. The remaining items (remote `orca_plot`, pause) moved to Phase 6 on 2
       connection test's recorded RAM/disk (schema **v23**), prepare's fresh facts and the
       `memory_notice` beside the `%pal` notice (`wiki/modules/execution-backends.md`). **Part B built
       2026-11-19 (view):** the New Job warning row (two verdicts, the "Set `%maxcore` to P" button), the
-      builder's local default, the fan-out accessor, both submit notices (`wiki/modules/frontend.md`).
+      builder's local default, the fan-out accessor (*since ADR-024 o27 only the New Job form and the CREST buffer read it; a fan-out child's `%maxcore` is fitted for its target*), both submit notices (`wiki/modules/frontend.md`).
       **Built, pending Anton's live gate after the commit** (stop `tauri dev` and back up the DB first:
       v22 → v23). **Live gate passed 2026-11-19** (v22 → v23 clean; Anton: everything works); not ticked before G1b.
+- [~] **A run target for the five fan-outs** *(ADR-024 o27, 2026-11-25; Anton: a TS that ran on uni
+      could not have its connectivity checked there)*: connectivity, DFT re-opt and the scan / NEB / 2D
+      refines get a Run on select with the source job's target preselected; a server child gets that
+      server's fitted `%maxcore` from one Rust core shared with MCP (P < 300 → 300, unknown RAM →
+      2000); the target is pre-checked before anything is created; a still-refused submit leaves an
+      honest draft; re-opt stops at the first child neither queued nor waiting. **Part A built
+      2026-11-26:** Rust `fitted_maxcore_for` + the gated `fitted_maxcore` command (`mcp_maxcore`
+      rewired, no header, o27.13); TS builders take `%maxcore` as a required argument with a
+      post-condition, `resolveSourceTarget`, `submitChild`/`classifySubmit`, `runFanout`, the messages
+      and the child-state helpers (`wiki/modules/frontend.md`). **Part B built 2026-11-26:** the
+      `RunTargetSelect` (extracted from New Job), `useFanoutTarget` + the select beside each fan-out,
+      the five fan-outs on `runFanout` (the refines through `runOptTsRefine` + `onOpenAndRun`), the
+      detail's auto-run on `submitChild` with the fan-out-child sentence, connectivity's rows / labels /
+      banner / Reset, the re-opt aggregate's rows and records, the wording; the Part A verifier findings
+      (o27.14). **Open: Anton's live gate.**
 - [x] **New Job draft survives a tab switch** *(ADR-026, 2026-11-19; New Job UX, not remote work — found
       while testing 5.5 and done in Phase 5's window)*: a session-only Zustand draft store
       (`src/screens/new-job-draft.ts`) holds the work (title, input, iteration context, …) and the

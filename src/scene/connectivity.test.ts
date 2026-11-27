@@ -3,6 +3,11 @@ import { describe, it, expect } from "vitest";
 import { buildConnectivityChildren } from "./connectivity";
 import type { Geometry } from "../spectrum/mode";
 
+/** A fitted `%maxcore`, MiB: the builders take it as a required argument (ADR-024 o27.3). 2000 is the
+ *  value these expectations were written against (the accessor's old fallback), so they stay as they
+ *  were; that the argument is what is emitted is gated in `memory/fanout-maxcore.test.ts` (2300). */
+const MAXCORE = 2000;
+
 // A located-TS input (Menshutkin-shaped): method + solvation + OptTS Freq, charge 0 1.
 const TS_INPUT = [
   "! r2SCAN-3c SMD(DMF) OptTS Freq TightSCF",
@@ -38,6 +43,7 @@ describe("buildConnectivityChildren — two plain-Opt endpoints (Stage E2)", () 
       TS_GEOMETRY,
       IMAG_MODE,
       0.5,
+      MAXCORE,
     );
     for (const inp of [forwardInput, backwardInput]) {
       const bang = bangLine(inp).toLowerCase();
@@ -50,7 +56,7 @@ describe("buildConnectivityChildren — two plain-Opt endpoints (Stage E2)", () 
   it("inherits method + solvation from the TS VERBATIM (comparability, not the r2SCAN-3c/no-solvent default)", () => {
     // BITE: buildReoptInput on its own defaults to r2SCAN-3c with NO solvation; a
     // connectivity child that dropped SMD(DMF) would relax on a different surface.
-    const { forwardInput } = buildConnectivityChildren(TS_INPUT, TS_GEOMETRY, IMAG_MODE, 0.5);
+    const { forwardInput } = buildConnectivityChildren(TS_INPUT, TS_GEOMETRY, IMAG_MODE, 0.5, MAXCORE);
     expect(bangLine(forwardInput)).toContain("r2SCAN-3c");
     expect(bangLine(forwardInput)).toContain("SMD(DMF)");
   });
@@ -61,6 +67,7 @@ describe("buildConnectivityChildren — two plain-Opt endpoints (Stage E2)", () 
       TS_GEOMETRY,
       IMAG_MODE,
       0.5,
+      MAXCORE,
     );
     expect(xyzHeader(forwardInput)).toBe("* xyz 0 1");
     expect(xyzHeader(backwardInput)).toBe("* xyz 0 1");
@@ -73,6 +80,7 @@ describe("buildConnectivityChildren — two plain-Opt endpoints (Stage E2)", () 
       TS_GEOMETRY,
       IMAG_MODE,
       0.5,
+      MAXCORE,
     );
     expect(xyzHeader(forwardInput)).toBe("* xyz -1 1");
     expect(xyzHeader(backwardInput)).toBe("* xyz -1 1");
@@ -84,6 +92,7 @@ describe("buildConnectivityChildren — two plain-Opt endpoints (Stage E2)", () 
       TS_GEOMETRY,
       IMAG_MODE,
       0.5,
+      MAXCORE,
     );
     expect(forwardInput).not.toBe(backwardInput);
   });
@@ -91,7 +100,7 @@ describe("buildConnectivityChildren — two plain-Opt endpoints (Stage E2)", () 
   it("throws when the TS source has no inline * xyz block (never defaults charge to 0)", () => {
     const noXyz = "! r2SCAN-3c SMD(DMF) OptTS Freq\n* xyzfile 0 1 ts.xyz\n";
     expect(() =>
-      buildConnectivityChildren(noXyz, TS_GEOMETRY, IMAG_MODE, 0.5),
+      buildConnectivityChildren(noXyz, TS_GEOMETRY, IMAG_MODE, 0.5, MAXCORE),
     ).toThrow();
   });
 });

@@ -764,3 +764,14 @@ export function resolveRunTarget(options: RunTargetOption[], settings: Record<st
   if (!stored) return null;
   return options.some((o) => o.target === stored && o.enabled) ? stored : null;
 }
+
+/**
+ * A fan-out's preselected "Run on" (ADR-024 o27.2): the target its **source** job ran on
+ * (`backend_id`, written at persist), while that profile is still among `options` **and** enabled;
+ * otherwise Local (null). A NULL `backend_id` — a local source, or a deleted profile (ON DELETE SET
+ * NULL) — is Local. Never a stale or disabled target preselected; the rule is `resolveRunTarget`'s.
+ */
+export function resolveSourceTarget(options: RunTargetOption[], backendId: string | null): string | null {
+  if (backendId == null) return null;
+  return options.some((o) => o.target === backendId && o.enabled) ? backendId : null;
+}

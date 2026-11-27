@@ -95,6 +95,7 @@ import {
 import type { Group, Job, Molecule, ParsedResults, ServerProfile, SidecarStatus } from "../types";
 import { LAST_RUN_TARGET_SETTING, runTargetOptions } from "../jobs/remote";
 import { loadRunTarget, tauriBridge } from "../jobs/live-wiring";
+import { RunTargetSelect } from "../jobs/RunTargetSelect";
 import { GroupSelect, resolveGroupAssignment } from "../groups/GroupSelect";
 import { MemoryPreflightRow, useMemoryEstimate } from "../memory/MemoryPreflightRow";
 import { createAllowed } from "../memory/preflight";
@@ -2144,24 +2145,16 @@ export function NewJobScreen({
           <label className="label" htmlFor="job-run-on">
             Run on
           </label>
-          <select
+          <RunTargetSelect
             id="job-run-on"
-            className="select"
-            value={runTarget ?? ""}
-            onChange={(e) => {
+            options={runTargets}
+            value={runTarget}
+            unlisted={unlistedTarget}
+            onChange={(target) => {
               setRunTargetTouched(true);
-              setRunTarget(e.currentTarget.value || null);
+              setRunTarget(target);
             }}
-          >
-            {unlistedTarget ? (
-              <option value={unlistedTarget}>{unlistedTarget} — profile list not loaded</option>
-            ) : null}
-            {runTargets.map((o) => (
-              <option key={o.target ?? ""} value={o.target ?? ""} disabled={!o.enabled} title={o.reason ?? undefined}>
-                {o.reason ? `${o.label} — ${o.reason}` : o.label}
-              </option>
-            ))}
-          </select>
+          />
         </div>
         <div className="row" style={{ alignSelf: "flex-end" }}>
           <button

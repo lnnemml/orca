@@ -236,6 +236,26 @@ written LF. Post-condition: the result reads back as exactly P.
 | `apply_maxcore({ input, maxcoreMib })` | the new text | the button's edit; two `%maxcore` lines are `Invalid` |
 | `host_resources()` | `HostResources { mem_total_kib: Fact, disk_avail_bytes: Fact }` | this machine, read now |
 | `local_fitted_maxcore()` | `LocalFittedMaxcore { ranks, mem_total_kib: Fact, proposal_mib, default_maxcore_mib }` | the local P for the current preset; `default_maxcore_mib` is P, 300 when P < 300, 2000 when the RAM is unreadable (o26.13.4) |
+| `fitted_maxcore({ target })` | `FittedMaxcore { mib, source: "local_fitted" \| "server_proposal" \| "server_default", clamped }` | the `%maxcore` a fan-out child gets on `target` (`null` = this machine; ADR-024 o27.3): the shared core `fitted_maxcore_for` behind the submit's own `run_target` gate (o27.12.4). An unknown profile is `NotFound`; a profile that is not a current run target (unverified, wrong slot count, bad host, no or invalid mask) is an error, so a fan-out is never fitted — or created — for it |
+
+**The app's `%maxcore` for a target — one rule** (`commands::memory::fitted_maxcore_for`, ADR-024
+o27.3, o27.12.4, o27.13). MCP's `mcp_maxcore` and the fan-outs' `fitted_maxcore` both call it, so they
+cannot disagree for one server:
+- **Local** — `local_fitted_maxcore_with`'s default (P for the preset; 300 below it; 2000 with the RAM
+  unreadable), `local_fitted`.
+- **A server** — `server_fitted_maxcore(profile)`, pure: P (`fitted_default_mib`) for the stored
+  `mem_total_kib` (KiB → MiB once, inside the proposal) at n = the distinct CPUs of the core mask, as
+  `align_remote_pal` derives them for an input without `%pal` (`memory::ranks("", Remote)`). Never the
+  laptop's preset or CPU count. uni → 2300; a mask `0-2` on the same RAM → 19 100.
+- **P below 300 → 300**, `server_proposal` with `clamped: true` — memory is tight for these ranks.
+- **`server_default` (2000, `memory::SERVER_DEFAULT_MAXCORE_MIB`) means only**: the RAM is unknown
+  (never read, or a read that failed), or the mask is missing or unreadable.
+- The core is **ungated** (MCP still answers for an unverified profile); the command adds the gate.
+- Tests (`commands/memory.rs`): `a_server_gets_p_for_its_mask_from_its_stored_ram`,
+  `a_tight_server_gets_300_clamped_and_an_unknown_one_2000`, `local_is_the_local_fitted_default`,
+  `the_command_answers_only_for_a_run_target`, `the_fitted_maxcore_serializes_for_the_view`. Their
+  controls (each run red): the preset's 8 ranks or the host's 16 CPUs for a server, 2000 for a known
+  RAM, the clamp dropped, the gate skipped.
 
 `MemoryCheck { estimate, ram, disk, proposal_mib, too_small_for_ranks, facts_measured_at, warns }`:
 `estimate` is `{ state: "estimated", ranks, maxcore_mib, maxcore_from_input, estimate_mib }` or

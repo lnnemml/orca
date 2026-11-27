@@ -38,13 +38,19 @@ export function ResultsCard({
   jobId,
   jobTitle,
   status,
+  sourceBackendId,
   onOpenJob,
+  onOpenAndRun,
 }: {
   jobId: string;
   jobTitle: string;
   status: JobStatus;
-  /** Navigate to a newly-created job (e.g. the scan panel's OptTS-refine child). */
-  onOpenJob?: (jobId: string) => void;
+  /** Where this job ran (`backend_id`): the fan-outs' preselected "Run on" (ADR-024 o27.2). */
+  sourceBackendId: string | null;
+  /** Open a job to look at it (connectivity's child badges) — never runs it (o27.12.1). */
+  onOpenJob: (jobId: string) => void;
+  /** Open a refine's new child with auto-run on `target` (o27.12.1). */
+  onOpenAndRun: (jobId: string, target: string | null) => void;
 }) {
   const [results, setResults] = useState<ParsedResults | null>(null);
 
@@ -164,7 +170,8 @@ export function ResultsCard({
             referenceElements={results.final_geometry.elements}
             jobId={jobId}
             jobTitle={jobTitle}
-            onOpenJob={onOpenJob}
+            sourceBackendId={sourceBackendId}
+            onOpenAndRun={onOpenAndRun}
           />
         )}
 
@@ -178,7 +185,8 @@ export function ResultsCard({
             neb={results.neb}
             jobId={jobId}
             jobTitle={jobTitle}
-            onOpenJob={onOpenJob}
+            sourceBackendId={sourceBackendId}
+            onOpenAndRun={onOpenAndRun}
           />
         )}
 
@@ -228,6 +236,7 @@ export function ResultsCard({
             tsJobId={jobId}
             tsJobTitle={jobTitle}
             results={results}
+            sourceBackendId={sourceBackendId}
             onOpenJob={onOpenJob}
           />
         )}

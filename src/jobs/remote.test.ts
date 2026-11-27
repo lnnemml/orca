@@ -17,6 +17,7 @@ import {
   rowActions,
   undoNotice,
   resolveRunTarget,
+  resolveSourceTarget,
   LAST_RUN_TARGET_SETTING,
   PROFILES_UNREAD_REASON,
   runSlot,
@@ -778,6 +779,21 @@ describe("resolveRunTarget (o20.1)", () => {
     expect(resolveRunTarget(options, stored(""))).toBeNull();
     expect(resolveRunTarget(options, { viewer_theme: "dark" })).toBeNull();
     expect(resolveRunTarget(options, null)).toBeNull();
+  });
+});
+
+describe("resolveSourceTarget (o27.2)", () => {
+  const options = runTargetOptions([
+    makeProfile({ id: "p1", name: "uni", run_target: { is_run_target: true, reason: null } }),
+    makeProfile({ id: "p2", name: "lab", run_target: { is_run_target: false, reason: "the profile has no core mask" } }),
+  ]);
+
+  // CONTROL: drop the `&& o.enabled` → the disabled source target is preselected → red.
+  it("preselects the source's target while it is an enabled option, else Local", () => {
+    expect(resolveSourceTarget(options, "p1")).toBe("p1");
+    expect(resolveSourceTarget(options, "p2"), "disabled → Local").toBeNull();
+    expect(resolveSourceTarget(options, "gone"), "deleted → Local").toBeNull();
+    expect(resolveSourceTarget(options, null), "a local source, or SET NULL → Local").toBeNull();
   });
 });
 

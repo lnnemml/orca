@@ -3,6 +3,11 @@ import { describe, it, expect } from "vitest";
 import { buildOptTSInput, type TsGuessGeometry } from "./optts";
 import { DEFAULT_BUILDER_STATE, type MethodSlice } from "../input-builder/build-input";
 
+/** A fitted `%maxcore`, MiB: the builders take it as a required argument (ADR-024 o27.3). 2000 is the
+ *  value these expectations were written against (the accessor's old fallback), so they stay as they
+ *  were; that the argument is what is emitted is gated in `memory/fanout-maxcore.test.ts` (2300). */
+const MAXCORE = 2000;
+
 /** A full method slice = the defaults; each test spreads the fields it overrides on top. */
 const BASE_SLICE: MethodSlice = {
   methodFamily: DEFAULT_BUILDER_STATE.methodFamily,
@@ -37,22 +42,22 @@ function keywordLine(input: string): string {
 describe("buildOptTSInput — charge/multiplicity inheritance (THE footgun)", () => {
   it("carries an anion's `-1` from source to child (BH₄⁻ class), never `0 1`", () => {
     const source = "! r2SCAN-3c OptTS SMD(DMF)\n* xyz -1 1\nB 0 0 0\nH 1 1 1\n*\n";
-    const child = buildOptTSInput(source, SEED);
+    const child = buildOptTSInput(source, SEED, MAXCORE);
     expect(xyzHeader(child)).toBe("* xyz -1 1");
     expect(child).not.toContain("* xyz 0 1");
   });
 
   it("carries a radical multiplicity `0 2` from source to child", () => {
     const source = "! r2SCAN-3c LooseOpt\n* xyz 0 2\nO 0 0 0\nH 1 0 0\n*\n";
-    expect(xyzHeader(buildOptTSInput(source, SEED))).toBe("* xyz 0 2");
+    expect(xyzHeader(buildOptTSInput(source, SEED, MAXCORE))).toBe("* xyz 0 2");
   });
 
   it("throws (never defaults to 0) when the source has no inline `* xyz` block", () => {
     // Bite: a version that defaulted charge to 0 would emit a `* xyz 0 1` child here.
-    expect(() => buildOptTSInput("! r2SCAN-3c LooseOpt\n* xyzfile 0 1 geo.xyz\n", SEED)).toThrow(
+    expect(() => buildOptTSInput("! r2SCAN-3c LooseOpt\n* xyzfile 0 1 geo.xyz\n", SEED, MAXCORE)).toThrow(
       /coordinate block/i,
     );
-    expect(() => buildOptTSInput("! r2SCAN-3c\n", SEED)).toThrow(/coordinate block/i);
+    expect(() => buildOptTSInput("! r2SCAN-3c\n", SEED, MAXCORE)).toThrow(/coordinate block/i);
   });
 });
 
@@ -65,7 +70,7 @@ describe("buildOptTSInput — OptTS + Freq + TightSCF + Calc_Hess; no Scan/Loose
     "%pal nprocs 4 end\n%maxcore 2000\n\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
 
   it("emits `! … OptTS Freq … TightSCF` and a `%geom Calc_Hess true` block", () => {
-    const child = buildOptTSInput(scanSource, SEED);
+    const child = buildOptTSInput(scanSource, SEED, MAXCORE);
     const kw = keywordLine(child);
     expect(kw).toContain("OptTS");
     expect(kw).toContain("Freq");
@@ -74,7 +79,7 @@ describe("buildOptTSInput — OptTS + Freq + TightSCF + Calc_Hess; no Scan/Loose
   });
 
   it("does NOT carry the source's opt keyword or Scan block (bite: append keeps LooseOpt)", () => {
-    const child = buildOptTSInput(scanSource, SEED);
+    const child = buildOptTSInput(scanSource, SEED, MAXCORE);
     // Bite: a naive "append OptTS to the source `!` line" would still contain LooseOpt; and a
     // "reuse the source verbatim" would still contain the Scan block. buildOrcaInput builds fresh.
     expect(child).not.toContain("LooseOpt");
@@ -87,7 +92,7 @@ describe("buildOptTSInput — OptTS + Freq + TightSCF + Calc_Hess; no Scan/Loose
 describe("buildOptTSInput — method + solvation inherited from the source (comparability)", () => {
   it("r2SCAN-3c + SMD(DMF) in → same out (not a hardcoded default)", () => {
     const source = "! r2SCAN-3c LooseOpt SMD(DMF) TightSCF\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
-    const kw = keywordLine(buildOptTSInput(source, SEED));
+    const kw = keywordLine(buildOptTSInput(source, SEED, MAXCORE));
     expect(kw).toContain("r2SCAN-3c");
     expect(kw).toContain("SMD(DMF)");
   });
@@ -96,7 +101,7 @@ describe("buildOptTSInput — method + solvation inherited from the source (comp
     // Bite: reopt.ts defaults to r2SCAN-3c; an OptTS engine that did the same would fail here.
     const source =
       "! B3LYP def2-TZVP def2/J RIJCOSX D4 SMD(water) Opt TightSCF\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
-    const kw = keywordLine(buildOptTSInput(source, SEED));
+    const kw = keywordLine(buildOptTSInput(source, SEED, MAXCORE));
     expect(kw).toContain("B3LYP");
     expect(kw).toContain("def2-TZVP");
     expect(kw).toContain("SMD(water)");
@@ -106,7 +111,7 @@ describe("buildOptTSInput — method + solvation inherited from the source (comp
   it("options.method / options.solvation override the inherited defaults", () => {
     const source = "! r2SCAN-3c SMD(DMF) LooseOpt\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
     const kw = keywordLine(
-      buildOptTSInput(source, SEED, { method: "wB97X-3c", solvation: "SMD(acetonitrile)" }),
+      buildOptTSInput(source, SEED, MAXCORE, { method: "wB97X-3c", solvation: "SMD(acetonitrile)" }),
     );
     expect(kw).toContain("wB97X-3c");
     expect(kw).toContain("SMD(acetonitrile)");
@@ -127,7 +132,7 @@ describe("buildOptTSInput — the seed geometry is emitted exactly (count + orde
       ],
     };
     const source = "! r2SCAN-3c LooseOpt\n* xyz 0 1\nC 0 0 0\n*\n";
-    const child = buildOptTSInput(source, seed);
+    const child = buildOptTSInput(source, seed, MAXCORE);
     const rows = child.split(/\r?\n/).filter((l) => /^[A-Z][a-z]?\s/.test(l.trim()));
     expect(rows).toHaveLength(3);
     expect(rows.map((r) => r.trim().split(/\s+/)[0])).toEqual(["C", "N", "I"]);
@@ -136,7 +141,7 @@ describe("buildOptTSInput — the seed geometry is emitted exactly (count + orde
   it("throws on an elements/coordinate length mismatch (rule #9)", () => {
     const bad: TsGuessGeometry = { elements: ["N", "C", "H"], xyz_angstrom: [[0, 0, 0]] };
     const source = "! r2SCAN-3c\n* xyz 0 1\nN 0 0 0\n*\n";
-    expect(() => buildOptTSInput(source, bad)).toThrow();
+    expect(() => buildOptTSInput(source, bad, MAXCORE)).toThrow();
   });
 });
 
@@ -149,10 +154,10 @@ describe("buildOptTSInput — methodState override (family model, not a flattene
   // produce EXACTLY today's output. A regression in the default path fails this three ways.
   it("inherit_default_is_byte_identical — no methodState → unchanged output", () => {
     const source = "! r2SCAN-3c LooseOpt SMD(DMF) TightSCF\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
-    const baseline = buildOptTSInput(source, SEED);
+    const baseline = buildOptTSInput(source, SEED, MAXCORE);
     // The three "no override" spellings must all equal the baseline, byte for byte.
-    expect(buildOptTSInput(source, SEED, {})).toBe(baseline);
-    expect(buildOptTSInput(source, SEED, { methodState: undefined })).toBe(baseline);
+    expect(buildOptTSInput(source, SEED, MAXCORE, {})).toBe(baseline);
+    expect(buildOptTSInput(source, SEED, MAXCORE, { methodState: undefined })).toBe(baseline);
     // And the baseline itself is pinned — the composite slot carries method + solvation verbatim.
     expect(baseline).toMatchInlineSnapshot(`
       "! r2SCAN-3c SMD(DMF) OptTS Freq TightSCF
@@ -171,7 +176,7 @@ describe("buildOptTSInput — methodState override (family model, not a flattene
   // Fixes XTB-scan → the child runs r2SCAN-3c, not XTB.
   it("composite_override — r2SCAN-3c replaces XTB, no basis/RI leaks in", () => {
     const kw = keywordLine(
-      buildOptTSInput(xtbScan, SEED, { methodState: { ...BASE_SLICE, methodFamily: "composite", composite: "r2SCAN-3c" } }),
+      buildOptTSInput(xtbScan, SEED, MAXCORE, { methodState: { ...BASE_SLICE, methodFamily: "composite", composite: "r2SCAN-3c" } }),
     );
     expect(kw).toContain("r2SCAN-3c");
     expect(kw).toContain("OptTS");
@@ -184,7 +189,7 @@ describe("buildOptTSInput — methodState override (family model, not a flattene
   // impl (jamming "B3LYP def2-TZVP" into the composite slot) emits NO aux → this goes red.
   it("dft_override_pairs_ri_aux — functional+basis carries the paired def2/J aux + RIJCOSX + D4", () => {
     const kw = keywordLine(
-      buildOptTSInput(xtbScan, SEED, {
+      buildOptTSInput(xtbScan, SEED, MAXCORE, {
         methodState: { ...BASE_SLICE, methodFamily: "dft", functional: "B3LYP", basis: "def2-TZVP", ri: "RIJCOSX", dispersion: "D4" },
       }),
     );
@@ -200,7 +205,7 @@ describe("buildOptTSInput — methodState override (family model, not a flattene
   it("inherits the source solvation under a dft override (emitted for dft, per-family)", () => {
     const source = "! r2SCAN-3c LooseOpt SMD(DMF) TightSCF\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
     const kw = keywordLine(
-      buildOptTSInput(source, SEED, {
+      buildOptTSInput(source, SEED, MAXCORE, {
         methodState: { ...BASE_SLICE, methodFamily: "dft", functional: "B3LYP", basis: "def2-TZVP" },
       }),
     );
@@ -212,14 +217,14 @@ describe("buildOptTSInput — methodState override (family model, not a flattene
   // still bites: an anion's -1 survives, and a length-mismatch seed throws under an override too.
   it("charge_mult_and_postcondition_unchanged — (c,m) inherited under an override", () => {
     const source = "! r2SCAN-3c SMD(DMF) LooseOpt\n* xyz -1 1\nB 0 0 0\nH 1 1 1\n*\n";
-    const child = buildOptTSInput(source, SEED, {
+    const child = buildOptTSInput(source, SEED, MAXCORE, {
       methodState: { ...BASE_SLICE, methodFamily: "dft", functional: "B3LYP", basis: "def2-TZVP" },
     });
     expect(xyzHeader(child)).toBe("* xyz -1 1");
     // The seed-preservation post-condition (rule #9) still fires under an override.
     const bad: TsGuessGeometry = { elements: ["N", "C", "H"], xyz_angstrom: [[0, 0, 0]] };
     expect(() =>
-      buildOptTSInput(source, bad, { methodState: { ...BASE_SLICE, methodFamily: "dft" } }),
+      buildOptTSInput(source, bad, MAXCORE, { methodState: { ...BASE_SLICE, methodFamily: "dft" } }),
     ).toThrow();
   });
 });
@@ -231,11 +236,11 @@ describe("buildOptTSInput — no `%pal` in the child, whatever the source held (
 
   it("inherit branch (no methodState): source `%pal nprocs 4 end` is not carried", () => {
     expect(SOURCE).toContain("%pal nprocs 4 end"); // the source really holds one
-    expect(palLines(buildOptTSInput(SOURCE, SEED))).toEqual([]);
+    expect(palLines(buildOptTSInput(SOURCE, SEED, MAXCORE))).toEqual([]);
   });
 
   it("override branch (methodState): source `%pal nprocs 4 end` is not carried", () => {
-    const child = buildOptTSInput(SOURCE, SEED, {
+    const child = buildOptTSInput(SOURCE, SEED, MAXCORE, {
       methodState: { ...BASE_SLICE, methodFamily: "composite", composite: "r2SCAN-3c" },
     });
     expect(palLines(child)).toEqual([]);

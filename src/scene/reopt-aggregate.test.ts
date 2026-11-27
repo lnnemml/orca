@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import { aggregateReopt, type ReoptAggregateRaw, type ReoptChild } from "./reopt-aggregate";
 import { conformerMatchesFragment, type Conformer } from "./ensemble";
 import type { RawFragment } from "./types";
+import { makeJob, makeRecord, UNI_COORDS } from "../jobs/fanout-test-fixtures";
 
 /** A minimal xTB ensemble whose energies ascend with index (GOAT order). */
 function ensemble(energiesEh: number[]): Conformer[] {
@@ -272,5 +273,34 @@ describe("aggregateReopt — mixed mode is surfaced, never silently picked", () 
     expect(c.modeInconsistent).toBe(true);
     // Mixed → electronic E used (the common denominator), both included.
     expect(c.includedCount).toBe(2);
+  });
+});
+
+describe("aggregateReopt — a child not done reads as the page should say it (ADR-024 o27.6, o27.12.3)", () => {
+  const ens = ensemble([-100.0, -99.999, -99.998]);
+  const reasonOf = (c: ReturnType<typeof aggregateReopt>, index: number) =>
+    c.excluded.find((e) => e.conformerIndex === index)?.reason;
+
+  // CONTROL: revert the draft reason to "still running" → red.
+  it("a draft child (a refused or unsubmitted fan-out child) reads 'not submitted (draft)'", () => {
+    const c = aggregateReopt(raw([child({ source_conformer_index: 0, status: "draft" })]), ens);
+    expect(reasonOf(c, 0)).toBe("not submitted (draft)");
+  });
+
+  it("a remote child takes the detail's label from its row and record; a local one is still running", () => {
+    const remoteRow = makeJob({ id: "job-1", status: "queued", backend_id: "uni", ...UNI_COORDS });
+    const rows = new Map([
+      ["job-1", { job: remoteRow, record: makeRecord({ known: { kind: "labelled", detail: "not_on_server" } }) }],
+      ["job-2", { job: makeJob({ id: "job-2", status: "running" }), record: null }],
+    ]);
+    const agg = raw([
+      child({ source_conformer_index: 1, status: "queued" }),
+      child({ source_conformer_index: 2, status: "running" }),
+    ]);
+    const c = aggregateReopt(agg, ens, rows);
+    expect(reasonOf(c, 1)).toBe("Not on the server — open the job to Retry");
+    expect(reasonOf(c, 2)).toBe("still running");
+    // Without the rows (Part A's callers), a remote child is still "still running" — never invented.
+    expect(reasonOf(aggregateReopt(agg, ens), 1)).toBe("still running");
   });
 });

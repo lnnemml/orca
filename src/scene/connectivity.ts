@@ -56,15 +56,19 @@ export interface ConnectivityChildren {
  * Method + solvation are inherited from `tsInput` verbatim (comparability); charge is
  * inherited and asserted by `buildReoptInput`.
  *
+ * `maxcoreMib` is REQUIRED (ADR-024 o27.3): both children get the value fitted for the chosen
+ * run target, asserted by `buildReoptInput`.
+ *
  * @throws (via the reused helpers) on a 3N/atom mismatch, a source with no inline
- * `* xyz` block (never defaults charge to 0), or an emitted child whose (charge, mult)
- * or atom order does not match — a bad child never reaches the create boundary.
+ * `* xyz` block (never defaults charge to 0), or an emitted child whose (charge, mult),
+ * atom order or `%maxcore` does not match — a bad child never reaches the create boundary.
  */
 export function buildConnectivityChildren(
   tsInput: string,
   tsGeometry: Geometry,
   imaginaryMode: number[],
   deltaAngstrom: number,
+  maxcoreMib: number,
 ): ConnectivityChildren {
   const { forward, backward } = displaceAlongImaginaryMode(
     tsGeometry,
@@ -75,6 +79,6 @@ export function buildConnectivityChildren(
   // carried in the composite slot; `buildReoptInput` inherits/asserts charge itself.
   const method = methodSolvationKeywords(tsInput).join(" ");
   const build = (g: Geometry) =>
-    buildReoptInput(tsInput, geometryToConformer(g), { method, freq: false });
+    buildReoptInput(tsInput, geometryToConformer(g), maxcoreMib, { method, freq: false });
   return { forwardInput: build(forward), backwardInput: build(backward) };
 }

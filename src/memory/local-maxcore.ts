@@ -4,9 +4,11 @@
 //! when the Settings CPU preset is saved. Until it loads, and if the call fails, it yields 2000 —
 //! today's value, so nothing regresses.
 //!
-//! Read **synchronously** (`localMaxcore()`), so the fan-out builders (`scene/optts.ts`,
-//! `scene/reopt.ts` and the connectivity children through it, `crest/reopt.ts`; the scan/NEB refines
-//! go through `buildOptTSInput`) stay synchronous; components subscribe with `useLocalMaxcore()`.
+//! Read **synchronously** (`localMaxcore()`). Its readers are the CREST cluster re-opt buffer
+//! (`crest/reopt.ts`, not a fan-out: it loads the New Job editor) and the New Job form
+//! (`useLocalMaxcore()`). The fan-out builders (`scene/reopt.ts`, `scene/optts.ts`, the connectivity
+//! children) take `%maxcore` as a required argument instead (ADR-024 o27.3): the value Rust's
+//! `fitted_maxcore` fits for the fan-out's chosen run target (`src/jobs/fanout.ts`).
 
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";

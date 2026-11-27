@@ -397,8 +397,10 @@ pub fn submit_remote(
     upload_and_submit(db, runner, sink, &plan)
 }
 
-/// The run-target gate (n item 2): `verified_at` gates new submits and retries only (n 6a).
-fn run_target(profile: &ServerProfile) -> Result<&str, AppError> {
+/// The run-target gate (n item 2): `verified_at` gates new submits and retries only (n 6a). Also the
+/// gate of the read-only `fitted_maxcore` command (o27.12.4), so a fan-out is fitted only for a
+/// profile the submit would accept.
+pub(crate) fn run_target(profile: &ServerProfile) -> Result<&str, AppError> {
     is_run_target(profile)
         .map_err(|why| AppError::Backend(format!("server profile {} is not a run target: {why}", profile.name)))?;
     if profile.slot_count != 1 {

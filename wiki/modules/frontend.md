@@ -47,7 +47,8 @@ shows the draft as it was left.
   (`openSection: "builder" | "templates" | "add" | null`, default `null` → editor + viewer visible).
   Two create buttons: **Create Job** (draft → Jobs) and **Create & Run** (create → open detail with
   `autoRun`). It does **not** submit itself — the detail screen submits after attaching listeners.
-  A **Run on** select beside them (ADR-024 o5) lists `runTargetOptions(list_server_profiles)`:
+  A **Run on** select beside them (ADR-024 o5; the shared `RunTargetSelect`, `src/jobs/RunTargetSelect.tsx`,
+  which the fan-outs render too) lists `runTargetOptions(list_server_profiles)`:
   `Local` (the default) and every server profile, a profile disabled with Rust's reason in its text
   unless it is a run target. Only **Create & Run** uses the choice — it travels to the detail screen
   as `runTarget` and becomes `submit_job`'s `target`; a draft created with **Create Job** and run
@@ -171,11 +172,18 @@ shows the draft as it was left.
   `undoNotice` into the notice banner beside the run (`.banner.warn`; a submit's `%pal` notice stays
   `.banner.ok`). A refusal (the in-flight guard) shows Rust's text in the error banner. The header's
   `created` / `started` / `finished` times go through `formatLaptopUtc`; the dashboard is open by
-  default while the job is live (`isLiveStatus`: `cancelling` included). The re-opt fan-out submits its children locally (`target: null`) and its
-  queued message says they run locally on this machine (o20.2). So does every other fan-out that
-  submits without a target (`target: null`, ADR-024 o20.2): the OptTS refines of the 1D scan
-  profile and the NEB band ("runs locally on this machine" beside the button), the 2D surface's
-  click-to-refine (its hint), and the connectivity check (its pending line).
+  default while the job is live (`isLiveStatus`: `cancelling` included). **The auto-run** (Create &
+  Run, a Claude draft's Run, a refine's child) goes through `autoRunRefusal`, then `submitChild` — one
+  submit-and-notices path (ADR-024 o27.4.4); a refusal shows Rust's text, and for a **fan-out child**
+  (`fanoutChild`, set by `onOpenAndRun`) on a server, once the re-read row is still a draft, the
+  "fitted for <server> (`%maxcore` P) … re-run the fan-out instead" sentence is appended
+  (`fanoutChildRefusal`, o27.12.2). Props: the view-only `onOpenJob(id)` and the required
+  `onOpenAndRun(id, target)` (`openDetail(id, true, target, { fanoutChild: true })`), threaded to
+  `ResultsCard` and the refine panels with `sourceBackendId` (o27.12.1). Every fan-out (the DFT
+  re-opt here, the 1D-scan / NEB / 2D-surface refines, the connectivity check) has a **Run on** select
+  beside its trigger (`FanoutRunOn` over `useFanoutTarget`, the source's target preselected) and
+  names the target in its wording ("runs on uni" / "runs locally on this machine") — see "The
+  fan-out core" below.
   Also hosts the convergence dashboard, the output console/search, the ensemble panel, **New
   iteration**, and Open Folder — all below.
 - **`MoleculesScreen`** — a `.jobs-table` (Name / Formula / Charge / Tags / Created (`formatLaptopUtc`) / Use+Delete);
@@ -336,8 +344,10 @@ Dropdowns → a valid `.inp`, still hand-editable in Monaco (`form → text` one
     blank), `{kind:"explicit", nprocs}` (ASCII digits, a safe integer > 0) or `{kind:"invalid"}`
     (0, a sign, a decimal point, an exponent, other text). The derived producers (OptTS, GOAT/IRC
     re-opt, CREST re-opt) spread the defaults, so they are auto and never inherit a source's `%pal`;
-    their `%maxcore` is **not** the default's 2000 but the fan-out accessor's local value
-    (`localMaxcore()`, ADR-024 o26.13.4 — see "Memory and disk preflight").
+    their `%maxcore` is **not** the default's 2000. The fan-out builders (`buildReoptInput`, so
+    `buildConnectivityChildren`, and both paths of `buildOptTSInput`) take it as a **required
+    argument**, `maxcoreMib`, and assert it back (ADR-024 o27.3, "The fan-out core"); only the CREST
+    cluster buffer reads the local accessor (`localMaxcore()`, o26.13.4).
 - **`InputBuilderForm.tsx`** — collapsible, **Scene-driven**: it derives a (single-fragment) Scene
   from the current buffer via `sceneFromOrcaInput`. With a Scene present, **Charge is read-only**
   (`totalCharge(scene)`, a "Σ of N fragments" caption), **Multiplicity stays editable** (written into
@@ -995,14 +1005,19 @@ number is Rust's; the view only words it. **Warn, never block.**
   re-run the connection test" and **no U** (o26.14.3); no estimate → its reason ("cannot read the
   input's memory setting: …"); `too_small_for_ranks` → "this target is too small for n ranks at any
   useful %maxcore", no button. The row **hides** when nothing warns and every fact is known.
-- **The fan-out accessor** (`local-maxcore.ts`, o26.13.4) — a module cache of
+- **The local accessor** (`local-maxcore.ts`, o26.13.4) — a module cache of
   `local_fitted_maxcore().default_maxcore_mib`, loaded at app start (`App.tsx`) and re-read when
   Settings saves the CPU preset; **2000 before it loads** or after a failed load (no regression).
-  Read synchronously by `localMaxcore()` in every derived local fan-out — `scene/reopt.ts` (GOAT/IRC
-  re-opt and, through it, the connectivity children), `scene/optts.ts` (both paths; the scan and NEB
-  refines call it), `crest/reopt.ts` — so the builders stay synchronous; `useLocalMaxcore()`
-  (`useSyncExternalStore`) gives it to the New Job form. The fan-outs get the fitted value but no
-  warning of their own (o26.8).
+  Its readers are `crest/reopt.ts` (the cluster re-opt buffer, not a fan-out) through
+  `localMaxcore()`, and the New Job form through `useLocalMaxcore()` (`useSyncExternalStore`). The
+  five fan-outs never read it: each passes its builders the value Rust's `fitted_maxcore` fits for
+  the fan-out's chosen target (ADR-024 o27.3). They get the fitted value but no memory warning of
+  their own (o26.8).
+- **The fan-out `%maxcore` post-condition** (`src/memory/fanout-maxcore.ts`, ADR-024 o27.3) —
+  `requireMaxcoreArgument` refuses an argument that is not a positive whole number of MiB before
+  building; `assertFanoutMaxcore(input, mib, who)`, run by each fan-out builder after the charge and
+  geometry checks, throws unless the built input has **exactly one** `%maxcore` line (Rust's
+  `maxcore_lines` locator) stating `mib`. Nothing is created after a throw.
 - **Settings → Servers** shows a verified profile's stored facts after its versions
   (`hostFactsSuffix`: " · RAM 62.7 GiB · 73.0 GiB free (measured <date>)"; a NULL fact is "unknown —
   re-run the connection test").
@@ -1014,8 +1029,10 @@ number is Rust's; the view only words it. **Warn, never block.**
   screen too; two lines with a server, one without; an older reply — and an older request's failure —
   not applied; the button replaces the buffer and exists only when the RAM warns; the row closed by
   default, its summary naming each warning target with U and threshold, the toggle; the builder
-  default (Local's value, 2000 for a server, a touched field kept); every fan-out emits the
-  accessor's value; both submit notices shown after Create & Run and Retry; Settings re-reads the
+  default (Local's value, 2000 for a server, a touched field kept); every fan-out builder emits its
+  argument exactly once (2300, with the accessor set to 1600) and the post-condition throws for an
+  ignored argument, two lines or none (controls: a builder on `DEFAULT_BUILDER_STATE.maxcore`, a second
+  `%maxcore` line in OptTS, the check made a no-op); the CREST buffer still emits the accessor's value; both submit notices shown after Create & Run and Retry; Settings re-reads the
   local default after a preset save; the stored facts in Settings → Servers.
 
 ## Remote job view logic (`src/jobs/remote.ts`) — ADR-024 o19
@@ -1306,6 +1323,95 @@ Tests (`bulk-delete.test.ts`) pin each status's side of the predicate (corrupt c
 included), the `rowActions` call and obedience, the three-way skipped split (cancellable / cancel under way / nothing offered) and its wording, the
 order, hidden/missing, the mid-list failure, the sequential start order, the selection rule and the
 flow's order (declined → nothing; summary after the reload). The screen's own JSX is not unit-tested.
+
+## The fan-out core (`src/jobs/fanout.ts`, `src/jobs/fanout-children.ts`) — ADR-024 o27
+
+The pure-plus-thin layer the five fan-outs (connectivity, DFT re-opt, and the scan-profile, NEB-band
+and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
+
+- **The choice** (`fanout-hooks.tsx`) — `useFanoutTarget(sourceBackendId)` loads
+  `list_server_profiles`, builds `runTargetOptions`, preselects `resolveSourceTarget(options,
+  backendId)`; a choice made during the load wins; a failed (or non-list) load leaves Local with the
+  error; it writes nothing. `read()` gives the choice **now** as `{ target, name }` (refs, never a
+  render's closure). `FanoutRunOn` renders `RunTargetSelect` + "runs on …" + the error beside the
+  trigger (above the grid on the 2D surface). `useRemoteRecords(ids)` holds the children's records
+  through `trackRemoteStates`. `tauriFanoutDeps(assignGroup)` supplies the gated fit (`fittedMaxcore`),
+  `submitChild` and `get_job`.
+- **The refines** (`fanout-refine.ts`) — `runOptTsRefine` reads the target first, then the source job
+  (`get_job`), then `runFanout` in `open` mode with `onOpenAndRun`; it returns null when the child was
+  opened, else the banner's text.
+- **The panels.** Re-opt (`JobDetailScreen`) and connectivity (`ConnectivityPanel`) call `runFanout`
+  directly (`submitEach` / `createAllThenSubmit`), read the target at the click, and show
+  `fanoutReport` in their banners; connectivity persists `{ forwardId, backwardId, target }` through
+  `onCreated`, polls each child's full row (NotFound → gone), labels it with `childLabel`, shows a
+  `failed`/`lost` child's `error_message`, and refuses Reset by `resetRefusal`. The re-opt aggregate
+  gets the children's rows and records.
+
+- **`resolveSourceTarget(options, backendId)`** (`remote.ts`, beside `resolveRunTarget`) — the
+  preselect: the source job's `backend_id` while it is among `runTargetOptions` **and** enabled; else
+  Local (`null`). A NULL `backend_id` (a local source, a deleted profile) is Local.
+- **`fittedMaxcore(target)`** — `invoke("fitted_maxcore")`, Rust's gated `%maxcore` for the target
+  ([execution-backends.md](execution-backends.md)); `FittedMaxcore { mib, source, clamped }` in
+  `types.ts`.
+- **`classifySubmit(response)`** — `SubmitResponse` → `ChildOutcome`: `enqueued`; `pending`
+  (`not_claimed` at `step: "submit"` with refusal kind `blocked` or `slot_check_failed` — Rust's
+  `makes_pending`, o27.14.3); `notOnServer` (any other
+  `not_claimed`); `killUserProcesses`; `interrupted` (`failed_after_claim`); `unknown`; `local` (a null
+  answer). Decided on the refusal's variant, never its text. `keepsGoing`: `enqueued`, `pending`,
+  `local`.
+- **`submitChild(id, target, submit?)`** — `submit_job`, returning `{ outcome, notices }`
+  (`submitNotices`' three texts); a refusal is **thrown raw**, no message composed (o27.12.5).
+- **`runFanout(plan, deps)`** — fit → build → create → assign the group → submit or open, with every
+  effect injected (`fit`, `create`, `assignGroup`, `submit`, `getJob`). It never throws and calls
+  nothing else (no setting is written; not `last_run_target`).
+  - `plan.readTarget()` is called **once**; that value reaches both `fit` and the submit or open.
+  - A failed fit → `notCreated` with "could not prepare a job for <name>: …"; a failed build (a
+    post-condition) → `notCreated`; nothing is created in either.
+  - `run.kind`: `submitEach` (re-opt: create, assign, submit, child by child; the **stop rule** — go on
+    only while `keepsGoing`; the rest are not created); `createAllThenSubmit` (connectivity: create
+    every child, `onCreated(jobs)` **before any submit** — also with the forward child alone when the
+    backward create fails (o27.14.4) — assign, then submit in order under the stop rule — a later
+    child stays a draft); `open` (the refines: create, assign, `openAndRun(id, target)`).
+  - When `submit` throws, the row is **re-read** (`getJob`) before it is called a draft; a non-draft
+    status is named as it is, a failed re-read says the state is unknown.
+- **Messages** — `fanoutSummary` counts by outcome ("2 queued, 1 waiting for the slot, 1 not on the
+  server (Retry in its detail), 2 not created"); `refusedChildMessage` gives a server draft its title,
+  the reason and `fittedForSentence` ("It was fitted for <server> (%maxcore P) — the Jobs table can
+  only run it locally, where P may not fit; re-run the fan-out instead"), a local draft the reason
+  only; `leftChildMessages` names **every** child left as a draft by its title — refused, held back
+  by the stop rule, a failed group assignment, a sibling's failed create (o27.14.2);
+  `fanoutReport` joins the summary, those names and the failure, and says "no job was created" only
+  for `notCreated`.
+- **Children on the page** (`fanout-children.ts`) — `isConnectivityChildTerminal` (parsed, failed,
+  cancelled, `lost`, `draft`, and `completed` with an `error_message`); `childLabel(job, record)`: a
+  draft reads "not submitted (draft)", a live remote child its `remoteView` badges (with "— open the
+  job to Retry" when the view offers Retry submit), anything else its status; `resetRefusal` /
+  `resetAllowed` over each child's `ChildRead` (`read` / `unread` / `gone`, o27.14.1): refused while a
+  child is queued (a pending submit included), running or cancelling, briefly while one is unread;
+  a gone (deleted) child allows it. `isNotFound(e)` reads Rust's `"not found: …"`. The re-opt aggregate (`aggregateReopt(raw, ensemble, childRows?)`) gives a draft
+  child "not submitted (draft)" and, given the rows and remote records, a remote child its
+  `childLabel`; without them, "still running".
+- **Tests** (`fanout.test.ts`, `fanout-children.test.ts`, `reopt-aggregate.test.ts`,
+  `remote.test.ts`), each control run red and restored: the enabled check dropped from
+  `resolveSourceTarget`; pending read off the refusal's text; `target: null` hard-coded in the submit;
+  the select re-read after the fit; the stop rule ignored; backward submitted after a refused forward;
+  the re-read dropped; the ids reported after the submits; a `last_run_target` write; the fitted-for
+  sentence on a local child; the old "no jobs created" text on a created run; `lost` removed from
+  `isConnectivityChildTerminal`; the draft reason reverted to "still running"; Reset allowed while
+  live; the Retry pointer dropped from `childLabel`; the prepare-step slot check read as pending
+  (o27.14.3); a gone child read as unread (o27.14.1); drafts counted but not named (o27.14.2); no
+  `onCreated` when the backward create fails (o27.14.4).
+- **Panel and screen tests** (jsdom, `invoke` faked by `fakeTauri`): `ConnectivityPanel.fanout.test.tsx`
+  (the TS's target preselected, fitted and submitted twice there; the target captured at the click
+  against a change during the TS read; a refused fit creates nothing; backward held back and named; a
+  badge only opens; remote and draft labels; the failed/lost banner; Reset refused while live and
+  allowed for a deleted child), `refine-panels.fanout.test.tsx` (the 2D surface — the contour stubbed
+  to one clickable node —, the NEB band and the 1D profile: preselect, fit, `onOpenAndRun(child,
+  target)` with no submit of their own, the click's target against a change during the source read,
+  a refused fit), `JobDetailScreen.fanout.test.tsx` (re-opt on its target, the stop rule's counts, a
+  draft child in the aggregate; a fan-out child's server refusal with the fitted-for sentence, Create &
+  Run's and a local child's without), `fanout-hooks.test.tsx` (preselect, a choice during the load
+  wins, a failed load, `fanoutChildRefusal`). Their controls are listed in the log entry.
 
 ## Queue control (status bar)
 

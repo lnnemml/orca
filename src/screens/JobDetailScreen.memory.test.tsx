@@ -117,6 +117,7 @@ const screenFor = (autoRun: boolean) => (
     onIterate={() => {}}
     onUseConformer={() => {}}
     onOpenJob={() => {}}
+    onOpenAndRun={() => {}}
   />
 );
 

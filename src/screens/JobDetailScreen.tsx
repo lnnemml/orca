@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { message } from "@tauri-apps/plugin-dialog";
 
-import type { Job, ParsedResults, StatusStep, SubmitResponse } from "../types";
+import type { Job, ParsedResults, RemoteState, ServerProfile, StatusStep, SubmitResponse } from "../types";
 import { submitNotices } from "../memory/preflight";
 import { SubmitNoticeBanners } from "../memory/SubmitNoticeBanners";
 import type { FragmentGeometryVia } from "../scene/oplog";
@@ -23,6 +23,8 @@ import { useGroupPicker } from "../groups/useGroupPicker";
 import { InlineRename } from "../jobs/InlineRename";
 import { CancelButtons } from "../jobs/CancelButtons";
 import { autoRunRefusal } from "../jobs/claude";
+import { fanoutChildRefusal, fanoutReport, keepsGoing, runFanout, submitChild } from "../jobs/fanout";
+import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget, useRemoteRecords } from "../jobs/fanout-hooks";
 import { ClaudeBadge, DetailReasons } from "../jobs/ClaudeMarks";
 import { clickCancelFamily, openJobView, tauriBridge, trackRemoteStates, type RemoteStateTracker } from "../jobs/live-wiring";
 import {
@@ -80,18 +82,26 @@ interface JobDetailScreenProps {
   /** Go to New Job after "Use this conformer": with the `conformer-scene` seed of a `new` scene, or
    *  with none after a `replace` edited the draft's own fragment in place (ADR-026 item 6). */
   onUseConformer: (seed: DraftSeed | null) => void;
-  /** Open another job's detail screen (e.g. the scan panel's OptTS-refine child). */
+  /** A navigating refine's child (ADR-024 o27.12.2): a refused **server** auto-run says the child was
+   *  fitted for that server. Absent = an ordinary Create & Run. */
+  fanoutChild?: boolean;
+  /** Open another job's detail screen to look at it — never runs anything (ADR-024 o27.12.1). */
   onOpenJob: (jobId: string) => void;
+  /** Open a refine's new child with auto-run on `target` (o27.12.1): `openDetail(id, true, target,
+   *  { fanoutChild: true })`. Required, so a refine can never leave an unsubmitted draft silently. */
+  onOpenAndRun: (jobId: string, target: string | null) => void;
 }
 
 export function JobDetailScreen({
   jobId,
   autoRun,
   runTarget,
+  fanoutChild = false,
   onBack,
   onIterate,
   onUseConformer,
   onOpenJob,
+  onOpenAndRun,
 }: JobDetailScreenProps) {
   const [job, setJob] = useState<Job | null>(null);
   const [lines, setLines] = useState<string[]>([]);
@@ -148,15 +158,27 @@ export function JobDetailScreen({
   const [reoptSolvation, setReoptSolvation] = useState<"none" | "cpcm" | "smd">("none");
   const [reoptSolvent, setReoptSolvent] = useState("water");
   const [reoptBusy, setReoptBusy] = useState(false);
-  const [reoptMsg, setReoptMsg] = useState<string | null>(null);
+  const [reoptMsg, setReoptMsg] = useState<{ text: string; tone: "ok" | "warn" | "err" } | null>(null);
   // D2b read side: the xTB-vs-DFT comparison over this GOAT job's re-opt children.
   // Derived at read time from `read_conformer_reoptimization` + the D1 ensemble;
   // never stored. `null` = no children yet (no fan-out launched).
-  const [reoptAgg, setReoptAgg] = useState<ReoptComparison | null>(null);
+  const [reoptRaw, setReoptRaw] = useState<ReoptAggregateRaw | null>(null);
+  // The children's full rows (o27.12.3): a remote child's label needs its row and its record.
+  const [reoptRows, setReoptRows] = useState<ReadonlyMap<string, Job>>(new Map());
   const [reoptAggBusy, setReoptAggBusy] = useState(false);
   // Destination-group picker for the DFT re-opt fan-out children (unit 2b): defaults to THIS
   // GOAT job's group (the source, already in hand), overridable. Not the active sidebar group.
   const reoptGroupPicker = useGroupPicker(job?.group_id ?? null);
+  // The re-opt's "Run on" (ADR-024 o27.2): this GOAT job's own target preselected.
+  const reoptTarget = useFanoutTarget(job?.backend_id ?? null);
+  const reoptChildIds = useMemo(() => [...reoptRows.keys()], [reoptRows]);
+  const reoptRecords = useRemoteRecords(reoptChildIds);
+  const reoptAgg = useMemo<ReoptComparison | null>(() => {
+    if (!reoptRaw || !ensemble || reoptRaw.children.length === 0) return null;
+    const rows = new Map<string, { job: Job; record: RemoteState | null }>();
+    for (const [id, row] of reoptRows) rows.set(id, { job: row, record: reoptRecords.get(id) ?? null });
+    return aggregateReopt(reoptRaw, ensemble, rows);
+  }, [reoptRaw, reoptRows, reoptRecords, ensemble]);
 
   useEffect(() => {
     if (!job || !isTerminalSuccessStatus(job.status) || ensembleTried.current) return;
@@ -321,6 +343,8 @@ export function JobDetailScreen({
   // GOAT job + its conformer index. All k share one mode (no mixing within a fan-out).
   const reoptTopK = async () => {
     if (!job || !ensemble) return;
+    // The run target is read once, at the click (o27.2): the fit and every submit get this value.
+    const target = reoptTarget.read();
     const k = Math.max(1, Math.min(reoptK, ensemble.length));
     setReoptBusy(true);
     setReoptMsg(null);
@@ -335,39 +359,45 @@ export function JobDetailScreen({
           ? { solvation: { model: reoptSolvation, solvent: reoptSolvent.trim() } }
           : {}),
       };
-      // Build + charge-check ALL k inputs before creating any job (create boundary:
-      // a mismatch aborts the whole fan-out, having created nothing).
-      const built = ensemble.slice(0, k).map((conf) => ({
-        conf,
-        input: buildReoptInput(job.input_content, conf, opts),
-      }));
-      // All proven → create each as a queued child and submit into the sequential
-      // queue (concurrency 1).
-      for (const { conf, input } of built) {
-        const child = await invoke<Job>("create_reopt_job", {
-          sourceEnsembleJobId: job.id,
-          sourceConformerIndex: conf.index,
-          title: `re-opt #${conf.index + 1} — ${job.title}`,
-          inputContent: input,
-        });
-        // Move each fan-out child into the picked group (default = this job's group) before
-        // submitting (unit 2b). No-op when untouched + ungrouped source.
-        await reoptGroupPicker.assignPicked(child.id);
-        // The fan-out runs on this machine: it has no "Run on" choice of its own.
-        await invoke("submit_job", { id: child.id, target: null });
-      }
-      setReoptMsg(
-        `Queued ${built.length} DFT re-opt job${built.length === 1 ? "" : "s"} ` +
-          `(${reoptFreq ? "Opt+Freq" : "Opt-only"}${reoptSolvation !== "none" ? `, ${reoptSolvation.toUpperCase()} ${reoptSolvent.trim()}` : ""}) ` +
-          // ADR-024 o20.2: the fan-out has no "Run on" choice — say where its jobs run.
-          `to run locally on this machine.`,
+      const confs = ensemble.slice(0, k);
+      // `runFanout` (ADR-024 o27.4): fit `%maxcore` for the target (a server that is not a run
+      // target refuses here, nothing created); build + charge-check ALL k inputs before creating any
+      // (a mismatch creates nothing); then create → group → submit child by child, stopping at the
+      // first that is neither queued nor waiting for the slot (o27.5) — the rest are not created.
+      const result = await runFanout(
+        {
+          readTarget: () => target,
+          build: (mib) => confs.map((conf) => buildReoptInput(job.input_content, conf, mib, opts)),
+          run: { kind: "submitEach" },
+        },
+        {
+          // Each child goes to the picked group (default = this job's group) before its submit (2b).
+          ...tauriFanoutDeps((id) => reoptGroupPicker.assignPicked(id)),
+          create: (input, i) =>
+            invoke<Job>("create_reopt_job", {
+              sourceEnsembleJobId: job.id,
+              sourceConformerIndex: confs[i].index,
+              title: `re-opt #${confs[i].index + 1} — ${job.title}`,
+              inputContent: input,
+            }),
+        },
       );
-      // Show the (provisional) aggregate immediately — the new children appear as
-      // queued/running and are surfaced as such, not weighted.
-      void loadReoptAgg();
-    } catch (e) {
-      // A charge/geometry post-condition failure lands here — no job was created.
-      setError(`Re-opt fan-out aborted (no jobs created): ${String(e)}`);
+      const mode = `${reoptFreq ? "Opt+Freq" : "Opt-only"}${reoptSolvation !== "none" ? `, ${reoptSolvation.toUpperCase()} ${reoptSolvent.trim()}` : ""}`;
+      if (result.kind === "notCreated") {
+        setReoptMsg({ text: `DFT re-opt (${mode}): ${fanoutReport(result)}`, tone: "err" });
+      } else {
+        const clean =
+          result.failure === null &&
+          result.notCreated === 0 &&
+          result.children.every((c) => c.kind === "submitted" && keepsGoing(c.submit.outcome));
+        setReoptMsg({
+          text: `DFT re-opt (${mode}) ${runsOnText(result.target)}: ${fanoutReport(result)}`,
+          tone: clean ? "ok" : "warn",
+        });
+        // Show the (provisional) aggregate at once — the new children appear as queued/running
+        // and are surfaced as such, not weighted.
+        void loadReoptAgg();
+      }
     } finally {
       setReoptBusy(false);
     }
@@ -382,9 +412,20 @@ export function JobDetailScreen({
       const raw = await invoke<ReoptAggregateRaw>("read_conformer_reoptimization", {
         sourceJobId: jobId,
       });
-      setReoptAgg(raw.children.length ? aggregateReopt(raw, ensemble) : null);
+      // Each child's full row (o27.12.3); a row that cannot be read is left out — its child is then
+      // labelled from its status alone, never invented.
+      const rows = new Map<string, Job>();
+      await Promise.all(
+        raw.children.map(async (c) => {
+          const row = await invoke<Job>("get_job", { id: c.job_id }).catch(() => null);
+          if (row) rows.set(c.job_id, row);
+        }),
+      );
+      setReoptRaw(raw);
+      setReoptRows(rows);
     } catch {
-      setReoptAgg(null);
+      setReoptRaw(null);
+      setReoptRows(new Map());
     } finally {
       setReoptAggBusy(false);
     }
@@ -440,18 +481,24 @@ export function JobDetailScreen({
         return;
       }
       try {
-        const response = await invoke<SubmitResponse | null>("submit_job", {
-          id: jobId,
-          target: runTarget,
-        });
-        // A remote submit answers its attempt: Rust's words for a failure, the `%pal` notice and
-        // the memory notice, side by side (o26.6).
-        const shown = submitNotices(response);
+        // The one submit-and-notices path (ADR-024 o27.4.4): a remote submit answers its attempt —
+        // Rust's words for a failure, the `%pal` notice and the memory notice, side by side (o26.6).
+        const { notices: shown } = await submitChild(jobId, runTarget);
         if (shown.failure) setError(shown.failure);
         if (shown.notice) setNotice({ text: shown.notice, tone: "ok" });
         setMemoryNotice(shown.memoryNotice);
       } catch (e) {
-        setError(String(e));
+        // A refusal before persist. A refine's child on a server says it was fitted for that server
+        // once the re-read row is still a draft (o27.12.2); Create & Run keeps Rust's words.
+        setError(
+          fanoutChild
+            ? await fanoutChildRefusal(String(e), runTarget, {
+                getJob: () => invoke<Job>("get_job", { id: jobId }),
+                profileName: async (id) =>
+                  (await invoke<ServerProfile[]>("list_server_profiles")).find((p) => p.id === id)?.name ?? null,
+              })
+            : String(e),
+        );
       }
     };
     return openJobView(
@@ -778,7 +825,9 @@ export function JobDetailScreen({
           jobId={jobId}
           jobTitle={job.title}
           status={job.status}
+          sourceBackendId={job.backend_id}
           onOpenJob={onOpenJob}
+          onOpenAndRun={onOpenAndRun}
         />
       ) : null}
 
@@ -787,7 +836,12 @@ export function JobDetailScreen({
           shown separately here, gated on the input — NOT on results. A 1D scan is a different
           branch (its ScanProfilePanel lives inside ResultsCard, unchanged). */}
       {job && parseScanCoordinates(job.input_content)?.length === 2 ? (
-        <ScanSurface2dPanel jobId={jobId} jobTitle={job.title} onOpenJob={onOpenJob} />
+        <ScanSurface2dPanel
+          jobId={jobId}
+          jobTitle={job.title}
+          sourceBackendId={job.backend_id}
+          onOpenAndRun={onOpenAndRun}
+        />
       ) : null}
 
       {/* A GOAT job that finished but produced no readable ensemble: say so plainly,
@@ -935,6 +989,7 @@ export function JobDetailScreen({
                   aria-label="Destination group for the re-opt children"
                 />
               </label>
+              <FanoutRunOn choice={reoptTarget} disabled={reoptBusy} />
               <button
                 className="btn btn-primary btn-sm"
                 onClick={reoptTopK}
@@ -952,8 +1007,8 @@ export function JobDetailScreen({
                 : "Opt-only skips the frequencies (no ΔG / no TS check)."}
             </div>
             {reoptMsg ? (
-              <div className="banner ok" style={{ marginTop: 6 }}>
-                {reoptMsg}
+              <div className={`banner ${reoptMsg.tone}`} style={{ marginTop: 6 }} data-testid="reopt-message">
+                {reoptMsg.text}
               </div>
             ) : null}
           </div>

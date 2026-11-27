@@ -285,7 +285,7 @@ fn assemble_for(
     if src.atoms.is_empty() {
         return Ok(None);
     }
-    let maxcore = mcp_maxcore(env.db.db(), &env.host.meminfo, &env.host.data_dir, header, target).map_err(ToolError::from_app)?;
+    let maxcore = mcp_maxcore(env.db.db(), &env.host.meminfo, &env.host.data_dir, target).map_err(ToolError::from_app)?;
     Ok(Some((maxcore, assemble(header, maxcore.mib, &src.atoms, *cm, &src.label))))
 }
 
