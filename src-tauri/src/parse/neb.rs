@@ -343,10 +343,69 @@ impl Verified {
     pub fn ts_energy_eh(&self) -> Option<f64> {
         self.0.ts_energy_eh
     }
-    /// The final iteration's barrier (Eh) — the converged NEB-TS barrier estimate.
+    /// The final iteration's barrier (Eh) as ORCA prints it — measured from **image 0** (the
+    /// reactant end), whatever lies lower elsewhere in the band. The two barriers below are
+    /// measured from the band's minima instead.
     pub fn final_barrier_eh(&self) -> Option<f64> {
         self.0.iterations.last().map(|it| it.barrier_eh)
     }
+    /// The final iteration's **forward** barrier (Eh), measured from the lowest image on the
+    /// REACTANT side of the band: E(highest image) − min E(images 0..=i_max), over the absolute
+    /// image energies. Its zero is the pre-reactive minimum when one lies inside the band below
+    /// image 0, otherwise image 0 itself (then it equals [`Self::final_barrier_eh`]). See
+    /// [`barrier_forward_from_min_eh`].
+    pub fn barrier_forward_from_min_eh(&self) -> Option<f64> {
+        self.0.iterations.last().and_then(|it| barrier_forward_from_min_eh(&it.images))
+    }
+    /// The final iteration's **reverse** barrier (Eh), measured from the lowest image on the
+    /// PRODUCT side of the band: E(highest image) − min E(images i_max..=last). Its zero is the
+    /// product end or a post-reactive minimum inside the band. See
+    /// [`barrier_reverse_from_min_eh`].
+    pub fn barrier_reverse_from_min_eh(&self) -> Option<f64> {
+        self.0.iterations.last().and_then(|it| barrier_reverse_from_min_eh(&it.images))
+    }
+}
+
+/// The index of a band's highest image, `i_max`, or `None` for an empty band. **Tie rule:** on
+/// an exactly equal maximum the FIRST (lowest-index) image wins (a strict `>` scan), so the
+/// forward range `0..=i_max` is the shortest one that reaches the maximum. A NaN energy is never
+/// the maximum.
+fn highest_image(images: &[BandImage]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (i, img) in images.iter().enumerate() {
+        if img.energy_eh.is_nan() {
+            continue;
+        }
+        if best.map_or(true, |b| img.energy_eh > images[b].energy_eh) {
+            best = Some(i);
+        }
+    }
+    best
+}
+
+/// E(i_max) − min E over `range` of the band (Eh). `range` always contains `i_max`, so the
+/// result is ≥ 0.
+fn barrier_over(images: &[BandImage], i_max: usize, range: std::ops::RangeInclusive<usize>) -> f64 {
+    let lo = images[range].iter().map(|i| i.energy_eh).fold(f64::INFINITY, f64::min);
+    images[i_max].energy_eh - lo
+}
+
+/// Forward barrier of one band (Eh), measured from the lowest image at or before the highest:
+/// E(i_max) − min E(images 0..=i_max). Pure; `None` for an empty band. ORCA's own `barrier` is
+/// image-0-relative; this one differs from it only when a pre-reactive complex inside the band
+/// lies below image 0.
+pub(crate) fn barrier_forward_from_min_eh(images: &[BandImage]) -> Option<f64> {
+    let i_max = highest_image(images)?;
+    Some(barrier_over(images, i_max, 0..=i_max))
+}
+
+/// Reverse barrier of one band (Eh), measured from the lowest image at or after the highest:
+/// E(i_max) − min E(images i_max..=last). Pure; `None` for an empty band. On the Menshutkin
+/// fixture the product end lies 0.052 Eh below the reactant, so this (0.0676 Eh) is what a
+/// global max − min used to report as "the" barrier.
+pub(crate) fn barrier_reverse_from_min_eh(images: &[BandImage]) -> Option<f64> {
+    let i_max = highest_image(images)?;
+    Some(barrier_over(images, i_max, i_max..=images.len() - 1))
 }
 
 /// Read a bounded artifact whole, size-capped (rule #5) — NOT the unbounded `.out`.

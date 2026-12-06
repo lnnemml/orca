@@ -1,0 +1,8 @@
+! wB97X-3c CPCM(DMF) Freq
+%pal nprocs 8 end
+%maxcore 1600
+
+# charge/mult from smiles:[K+]
+* xyz 1 1
+K     0.00000000    0.00000000    0.00000000
+*

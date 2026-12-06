@@ -397,6 +397,8 @@ function neb(mep: [number, number][], tsEnergyEh: number | null): NebResults {
     iterations: [],
     mep: mep.map(([distance_angstrom, energy_eh]) => ({ distance_angstrom, energy_eh })),
     final_barrier_eh: null,
+    barrier_forward_from_min_eh: null,
+    barrier_reverse_from_min_eh: null,
     ts_geometry: { elements: ["C", "N", "H"], xyz_angstrom: [[0, 0, 0], [1, 0, 0], [2, 0, 0]] },
     ts_energy_eh: tsEnergyEh,
   };

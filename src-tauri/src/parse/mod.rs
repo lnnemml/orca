@@ -207,8 +207,8 @@ pub enum ParseError {
     },
 
     /// A section/value that parsed structurally but is not what a valid artifact
-    /// should contain (e.g. a translation/rotation zero-mode count that is neither
-    /// 5 (linear) nor 6 (non-linear)).
+    /// should contain (e.g. a translation/rotation zero-mode count the atom count does not
+    /// allow: 3 for one atom, 5 for two, 5 or 6 from three on — `hess::expected_zero_modes`).
     #[error("malformed {field}: {detail}")]
     Malformed { field: String, detail: String },
 }

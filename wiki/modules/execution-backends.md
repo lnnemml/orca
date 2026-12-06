@@ -1147,7 +1147,7 @@ l / P1).
 
 `ARTIFACT_PATTERNS` is the **one** list of a job's result artifacts, as leaf-name globs (`input.inp`,
 `output.out`, `input.xyz`, `.exit_code`, `*.property.txt`, `*.hess`, `*_trj.xyz`, `*.NEB.log`,
-`*.final.interp`, `*_converged.xyz`, `*.relaxscan*.dat`, `input.[0-9]*.xyz`, `*.finalensemble.xyz`). `is_artifact(name)` matches
+`*.final.interp`, `*_converged.xyz`, `*.relaxscan*.dat`, `input.[0-9]*.xyz`, `*.finalensemble.xyz`, `input.solvator*.xyz`). `is_artifact(name)` matches
 a name against it with rsync's wildcard meaning (`glob_match`: `*` and `?` stop at `/`, `[a-z]`
 classes). Two consumers derive from it and nothing else:
 - the curated group export, `export_group::curated_match` ([group-export.md](group-export.md));

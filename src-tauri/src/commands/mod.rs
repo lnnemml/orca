@@ -10,5 +10,6 @@ pub mod memory;
 pub mod molecules;
 pub mod reactions;
 pub mod remote_jobs;
+pub mod reparse;
 pub mod server_profiles;
 pub mod settings;

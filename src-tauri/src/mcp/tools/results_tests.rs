@@ -36,6 +36,32 @@ fn get_results_summarises_energy_modes_thermo_scan_and_neb() {
     assert_eq!(s.warning_count, 1);
 }
 
+/// W1-P Part B: the forward / reverse NEB barriers and the earlier-non-converged warning reach the
+/// served JSON under their own names; a row stored without them (parser v6) serves them as null.
+#[test]
+fn get_results_serves_the_neb_barriers_and_the_earlier_not_converged_warning() {
+    let db = TestDb::new("tools-results-w1p");
+    job_with(&db, "v7", Some(results_json(3, 3, 0, 0, "Å")));
+    let mut old = results_json(3, 3, 0, 0, "Å");
+    old.as_object_mut().unwrap().remove("earlier_not_converged");
+    let neb = old["neb"].as_object_mut().unwrap();
+    neb.remove("barrier_forward_from_min_eh");
+    neb.remove("barrier_reverse_from_min_eh");
+    job_with(&db, "v6", Some(old));
+
+    let v = serde_json::to_value(get_results(&db.conn, "v7").unwrap()).unwrap();
+    assert_eq!(v["converged"], Value::Bool(true));
+    assert_eq!(v["earlier_not_converged"], Value::Bool(true));
+    assert_eq!(v["neb"]["final_barrier_eh"], serde_json::json!(0.04));
+    assert_eq!(v["neb"]["barrier_forward_from_min_eh"], serde_json::json!(0.045));
+    assert_eq!(v["neb"]["barrier_reverse_from_min_eh"], serde_json::json!(0.07));
+
+    let v = serde_json::to_value(get_results(&db.conn, "v6").unwrap()).unwrap();
+    assert_eq!(v["earlier_not_converged"], Value::Null, "absent, never a fabricated false");
+    assert_eq!(v["neb"]["barrier_forward_from_min_eh"], Value::Null);
+    assert_eq!(v["neb"]["barrier_reverse_from_min_eh"], Value::Null);
+}
+
 /// The scan coordinate's unit comes from the stored literal: `°` gives `coordinate_deg`, anything
 /// but `Å`/`°` gives no coordinate and a warning — never a bare number.
 #[test]

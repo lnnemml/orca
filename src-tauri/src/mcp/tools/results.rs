@@ -77,8 +77,15 @@ pub struct MepPointView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NebSummary {
     pub iteration_count: usize,
-    /// The final iteration's barrier, Eh.
+    /// The final iteration's barrier as ORCA prints it, Eh, measured from image 0 (the reactant end).
     pub final_barrier_eh: Option<f64>,
+    /// The final iteration's forward barrier, Eh, measured from the lowest image at or before the
+    /// highest one (a pre-reactive minimum inside the band, else image 0). `None` for results parsed
+    /// before parser v7.
+    pub barrier_forward_from_min_eh: Option<f64>,
+    /// The final iteration's reverse barrier, Eh, measured from the lowest image at or after the
+    /// highest one (the product end, or a post-reactive minimum). `None` before parser v7.
+    pub barrier_reverse_from_min_eh: Option<f64>,
     /// The converged TS energy, Eh.
     pub ts_energy_eh: Option<f64>,
     /// The climbing image of the final iteration, 0-based.
@@ -98,8 +105,12 @@ pub struct ResultsSummary {
     pub parsed: bool,
     pub not_parsed_reason: Option<String>,
     pub final_energy_eh: Option<f64>,
-    /// The optimization verdict: `None` when the job is no optimization.
+    /// The optimization verdict (the last optimization in the output): `None` when the job is no
+    /// optimization.
     pub converged: Option<bool>,
+    /// `true` when the last optimization converged but an earlier one in the same output did not
+    /// (a multi-step job); `None` when not checked (a scan or NEB, or results parsed before parser v7).
+    pub earlier_not_converged: Option<bool>,
     pub atom_count: usize,
     pub frequencies: Option<FrequencySummary>,
     /// Thermochemistry at `temperature_k`; every energy Eh. `t_times_s_eh` is T·S, not S.
@@ -173,6 +184,8 @@ fn neb_of(r: &ParsedResults) -> Option<NebSummary> {
     Some(NebSummary {
         iteration_count: n.iterations.len(),
         final_barrier_eh: n.final_barrier_eh,
+        barrier_forward_from_min_eh: n.barrier_forward_from_min_eh,
+        barrier_reverse_from_min_eh: n.barrier_reverse_from_min_eh,
         ts_energy_eh: n.ts_energy_eh,
         climbing_image_index: n.iterations.last().and_then(|it| it.climbing_image),
         mep_point_count: n.mep.len(),
@@ -193,6 +206,7 @@ pub fn get_results(conn: &Connection, id: &str) -> Result<ResultsSummary, ToolEr
             not_parsed_reason: Some(clip(&format!("job {id} has no parsed results (status {})", job.status.as_str()), WARNING_MAX_BYTES).0),
             final_energy_eh: None,
             converged: None,
+            earlier_not_converged: None,
             atom_count: 0,
             frequencies: None,
             thermochemistry: None,
@@ -224,6 +238,7 @@ pub fn get_results(conn: &Connection, id: &str) -> Result<ResultsSummary, ToolEr
         not_parsed_reason: None,
         final_energy_eh: r.final_energy_eh,
         converged: r.converged,
+        earlier_not_converged: r.earlier_not_converged,
         atom_count: r.final_geometry.elements.len(),
         frequencies,
         thermochemistry: r.thermochemistry.clone(),

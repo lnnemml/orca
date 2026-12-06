@@ -14590,3 +14590,241 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
   `conformer-reoptimization.md`, `scan-surface-2d.md`, `mcp-server.md` (fan-out children on any target,
   never an `mcp_target`); ROADMAP l.1469 / l.1564 pointers, the o27 item still `[~]`.
 - **Next:** Anton's live WebKitGTK gate on uni.
+
+## [2026-12-05] session | M5 research findings audited against `9ef9aff`; M5 metrics journal opened
+- **Input.** The sultone research run (`~/Documents/research/sultones`, read-only here), 609 jobs of
+  Stages 1, 2, 4 through MCP: its handoff `notes/handoff-orcastudio-2026-12-05.md` (bugs A1–A12, MCP gaps
+  B1–B14, job-organization UI C). B14 was added by Anton the same day: the agent builds and edits input
+  geometries **by operations the app's code applies** (distance/angle/dihedral, form/break a bond, split
+  into fragments and move each, place a fragment from SMILES, delete atoms, place K⁺/solvent, displace
+  along a mode, cut a subset) — the ADR-027 invariant "the agent never writes coordinates" stands.
+- **Metrics.** Entry 1 of the new `architecture/m5-metrics-journal.md` (ROADMAP M5's journal): 585 `mcp`
+  / 24 `user` jobs, 57 PROPOSED by reason, 13 parse failures after a normal termination, 22 GOAT left
+  `completed`, 1 lost / 1 failed / 1 cancelled. Compute cost and false acceptances are not measured yet.
+- **Audit (three read-only explorers, key anchors re-checked by hand).** Every item is still present at
+  `9ef9aff`; nothing was fixed after 2026-11-27. Root causes worth keeping:
+  - **A4** `converged = null` on converged Opt+Freq: the verdict reads a 64 KB tail
+    (`results.rs` `VERDICT_TAIL_BYTES`), and on a large Opt+Freq `*** OPTIMIZATION RUN DONE ***` lies
+    ~164 KB before the end (dexketoprofen fixture). `convergence-status.md`'s "wide margin" holds for SP
+    and Opt only. It also feeds P3 (`classify.rs` `converged_opt_at_same_level`), which therefore
+    PROPOSES (not refuses, as the research brief said) a Freq/IRC from a converged OptTS.
+  - **A1** SOLVATOR: no `%solvator` route; the property reader's atom-count check expects the input
+    rows (27) and gets the cluster (75). `input.solvator*.xyz` is not in `ARTIFACT_PATTERNS`, so remote
+    sync never pulls it. On one local job the 75 rows are the 27 solute rows (matching after Bohr→Å)
+    then four 12-atom DMF blocks.
+  - **A6** `hess.rs` `check_zero_modes` accepts only 5 or 6 trans/rot modes; N = 1 has 3.
+  - **A7** rc 124 is the trampoline's `timeout -k 1 15` on `collect.sh`; the reply is parsed before the
+    rc is checked, so the error blames the record stream. `collect.sh` never scans the job dir, so the
+    "720 files" guess has no code path; the unbounded steps are `ps -s` and `tsp -l`. Needs a probe on uni.
+  - **A9** the "56.4 GiB" warning is the SSH submit notice (`submit_memory_notice`, live MemAvailable vs
+    MemTotal by queue state), not MCP P4; P4 uses stored MemTotal. The estimate itself reads only ranks
+    and `%maxcore`.
+  - **A2** `header.rs` knows sub-blocks only for `%geom` Constraints/Scan; any other bare `end` closes the
+    block. Even with the grammar fixed, `%docker` has no allowlist row, so it would be PROPOSED.
+  - **A5** `from_neb` sets frequencies/thermochemistry to None on purpose (its doc says NEB-TS has no
+    Freq); the barrier is relative to image 0.
+  - **A10** `started_at` is written only when the poller sees Running; `.started`'s server timestamp is
+    parsed (`markers.rs`) but never stored; `completed_at` is the app's observation time.
+  - **B1/B4/B5** the mode math (`mode.ts`) and the bond-graph code are TypeScript/sidecar only; Rust has
+    the raw mode matrix and `measure_atoms`. No RMSD/Kabsch anywhere. **B14**: the editor's op log
+    (ADR-017, `oplog.ts`, `bond-edit.ts` `planFormBond`/`planBreakBond`, sidecar set-internal) exists but
+    is applied in TS; ADR-027 §10 names reaction building through MCP as Stage 2, "a Rust port or a bridge
+    is the first fork".
+  - **B7** rename/move exist as Tauri commands; MCP writes are only `create_job`, `cancel_job`,
+    `create_group`. **B13** the relay is a dumb pipe; reconnecting means replaying `initialize` in it.
+  - **C** groups are already a tree with per-node collapse; missing: job id shown/copyable, search over
+    the tree, a source column (only GOAT conformers carry `source_ensemble_job_id`).
+- **Proposed to Anton, not decided:** wave 1 simple fixes (parsers A4/A6/A1-route+collect/A5-additive/A7;
+  MCP reads B4/B5/B6/A11/B10/B9/A12; UI C2/C4/filter), then ADR-029 for B14 with B2 → B3 → B1 as its
+  first units, ADR-027 amendments for A2 (after a probe) and the read surface; B8, B7, A8-auto, A10,
+  B11, B12, B13 later, B8 only on the journal's metrics.
+
+## [2026-12-05] decision | Order of the post-M5 fixes: wave 1, then job organization, then geometry ADRs
+- Anton approved the audit's plan with one change: **the organization wave goes before the ADR wave**,
+  "it is really hard to work now with so many jobs piled up and no organization". The organization wave
+  is to be **worked through thoroughly** (design first), not patched.
+- **Wave 1 — simple fixes, no fork.** Parsers (A4 converged over the whole output, A6 single-atom
+  `.hess`, A1 SOLVATOR route + `input.solvator*.xyz` collected, A5 a barrier from the minimum as an
+  additive field); remote collect (A7, live gate waits for uni); MCP reads (B4/B5/B6/B9/A11/B10/A12,
+  with a small ADR-027 §7 surface amendment); UI quick wins (job id shown and copyable, identical names
+  told apart, tree search, a charge choice after an xyz import).
+- **Wave 2 — job organization (was wave 3), design first:** projects above groups (C1), the source chain
+  on the job (C5), where a job lands (C3) and MCP move/rename (B7), real start/end times (A10), the SI
+  export (B12), the profile table (B11); also A8 auto-retry and B13 reconnect. B8 (allowlist by grant)
+  stays gated on the M5 metrics journal.
+- **Wave 3 — geometry ADRs (was wave 2):** ADR-029 "geometry by operations" (B14) with B2 → B3 → B1 as
+  its first units (Anton agreed: one ADR, not a separate ADR-027 amendment for B1–B3); the A2 `%DOCKER`
+  grammar amendment after a probe; the A9 memory model before DLPNO.
+- Also agreed: GOAT stays `completed` (`debugging/017`); its ensemble energies are added to the reads (B9).
+
+## [2026-12-05] fix | W1-P Part A — convergence over the whole output, single-atom .hess, SOLVATOR route, NEB barrier from the minimum
+- **A4 (convergence verdict).** `convergence::optimization_verdict_of_file` streams `output.out` line by
+  line (one reused buffer, lossy UTF-8; rule #5) and returns the verdict of the **last** marker; the pure
+  core is `optimization_verdict_from_reader<R: BufRead>`. It replaces the 64 KB tail read in
+  `results::parse_and_store` (`VERDICT_TAIL_BYTES` removed). Why: an Opt+Freq prints
+  `*** OPTIMIZATION RUN DONE ***` before the whole frequency section (~164 KB before the end on
+  dexketoprofen), so the tail stored `converged = null` for converged jobs (debugging/022 case 2; MCP P3
+  `converged_opt_at_same_level` reads the same field). `PARSER_VERSION` 6 → 7. No re-parse of existing
+  jobs (Part B).
+  - Equivalence gate `whole_output_verdict_equals_the_old_tail_verdict_where_it_had_one`: the stream and
+    the v6 tail read (kept verbatim as the test oracle `legacy_tail_verdict`) over every file in
+    `tests/fixtures`; equal wherever the tail held a marker (3 fixtures), the only widening is the
+    dexketoprofen fixture (None → Some(true)). Off-repo, read-only: the same comparison over all 695 local
+    job outputs — 114 with a marker in the tail, 0 differ; 102 widen, all to Converged, none to
+    NotConverged; no output holds both markers. Relaxed scans print one marker per step (6–144).
+  - Negative controls (each shown red, file restored byte-identical): first marker instead of last →
+    `several_markers_the_last_one_decides` red (NotConverged vs Converged); back to the 64 KB tail →
+    `large_optfreq_converged_marker_outside_the_old_tail_is_found` red (NotApplicable vs Converged) and the
+    equivalence gate red (widened `[]`); a not-converged line read as converged → equivalence gate red on
+    `optts_not_converged_tail.out`.
+- **A6 (single-atom `.hess`).** `hess.rs` `check_zero_modes` takes the allowed exact-zero count from
+  `expected_zero_modes(N)`: 1 → {3}, 2 → {5}, ≥3 → {5, 6}; the error names N and the set. A real K⁺ Freq
+  (job b432ad63) is the fixture `tests/fixtures/single_atom_k/` and now parses end to end
+  (`single_atom_freq_job_parses_end_to_end`). Negative control: one loose {3, 5, 6} for every N →
+  `three_zeros_for_a_polyatomic_is_still_malformed` and `six_zeros_for_a_diatomic_is_malformed` red.
+- **A1 (SOLVATOR).** `input_has_solvator` (a `%solvator` block, any case, whole word after `%`, outside a
+  `#` comment) routes the job past the single-structure parse like GOAT: `NoArtifact`, stays `completed`,
+  no results row, the cluster stored nowhere. `input.solvator*.xyz` joins `ARTIFACT_PATTERNS` (sync
+  examples, the real-rsync gates and the curated-export legacy oracle extended with both names). Fixture
+  `tests/fixtures/solvator/` (job b7bf6c4d `input.inp` + `input.property.txt`). Negative controls: route
+  dropped → `solvator_dir_is_routed_past_the_single_structure_readers` red with
+  `ParseFailed("length mismatch in geometry: expected 27, got 75")`; comments not stripped →
+  `input_has_solvator_detects_the_block` red; pattern removed → `every_pattern_has_examples_that_it_matches`
+  and `real_rsync_downloads_exactly_the_artifact_set` red. New page `orca/solvator.md` (measured layout:
+  27 solute rows equal to the input after Bohr→Å to 1.8e-8 Å, then 4 × 12 DMF).
+- **A5 (NEB).** `neb::Verified::barrier_from_min_eh` = max − min of the final iteration's absolute image
+  energies, beside the unchanged `final_barrier_eh` (image-0-relative). Menshutkin fixture: 0.06764541 vs
+  0.01555408 Eh. Not stored or exposed yet (it needs a `#[serde(default)]` field plus the MCP read; Part B),
+  so it carries a targeted `#[allow(dead_code)]`. Negative control: image-0-relative →
+  `barrier_from_min_is_max_minus_min_of_the_final_band` red (0.01555 vs 0.06765).
+- Wiki: `orca/convergence-status.md`, `modules/artifact-readers.md`, `orca/neb.md`, `modules/group-export.md`,
+  `modules/execution-backends.md`, +`orca/solvator.md`, `index.md`, a pointer in debugging/022.
+- **Next (Part B, not started):** re-parse the existing jobs whose stored verdict is from v6; store and
+  expose `barrier_from_min_eh`.
+
+## [2026-12-05] feat | W1-P Part B — forward/reverse NEB barriers, an earlier-non-converged warning, re-parse of existing jobs
+- **A5 — two explicit barriers replace `barrier_from_min_eh` (Anton, 2026-12-05).** Part A's global
+  max − min turned out to be the **reverse** barrier on the Menshutkin fixture (its minimum is the
+  product end, 0.0676 Eh ≈ 42.4 kcal/mol). `parse/neb.rs` now has two pure cores over the final
+  iteration's absolute image energies: `barrier_forward_from_min_eh` = E(i_max) − min E(images
+  0..=i_max) and `barrier_reverse_from_min_eh` = E(i_max) − min E(images i_max..=last); `i_max` = the
+  highest image, the **first** one on an exact tie (pinned by `an_equal_maximum_takes_the_first_image`).
+  `final_barrier_eh` (from image 0) is unchanged. Both are stored in `NebResultsJson`
+  (`#[serde(default)]` — pre-v7 rows read back `None`), set in `neb_results`, served by MCP
+  `get_results` (`NebSummary`) and mirrored in `src/types.ts`; every doc string names the barrier's
+  zero. The `allow(dead_code)` and `band_span_eh` are gone. Menshutkin: forward 0.01555408 Eh (= ORCA's,
+  image 0 is the lowest before the TS), reverse 0.06764541 Eh. A synthetic band with a pre-reactive
+  complex gives three distinct numbers (image-0 0.020, forward 0.030, reverse 0.050).
+- **A4 — the earlier-non-converged warning (Anton, 2026-12-05).** The verdict stays the last marker's.
+  `convergence::verdict_scan_from_reader` returns `VerdictScan { verdict, earlier_not_converged }` in the
+  same single streamed pass (rule #5): true iff a not-converged marker precedes a converged last marker
+  (`%compound` / `$new_job`; 0 of 695 real outputs, so a guard). Stored as
+  `ParsedResults.earlier_not_converged: Option<bool>` — **not** a bare `bool` as the brief said: `None`
+  when not checked (no readable `output.out`, a scan/NEB/2D-scan result, a pre-v7 row via
+  `#[serde(default)]`), so an old row never reads as a fabricated "checked, none" (honest-or-absent).
+  MCP `get_results` serves it next to `converged`; `ResultsCard` shows a one-line warning when
+  `converged === true && earlier_not_converged === true` (the only place the UI shows the verdict).
+- **Re-parse of existing jobs (Anton, 2026-12-05: per-job + bulk, Anton triggers, no startup pass).**
+  New `commands/reparse.rs`: one per-job core `reparse_one_conn`, used by the existing per-job
+  `reparse_job` (the job detail's "Re-parse results" button, already offered for `completed` jobs with an
+  error) and by the bulk pair `list_stale_parse_jobs` (read-only dry run) / `reparse_stale_jobs` (off the
+  IPC thread, the DB lock taken per job; no per-job `job:status` — see the live-gate bullet). Stale = `parsed`/`completed`
+  with `results.parser_version < 7`, or `completed` with an error starting `results parse failed: `
+  (now one constant, `RESULTS_PARSE_FAILED_PREFIX`, also used by the poller). Transition = the
+  post-completion parse's, plus clearing a recorded parse failure on `Parsed`/`NoArtifact` (before this,
+  `NoArtifact` left a SOLVATOR job's "27 vs 75" error in place). **Downgrade rule:** a `parsed` job whose
+  re-parse fails or now finds nothing keeps its row, status, energy and error untouched and is reported
+  `kept_previous_*` with the reason (split in the fix round below). Each job runs in its own transaction (rolled back on anything but a
+  clean `Parsed`); a job without its directory is `skipped`; a `failed`/`cancelled`/`lost` job is never
+  re-parsed (the poller never parses one). No schema migration (new fields live in the results JSON).
+  UI: Settings → Results parser (`src/jobs/ReparseSection.tsx`, pure text in `src/jobs/reparse.ts`) —
+  "Check for stale results" → count + list → "Re-parse N jobs" → per-result counts + every job that did
+  not end cleanly. Live WebKitGTK gate: Anton.
+- **Verifier LOWs.** `hess.rs` `is_linear` is true for 3 zeros (a single atom) as well as 5, matching
+  ORCA's own `&isLinear [&Type "Boolean"] true` in the K⁺ job's `.property.txt` (3 zeros verify only for
+  N = 1, so N ≥ 2 is unchanged); the `ParseError::Malformed` doc in `parse/mod.rs` names the N-dependent
+  rule; `orca/convergence-status.md` and the Part A entry above say 695 `output.out` files, not 700.
+  `PARSER_VERSION` stays 7; its v7 doc line names the new stored fields.
+- Tests (before the fix round): cargo 1570 passed / 0 failed / 31 ignored; tsc clean; vitest 117 files / 1644 tests. New:
+  `forward_and_reverse_barriers_on_the_menshutkin_band`, `forward_barrier_is_measured_from_a_pre_reactive_minimum`,
+  `an_equal_maximum_takes_the_first_image`, `barriers_on_edge_bands`; the two `earlier_not_converged`
+  convergence tests and `a_compound_output_with_an_earlier_failure_stores_the_warning`;
+  `a_v6_row_reads_back_with_the_v7_fields_absent`; MCP
+  `get_results_serves_the_neb_barriers_and_the_earlier_not_converged_warning`; `commands/reparse_tests.rs`
+  (dry run lists the five brief cases and not a failed calculation / a non-parse error; dry run writes
+  nothing; bulk per case + idempotent second run; rollback after the row is written; transition parity
+  with `parse_results_after_completion`; per-job SOLVATOR; wire names); `src/jobs/reparse.test.ts`.
+- Negative controls (each red, file restored byte-identical by `cmp`): forward range → `i_max..=last`
+  (Menshutkin + pre-reactive + edge tests red); reverse range → `0..=i_max` (Menshutkin red);
+  `earlier_not_converged` always false (convergence + results end-to-end red); `Some(false)` on an
+  unreadable output (`single_atom_freq_job_parses_end_to_end` red); `is_linear` back to `== 5`
+  (`single_atom_three_zeros_verifies` red); the "parsed now fails" arm disabled so the job is overwritten
+  (bulk red: `(Failed, Parsed, Completed)` vs `(KeptPrevious, Parsed, Parsed)`); a dry run that retires
+  errors (total_changes 52 vs 49); the transaction set to commit on drop (rollback test red: row v7 vs v6);
+  `NoArtifact` not clearing the error (bulk, per-job SOLVATOR and parity red); MCP serving the forward
+  value as the reverse one (red).
+- Wiki: `orca/neb.md`, `orca/convergence-status.md`, `modules/artifact-readers.md`, `modules/parser.md`,
+  `modules/mcp-server.md`, `modules/results-ui.md`, `modules/frontend.md`.
+- **Fix round (verifier FAIL at tree 995b1981, same day).** Two MEDIUMs in `commands/reparse.rs`:
+  (1) the `NoArtifact if old == Parsed` half of the no-downgrade guard had no test — disabling it left
+  every re-parse test green, and Anton's DB holds 2 `parsed` GOAT jobs below v7 that take that arm;
+  (2) a re-parse erased `error_message` text that is not a parse failure — `Parsed` cleared the whole
+  message and a repeated failure overwrote it, losing the remote poller's ended-first note (appended on
+  its own line after the parse). Changes: the pure `error_message_with_parse_failure` retires or
+  replaces only the line(s) starting with `results parse failed: ` and keeps every other line byte for
+  byte (a new failure takes the old line's place, or goes first); `results_parse_failed_message` writes
+  one line (a line break in the parse error becomes a space); the stale list matches such a line
+  anywhere in the message; `clear_job_parse_error_conn` is gone (no caller). LOWs: a lock failure
+  mid-run stops the run (that job `error`, the rest `skipped`, outcomes so far returned — not lost to an
+  `Err`; stop, not continue, because a poisoned lock does not recover); a `reparse:progress` event
+  (k of N) after each job, shown in the Settings card, the lock still per job; `kept_previous` split
+  into `kept_previous_parse_failed` and `kept_previous_no_result` (the reason says "routed away" or "no
+  `input.property.txt`", never "failed"; behaviour unchanged — Anton decides about the 2 GOAT jobs
+  separately); the summary states the run's own total and names the check's count when it differs.
+  New tests: `a_parsed_job_that_now_stores_no_results_keeps_its_previous_results` (GOAT input; property
+  file removed), `a_successful_reparse_keeps_a_note_that_is_not_a_parse_failure`,
+  `a_reparse_replaces_or_retires_only_the_parse_failure_line`,
+  `a_parse_failure_line_after_another_line_is_still_stale`,
+  `error_message_with_parse_failure_touches_only_the_prefixed_lines`,
+  `a_lock_failure_mid_run_stops_and_keeps_the_outcomes_so_far`, `progress_is_reported_k_of_n`; vitest
+  `reparse.test.ts` +3. New negative controls (red, restored byte-identical): the `NoArtifact` guard alone
+  disabled → `(NoArtifact, Parsed, Completed)` vs `(KeptPreviousNoResult, Parsed, Parsed)`; an
+  unconditional clear on `Parsed` → the note test and the replace/retire test red (`None` vs the note);
+  a repeated failure overwriting the whole message → the note missing; no stop on a lock failure →
+  `[Parsed, Error, Parsed]` vs `[Parsed, Error, Skipped]`; progress 0-based → `(0, 5)` vs `(1, 5)`; the
+  routed-away label reading "re-parse failed" → 2 vitest red. Totals after the round: cargo 1577 passed /
+  0 failed / 31 ignored; tsc clean; vitest 117 files / 1647 tests.
+- **Live gate (2026-12-05): the window froze during the bulk run.** Anton ran Settings → Results parser
+  → Re-parse on the real DB (tree 1975068d); the window froze for the ~2 min run and the app was closed.
+  The data side was fine (Anton, read-only afterwards): `quick_check` ok; 634 results rows at v7; the 2
+  `parsed` GOAT jobs kept at v4 (`kept_previous_no_result`); b7bf6c4d (SOLVATOR) `completed` with no
+  error; b432ad63 (K⁺) `parsed`; 6 `completed` → `parsed`; 2 left with a parse failure (the follow-up
+  below). **Cause** (the orchestrator's diagnosis, confirmed from the code): the run emitted
+  `job:status` for every changed job (~640 in ~2 min); each made `App.tsx` call `refreshQueue()` and,
+  on the Settings screen itself, `McpGrantPanel` call `loadGrant()` + `loadJobs()` — a full `list_jobs`
+  IPC taking the DB lock against the run's own per-job lock — hundreds of queued IPC calls and
+  re-renders. **Fix:** the bulk run emits NO per-job `job:status` and no coalesced event either — no
+  listener needs it: a re-parse only moves jobs between `completed` and `parsed`, which changes neither
+  the queue counts nor the grant panel (its picker takes `completed || parsed`, its in-flight count
+  live jobs), and the Jobs screen and job detail read on mount. The per-job emit decision is the pure
+  `emit_after_job` (the progress event only); `reparse:progress` stays, its handler only sets local
+  state (no IPC; one small component re-renders, ~5/s, no throttle needed). `listen` moved inside the
+  `try` in `ReparseSection` (a rejected `listen` no longer leaves `busy` stuck or rejects unhandled).
+  A second concurrent bulk run is refused by `BulkRunGuard` over a static `AtomicBool`
+  (`AppError::Conflict("a bulk re-parse is already running")`, released on drop); the button is
+  disabled while a run is busy. Tests: `the_bulk_run_emits_only_progress_per_job` (the real run over
+  the five-case world, recording every emit), `the_bulk_command_has_no_direct_job_status_emit` (a
+  source pin over the command body), `a_second_bulk_run_is_refused_while_one_runs`, vitest
+  `ReparseSection.test.tsx` (a rejected `listen` → the error shown, the button re-enabled, no
+  `reparse_stale_jobs` call; 50 progress events → the line updates, no IPC, the listener dropped once).
+  Negative controls (each red, restored byte-identical by `cmp`): a per-job `job:status` re-added in
+  `emit_after_job` → the emit list `[progress, job:status, …]` vs five progress events; `emit_status`
+  called directly in the command → "the bulk command must not emit `emit_status`"; the guard that never
+  refuses (`swap` instead of `compare_exchange`) → "a second run must be refused while the first runs";
+  `listen` back outside the `try` → the error never shown + an unhandled rejection; an IPC call in the
+  progress handler → `expected 52 to be 2` invoke calls. Totals after the round: cargo 1580 passed / 0
+  failed / 31 ignored; tsc clean; vitest 118 files / 1649 tests.
+  - **Follow-up, not fixed here:** an xtb OptTS Freq `.hess` with no `$ir_spectrum` section fails the
+    `.hess` reader (jobs 9b2d0b34, 3ee57cee; old test jobs) — the 2 jobs still failing after the run;
+    a pre-existing reader bug, out of W1-P's scope.
+

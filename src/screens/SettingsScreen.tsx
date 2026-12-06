@@ -4,6 +4,7 @@ import { reloadLocalMaxcore } from "../memory/local-maxcore";
 
 import { McpSection } from "../mcp/McpSection";
 import { ServersSection } from "../servers/ServersSection";
+import { ReparseSection } from "../jobs/ReparseSection";
 import type { CpuPresetInfo, KeySource, ModelInfo } from "../types";
 
 /** Seed/fallback default — the review-conditioned value (ADR-015 amendment); the live list drives options. */
@@ -506,6 +507,7 @@ export function SettingsScreen() {
       </div>
 
       <ServersSection />
+      <ReparseSection />
       </div>
 
       <div className="settings-col">

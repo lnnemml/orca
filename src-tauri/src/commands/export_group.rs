@@ -625,13 +625,20 @@ mod tests {
         "input_converged.xyz.bak", "input.gbw", "input.densities", "input.densitiesinfo",
         "orbital.mo7.g80.cube", "input.grid.tmp", "input.allxyz", "stderr.log", "input.json",
         "input.finalensemble.xyz", "x.finalensemble.xyz", "finalensemble.xyz", ".started", ".input.gbw.lMlWCT", "input.inp.bak", "output.out2",
-        "input.xyz2", "", ".", "input",
+        "input.xyz2", "", ".", "input", "input.solvator.xyz", "input.solvator.solventbuild.xyz",
+        "input.solvator.xyz.tmp",
     ];
 
     /// Names whose answer changed ON PURPOSE after the derivation: `*.finalensemble.xyz` (the
     /// GOAT ensemble, read by `read_job_ensemble`) joined the shared list on 2026-10-05 (Anton) so
     /// a remote GOAT job downloads it — and so the curated export now includes it too.
-    const INTENDED_CHANGES: &[&str] = &["input.finalensemble.xyz", "x.finalensemble.xyz"];
+    /// `input.solvator*.xyz` (a SOLVATOR run's cluster + solvent build) joined on 2026-12-05.
+    const INTENDED_CHANGES: &[&str] = &[
+        "input.finalensemble.xyz",
+        "x.finalensemble.xyz",
+        "input.solvator.xyz",
+        "input.solvator.solventbuild.xyz",
+    ];
 
     /// Deriving `curated_match` from the shared pattern list changed no answer, except the
     /// deliberate additions in `INTENDED_CHANGES`, which the old allowlist rejected and the

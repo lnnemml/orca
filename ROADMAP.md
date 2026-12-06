@@ -1721,7 +1721,19 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
       - [ ] **M5** live research gate (precondition done 2026-11-23: Anton added this repository's
             `.claude/settings.json` deny rule on `mcp__orcastudio__*`, M4 amendment item 1; M4c done) — a real GOAT → Opt+Freq → SP chain driven from a research folder; keep a plain
             metrics journal through it (human interventions, compute cost from the audit log and
-            jobs, false acceptances marked by Anton at the chemistry gate, recoveries)
+            jobs, false acceptances marked by Anton at the chemistry gate, recoveries) — journal: `wiki/architecture/m5-metrics-journal.md`
+            (entry 1, 2026-12-05: the sultone study, 609 jobs)
+      - **Post-M5 research fixes** (audit of the sultone handoff, 2026-12-05; order decided by Anton the
+        same day, `wiki/log.md`). Letters are the handoff's (A bugs, B MCP gaps, C job-organization UI).
+        - [ ] **Wave 1 — simple fixes:** parsers (A4, A6, A1 route + collect, A5 additive); remote
+              collect A7 (live gate on uni); MCP reads B4/B5/B6/B9/A11/B10/A12 (ADR-027 §7 amendment);
+              UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import
+        - [ ] **Wave 2 — job organization, design first:** projects (C1), source chain (C5), placement
+              (C3) + MCP move/rename (B7), real start/end times (A10), SI export (B12), profile table
+              (B11); A8 auto-retry, B13 reconnect
+        - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
+              A2 `%DOCKER` nested `END` (probe + ADR-027 amendment); A9 memory model (probe, before DLPNO)
+        - B8 (allowlist widened by a grant) only on the M5 journal's metrics
       - **Candidates after M5** (from the external review of 2026-11-24, `wiki/log.md`; ideas only,
         no code taken). Pick by what M5 actually shows; each design fork gets its ADR first.
         - [ ] **Scientific Validator — ADR-028, designed right after M5** (order: Anton, 2026-11-24;

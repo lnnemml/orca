@@ -202,3 +202,110 @@ fn a_bad_zero_count_is_malformed() {
     let err = HessFile::parse(&broken).verify(&ref_geom, &map_of(&ref_geom)).unwrap_err();
     assert!(matches!(err, ParseError::Malformed { .. }), "{err:?}");
 }
+
+// --- the trans/rot zero count is a function of N (W1-P A6) -------------------
+
+/// A REAL single-atom Freq (K⁺, wB97X-3c CPCM(DMF), job b432ad63): 3N = 3 modes, all three
+/// exact-zero translations. Before A6 this was rejected as "3 exact-zero modes; expected 5 or 6".
+#[test]
+fn single_atom_three_zeros_verifies() {
+    let text = fixture!("single_atom_k/input.hess");
+    let r = ReferenceGeometry {
+        z: vec![19],
+        xyz_angstrom: vec![[0.0, 0.0, 0.0]],
+        ids: derived_identity_ids(1),
+    };
+    let v = HessFile::parse(text)
+        .verify(&r, &map_of(&r))
+        .expect("a single atom's 3 trans zeros are legal");
+    let f = v.frequencies().unwrap();
+    assert_eq!(f.values_cm.len(), 3);
+    assert_eq!(f.zero_count, 3);
+    assert_eq!(f.imaginary_count, 0);
+    assert_eq!(v.atoms().unwrap().len(), 1);
+    // `is_linear` follows ORCA's own flag for an atom: the same job's `.property.txt` literal.
+    assert!(f.is_linear, "a single atom is linear in ORCA's isLinear sense");
+    let prop = fixture!("single_atom_k/input.property.txt");
+    assert!(prop.contains(r#"&isLinear [&Type "Boolean"] true"#), "ORCA's flag on the same job");
+}
+
+/// A synthetic non-linear triatomic (N = 3, 9 modes) with only 3 exact zeros — the single-atom
+/// count — is still MALFORMED: the allowed set depends on N, it was not widened for everyone.
+/// Negative-control target: a check that accepts {3, 5, 6} regardless of N turns this green.
+#[test]
+fn three_zeros_for_a_polyatomic_is_still_malformed() {
+    let text = "\
+$atoms
+3
+ O    15.999     0.0   0.0   0.0
+ H     1.008     1.43  0.0   1.11
+ H     1.008    -1.43  0.0   1.11
+$vibrational_frequencies
+9
+   0     0.0
+   1     0.0
+   2     0.0
+   3    50.0
+   4    60.0
+   5    70.0
+   6  1600.0
+   7  3700.0
+   8  3800.0
+$normal_modes
+9 9
+                 0        1        2        3        4        5        6        7        8
+0   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+1   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+2   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+3   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+4   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+5   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+6   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+7   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+8   0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+$ir_spectrum
+9
+   0.0   0.0   0.0   0.0 0.0 0.0
+   0.0   0.0   0.0   0.0 0.0 0.0
+   0.0   0.0   0.0   0.0 0.0 0.0
+  50.0   0.0   0.0   0.0 0.0 0.0
+  60.0   0.0   0.0   0.0 0.0 0.0
+  70.0   0.0   0.0   0.0 0.0 0.0
+1600.0   0.0   1.0   0.0 0.0 0.0
+3700.0   0.0   1.0   0.0 0.0 0.0
+3800.0   0.0   1.0   0.0 0.0 0.0
+$end
+";
+    let bohr = 0.529_177_210_903_f64;
+    let r = ReferenceGeometry {
+        z: vec![8, 1, 1],
+        xyz_angstrom: vec![
+            [0.0, 0.0, 0.0],
+            [1.43 * bohr, 0.0, 1.11 * bohr],
+            [-1.43 * bohr, 0.0, 1.11 * bohr],
+        ],
+        ids: derived_identity_ids(3),
+    };
+    match HessFile::parse(text).verify(&r, &map_of(&r)) {
+        Err(ParseError::Malformed { detail, .. }) => {
+            assert!(detail.contains("N = 3"), "the error names N: {detail}");
+            assert!(detail.contains("expected 5 or 6"), "the error names the set: {detail}");
+        }
+        other => panic!("expected Malformed for 3 zeros at N = 3, got {other:?}"),
+    }
+}
+
+/// A diatomic is always linear: 5 zeros (above) verifies, 6 does not.
+#[test]
+fn six_zeros_for_a_diatomic_is_malformed() {
+    let broken = LINEAR_HESS.replace("   5   2100.0", "   5     0.0");
+    let ref_geom = ReferenceGeometry {
+        z: vec![6, 8],
+        xyz_angstrom: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.1]],
+        ids: derived_identity_ids(2),
+    };
+    match HessFile::parse(&broken).verify(&ref_geom, &map_of(&ref_geom)) {
+        Err(ParseError::Malformed { detail, .. }) => assert!(detail.contains("expected 5"), "{detail}"),
+        other => panic!("expected Malformed for 6 zeros at N = 2, got {other:?}"),
+    }
+}

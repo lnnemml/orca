@@ -785,7 +785,7 @@ pub(crate) fn parse_results_after_completion(conn: &Connection, job_id: &str) ->
             JobStatus::Parsed
         }
         crate::results::ParseOutcome::ParseFailed(msg) => {
-            let _ = set_job_parse_error_conn(conn, job_id, &format!("results parse failed: {msg}"));
+            let _ = set_job_parse_error_conn(conn, job_id, &crate::results::results_parse_failed_message(&msg));
             JobStatus::Completed
         }
         crate::results::ParseOutcome::NoArtifact => JobStatus::Completed,
@@ -1209,8 +1209,8 @@ pub(crate) fn detect_completion(
 }
 
 /// Read the last `max_bytes` of a file (lossy UTF-8). Seeks from the end so a
-/// multi-MB output is never fully loaded (domain rule #5). `pub(crate)` so the
-/// results parser can read the same bounded tail for the convergence verdict.
+/// multi-MB output is never fully loaded (domain rule #5). `pub(crate)` for the poller's
+/// completion check.
 pub(crate) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();

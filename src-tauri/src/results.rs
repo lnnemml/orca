@@ -22,7 +22,7 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-use crate::convergence::{optimization_verdict, ConvergenceEvent, ConvergenceParser, OptVerdict};
+use crate::convergence::{verdict_scan_of_file, ConvergenceEvent, ConvergenceParser, OptVerdict, VerdictScan};
 use crate::error::AppError;
 use crate::parse::elements::symbol_of;
 use crate::parse::hess::HessFile;
@@ -41,12 +41,27 @@ use orcastudio_core::ids::{AtomId, IndexMap, OrcaIndex};
 /// - v6: + optimization convergence verdict (`converged: Option<bool>`), read from the
 ///   output tail BEFORE `.hess` so a non-converged optimization is surfaced honestly and
 ///   its expected `.hess` geometry mismatch is not a ParseFailed (`wiki/orca/convergence-status.md`).
-pub const PARSER_VERSION: u32 = 6;
+/// - v7: the convergence verdict is the LAST marker of the whole streamed `output.out` (a 64 KB
+///   tail missed the converged marker of a large Opt+Freq, ~164 KB before the end); a SOLVATOR
+///   job is routed past the single-structure parse; a single-atom `.hess` (3 zero modes) verifies;
+///   + `earlier_not_converged` (an earlier optimization in the same output did not converge) and
+///   the NEB `barrier_forward_from_min_eh` / `barrier_reverse_from_min_eh`, all `#[serde(default)]`
+///   (rows from v6 and earlier read back `None`).
+pub const PARSER_VERSION: u32 = 7;
 
-/// Bytes of the `output.out` tail read for the convergence verdict. The not-converged marker
-/// sits within ~120 lines of `ORCA TERMINATED NORMALLY` (the failed opt is the last thing that
-/// runs), so 64 KB catches it with wide margin — and never loads a multi-MB output (rule #5).
-const VERDICT_TAIL_BYTES: u64 = 64 * 1024;
+/// The prefix of the `jobs.error_message` a results-parse failure records — written by the
+/// poller's post-completion parse (`local_backend::parse_results_after_completion`) and by a
+/// re-parse, and matched by the stale-job scan (`commands::reparse`). One spelling, so the scan
+/// cannot drift from the writers.
+pub(crate) const RESULTS_PARSE_FAILED_PREFIX: &str = "results parse failed: ";
+
+/// The `error_message` line recorded for a results-parse failure `msg` — always ONE line (a line
+/// break inside `msg` becomes a space), so the re-parse can retire exactly the line that starts with
+/// [`RESULTS_PARSE_FAILED_PREFIX`] and keep the rest of the message (the remote poller's
+/// ended-first note) byte for byte.
+pub(crate) fn results_parse_failed_message(msg: &str) -> String {
+    format!("{RESULTS_PARSE_FAILED_PREFIX}{}", msg.replace(['\r', '\n'], " "))
+}
 
 // --------------------------------------------------------------------------- //
 // The stored structure (goes into results.data_json verbatim)                   //
@@ -203,8 +218,20 @@ pub struct NebResultsJson {
     pub iterations: Vec<NebIterationJson>,
     /// The converged smooth minimum-energy path (relative energies).
     pub mep: Vec<NebImageJson>,
-    /// The final iteration's barrier (Eh) — the converged NEB-TS barrier estimate.
+    /// The final iteration's barrier (Eh) as ORCA prints it, measured from **image 0** (the
+    /// reactant end of the band).
     pub final_barrier_eh: Option<f64>,
+    /// The final iteration's forward barrier (Eh), measured from the **lowest image at or before
+    /// the highest one** (a pre-reactive minimum inside the band, else image 0) — see
+    /// `parse::neb::barrier_forward_from_min_eh`. `#[serde(default)]`: rows stored before parser
+    /// v7 read back `None` (not computed), never a guessed value.
+    #[serde(default)]
+    pub barrier_forward_from_min_eh: Option<f64>,
+    /// The final iteration's reverse barrier (Eh), measured from the **lowest image at or after
+    /// the highest one** (the product end, or a post-reactive minimum inside the band).
+    /// `#[serde(default)]`, as above.
+    #[serde(default)]
+    pub barrier_reverse_from_min_eh: Option<f64>,
     /// The converged transition-state geometry (elements + Å).
     pub ts_geometry: FinalGeometry,
     /// The converged TS energy (Eh) from the `_NEB-TS_converged.xyz` comment — the NEB
@@ -241,15 +268,23 @@ pub struct ParsedResults {
     /// `#[serde(default)]` so results rows stored before this field read back as `None`.
     #[serde(default)]
     pub mayer_bond_orders: Option<Vec<crate::parse::mayer::MayerBond>>,
-    /// Overall optimization convergence verdict (from the output tail — [`OptVerdict`]).
-    /// `Some(true)` = converged (`*** OPTIMIZATION RUN DONE ***`); `Some(false)` = reached
-    /// the max cycle budget without converging (frequencies are suppressed and the `.hess`
-    /// geometry mismatch is its expected CONSEQUENCE, not a parse failure); `None` = no
-    /// optimization verdict (SP / scan / GOAT — never flagged). Set by `parse_and_store`
-    /// from the tail; the constructors default it to `None`. `#[serde(default)]` so pre-v6
+    /// Overall optimization convergence verdict — the LAST marker of the whole streamed
+    /// `output.out` ([`OptVerdict`]). `Some(true)` = converged (`*** OPTIMIZATION RUN DONE ***`);
+    /// `Some(false)` = reached the max cycle budget without converging (frequencies are
+    /// suppressed and the `.hess` geometry mismatch is its expected CONSEQUENCE, not a parse
+    /// failure); `None` = no optimization verdict (SP / scan / GOAT — never flagged). Set by
+    /// `parse_and_store`; the constructors default it to `None`. `#[serde(default)]` so pre-v6
     /// results rows read back as `None`.
     #[serde(default)]
     pub converged: Option<bool>,
+    /// The warning beside [`Self::converged`]: `Some(true)` when the last optimization converged
+    /// but an EARLIER one in the same output did not (a multi-step `%compound` / `$new_job`
+    /// output — [`VerdictScan::earlier_not_converged`]); `Some(false)` when the single-structure
+    /// parse read the output and found none; `None` when it was not checked — no readable
+    /// `output.out`, a scan / NEB / 2D-scan result (no single-optimization verdict) or a row
+    /// stored before parser v7 (`#[serde(default)]`), never a fabricated `false`.
+    #[serde(default)]
+    pub earlier_not_converged: Option<bool>,
     /// Blocks ORCA emitted that this reader has no accessor for (rule #10).
     pub unknown_blocks: Vec<String>,
     /// Human-readable warnings for AUXILIARY properties that failed to parse but did NOT
@@ -392,6 +427,7 @@ impl ParsedResults {
             mayer_bond_orders: None,
             // Likewise the caller sets the convergence verdict from the output tail.
             converged: None,
+            earlier_not_converged: None,
             unknown_blocks: v.unknown_block_names(),
             // Seeded with any dipole warning (an auxiliary reader that failed non-fatally
             // here); the caller (`parse_and_store`) then `append`s orbital warnings and
@@ -443,6 +479,7 @@ impl ParsedResults {
             neb: None,
             mayer_bond_orders: None, // a scan is multi-structure — no single final table
             converged: None,         // a scan has no single-optimization verdict (NotApplicable)
+            earlier_not_converged: None,
             unknown_blocks: Vec::new(),
             parse_warnings: Vec::new(),
         })
@@ -473,6 +510,7 @@ impl ParsedResults {
             neb: None,
             mayer_bond_orders: None,
             converged: None,
+            earlier_not_converged: None,
             unknown_blocks: Vec::new(),
             parse_warnings: Vec::new(),
         }
@@ -501,6 +539,7 @@ impl ParsedResults {
             neb: Some(neb),
             mayer_bond_orders: None, // a NEB-TS run has no single final Mayer table
             converged: None,         // NEB has its own convergence; no single-opt verdict here
+            earlier_not_converged: None,
             unknown_blocks: Vec::new(),
             parse_warnings: Vec::new(),
         })
@@ -651,6 +690,18 @@ pub fn parse_and_store(
         return ParseOutcome::NoArtifact;
     }
 
+    // A SOLVATOR job (`%solvator` block) is routed away exactly like GOAT. ORCA first builds a
+    // solvated CLUSTER (solute + NSOLV solvent molecules, `input.solvator.xyz`) and then runs the
+    // requested calculation ON THE CLUSTER, so its `.property.txt` holds the cluster (measured:
+    // 27 solute + 4 × 12 DMF = 75 atoms, solute rows first), not the input's 27-atom `* xyz`.
+    // The single-structure post-condition would rightly refuse it ("expected 27, got 75") and
+    // the job would read as a failed parse. What the cluster IS as a result is not decided yet
+    // (a later ADR); until then the job stays `completed`, no results row, the cluster stored
+    // nowhere. See wiki/orca/solvator.md.
+    if input_has_solvator(input_content) {
+        return ParseOutcome::NoArtifact;
+    }
+
     // A NEB-TS job is a THIRD special job type — MULTI-geometry, like a scan. Its
     // `.property.txt` holds the BAND (N `$Geometry` blocks), its `.gbw`/`.xyz` the TS, and
     // the input `* xyz` is the REACTANT — so the single-geometry reference model (input ≈
@@ -693,20 +744,25 @@ pub fn parse_and_store(
         Err(e) => return ParseOutcome::ParseFailed(e.to_string()),
     };
 
-    // Overall optimization convergence verdict (`OptVerdict`) from the output TAIL (rule #5:
-    // both markers live there; the completion detector already tails, so no unbounded read is
-    // added). Read BEFORE `.hess` so a non-converged optimization SHORT-CIRCUITS to an honest
-    // verdict: ORCA computes the Freq Hessian at the SEED (`Calc_Hess true`), but a run that
+    // Overall optimization convergence verdict (`OptVerdict`): the LAST marker of the whole
+    // `output.out`, STREAMED line by line (rule #5 — never loaded whole). Not a tail: the
+    // converged marker of a large Opt+Freq precedes the whole frequency section (~164 KB before
+    // the end on dexketoprofen), so a 64 KB tail stored `converged = null` for a converged job.
+    // An unreadable output is NotApplicable (absent, never a guessed verdict). Read BEFORE
+    // `.hess` so a non-converged optimization SHORT-CIRCUITS to an honest verdict: ORCA computes the Freq Hessian at the SEED (`Calc_Hess true`), but a run that
     // exhausted its cycle budget has a FINAL geometry many steps away, so the `.hess`-vs-final
     // geometry check legitimately mismatches — that mismatch is the CONSEQUENCE of
     // non-convergence, not a parse bug. On NotConverged we skip `.hess` (frequencies off a
     // non-stationary point are meaningless) and never surface `.hess: geometry mismatch`; the
     // verdict is stored in `results.converged` so the job never reads as a clean COMPLETED.
     // See wiki/orca/convergence-status.md.
-    let verdict = optimization_verdict(
-        &crate::local_backend::read_tail(&dir.join("output.out"), VERDICT_TAIL_BYTES)
-            .unwrap_or_default(),
-    );
+    // The same single pass records whether an EARLIER optimization did not converge although
+    // the last one did (`earlier_not_converged`, stored beside the verdict). An unreadable output
+    // gives neither: the verdict is NotApplicable and the warning `None` (not checked), never a
+    // fabricated "checked, none".
+    let scanned: Option<VerdictScan> = verdict_scan_of_file(&dir.join("output.out")).ok();
+    let verdict = scanned.map_or(OptVerdict::NotApplicable, |s| s.verdict);
+    let earlier_not_converged = scanned.map(|s| s.earlier_not_converged);
     let not_converged = verdict == OptVerdict::NotConverged;
 
     // `.hess` is optional: SP/GOAT have none (a normal state). When present, verify
@@ -829,6 +885,7 @@ pub fn parse_and_store(
     // Surface the convergence verdict on the results (three-state, `wiki/orca/convergence-status.md`):
     // Some(true) converged, Some(false) reached max cycles, None no optimization (SP/scan/GOAT).
     results.converged = verdict.as_flag();
+    results.earlier_not_converged = earlier_not_converged;
 
     // Drain the orbital-pipeline warnings collected above into the SAME visible sink the
     // Mayer site uses (`results.parse_warnings`). The orbitals are computed before `results`
@@ -962,6 +1019,19 @@ fn input_has_neb(input_content: &str) -> bool {
         })
 }
 
+/// Whether a job's input requests ORCA's SOLVATOR — a `%solvator` block (any case), outside a
+/// `#` comment. The measured input form is `%SOLVATOR NSOLV 4 END` (job b7bf6c4d). Whole-token:
+/// the word after `%` must be exactly `solvator`, so `%solvatorx` is not it.
+fn input_has_solvator(input_content: &str) -> bool {
+    input_content.lines().any(|line| {
+        let code = line.split('#').next().unwrap_or("");
+        code.split('%').skip(1).any(|after| {
+            let word: String = after.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            word.eq_ignore_ascii_case("solvator")
+        })
+    })
+}
+
 /// NEB-TS band results, or `None` when the job is not a NEB run (absent-is-normal). A
 /// present `.NEB.log` that does not parse/verify is a LOUD failure (rule #9). The
 /// `NImages + 2` image-count post-condition uses `NImages` parsed from THIS job's input
@@ -1004,6 +1074,8 @@ fn neb_results(
         iterations,
         mep: map_images(v.mep()),
         final_barrier_eh: v.final_barrier_eh(),
+        barrier_forward_from_min_eh: v.barrier_forward_from_min_eh(),
+        barrier_reverse_from_min_eh: v.barrier_reverse_from_min_eh(),
         ts_geometry,
         ts_energy_eh: v.ts_energy_eh(),
     }))
@@ -1816,6 +1888,8 @@ mod tests {
 
         let r = read_job_results(&conn, "da").unwrap().unwrap();
         assert_eq!(r.converged, Some(false), "the non-converged opt must be flagged Some(false)");
+        // The verdict itself says "not converged", so there is no separate earlier-step warning.
+        assert_eq!(r.earlier_not_converged, Some(false));
         assert!(
             r.frequencies.is_none(),
             "frequencies must be suppressed off a non-stationary point"
@@ -1824,6 +1898,32 @@ mod tests {
         assert!(r.final_energy_eh.is_some(), "the last-cycle energy is still reported");
         assert!(!r.final_geometry.elements.is_empty(), "the final geometry is still reported");
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// W1-P A4 end to end (Anton, 2026-12-05): a multi-step output whose earlier optimization
+    /// did not converge and whose last one did stores `converged = Some(true)` (the last marker)
+    /// AND `earlier_not_converged = Some(true)`; the same job without the earlier failure stores
+    /// `Some(false)` — the single-structure parse checked and found none.
+    #[test]
+    fn a_compound_output_with_an_earlier_failure_stores_the_warning() {
+        let fx = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let input = std::fs::read_to_string(fx.join("property_optfreq_ethane.input.inp")).unwrap();
+        let done = "                                *** OPTIMIZATION RUN DONE ***\n";
+        let failed = "       The optimization did not converge but reached the maximum \n";
+        for (tag, output, expected) in [("two", format!("{failed}{done}"), Some(true)), ("one", done.to_string(), Some(false))] {
+            let tmp = std::env::temp_dir().join(format!("earlier-nc-{}-{tag}", std::process::id()));
+            std::fs::create_dir_all(&tmp).unwrap();
+            std::fs::copy(fx.join("property_optfreq_ethane.property.txt"), tmp.join("input.property.txt")).unwrap();
+            std::fs::write(tmp.join("output.out"), &output).unwrap();
+            let conn = jobs_db_with(None, None);
+            crate::db::create_results_table(&conn).unwrap();
+            let outcome = parse_and_store(&conn, "job1", tmp.to_str().unwrap(), &input);
+            assert!(matches!(outcome, ParseOutcome::Parsed), "{tag}: {outcome:?}");
+            let r = read_job_results(&conn, "job1").unwrap().unwrap();
+            assert_eq!(r.converged, Some(true), "{tag}: the last marker decides");
+            assert_eq!(r.earlier_not_converged, expected, "{tag}");
+            std::fs::remove_dir_all(&tmp).ok();
+        }
     }
 
     /// Negative control for the SAME unit: a real CONVERGED Opt+Freq must read
@@ -1973,6 +2073,37 @@ mod tests {
         // No single-structure quantities mis-attributed from a multi-geometry NEB job.
         assert!(r.charges.is_empty() && r.thermochemistry.is_none());
         assert!(r.frequencies.is_none() && r.trajectory.is_none() && r.scan.is_none());
+        // W1-P A5: both barriers measured from the band's minima are stored beside ORCA's
+        // image-0 one (forward from image 0 on this band, reverse from the product end).
+        assert!((neb.barrier_forward_from_min_eh.unwrap() - 0.01555408).abs() < 1e-8);
+        assert!((neb.barrier_reverse_from_min_eh.unwrap() - 0.06764541).abs() < 1e-8);
+        // A NEB result has no single-optimization verdict, so the warning is "not checked".
+        assert_eq!((r.converged, r.earlier_not_converged), (None, None));
+    }
+
+    /// A results row stored before parser v7 has none of the new fields; it reads back with
+    /// them ABSENT (`None`), never a fabricated `false` / 0 (`#[serde(default)]`).
+    #[test]
+    fn a_v6_row_reads_back_with_the_v7_fields_absent() {
+        let conn = mem_db();
+        let dir = neb_fixture_dir();
+        let input = std::fs::read_to_string(dir.join("input.inp")).unwrap();
+        assert!(matches!(parse_and_store(&conn, "job1", dir.to_str().unwrap(), &input), ParseOutcome::Parsed));
+        // Strip the v7 fields from the stored JSON, as a v6 writer would have stored it.
+        let mut v: serde_json::Value = serde_json::from_str(
+            &conn.query_row("SELECT data_json FROM results WHERE job_id='job1'", [], |r| r.get::<_, String>(0)).unwrap(),
+        )
+        .unwrap();
+        v.as_object_mut().unwrap().remove("earlier_not_converged");
+        let neb = v["neb"].as_object_mut().unwrap();
+        neb.remove("barrier_forward_from_min_eh");
+        neb.remove("barrier_reverse_from_min_eh");
+        conn.execute("UPDATE results SET data_json = ?1 WHERE job_id='job1'", [v.to_string()]).unwrap();
+        let r = read_job_results(&conn, "job1").unwrap().unwrap();
+        assert_eq!(r.earlier_not_converged, None);
+        let neb = r.neb.unwrap();
+        assert_eq!((neb.barrier_forward_from_min_eh, neb.barrier_reverse_from_min_eh), (None, None));
+        assert!(neb.final_barrier_eh.is_some(), "the old field is untouched");
     }
 
     #[test]
@@ -2121,6 +2252,8 @@ mod tests {
             iterations: Vec::new(),
             mep: Vec::new(),
             final_barrier_eh: None,
+            barrier_forward_from_min_eh: None,
+            barrier_reverse_from_min_eh: None,
             ts_geometry: FinalGeometry {
                 elements: vec!["C".into(), "N".into(), "H".into()],
                 xyz_angstrom: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
@@ -2367,6 +2500,83 @@ mod tests {
             "no single-structure results row is stored for a GOAT job"
         );
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    fn solvator_fixture_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solvator")
+    }
+
+    #[test]
+    fn input_has_solvator_detects_the_block() {
+        // The measured form (job b7bf6c4d) and the lower-case / multi-line spellings.
+        assert!(input_has_solvator("! XTB ALPB(DMF)\n%SOLVATOR NSOLV 4 END\n* xyz 0 1\n*\n"));
+        assert!(input_has_solvator("! XTB\n%solvator\n  nsolv 4\nend\n"));
+        assert!(input_has_solvator("! XTB\n%pal nprocs 4 end %Solvator nsolv 2 end\n"));
+        // Not a SOLVATOR job: the word only in a comment, or a different block / word.
+        assert!(!input_has_solvator("! XTB ALPB(DMF)\n# try %solvator nsolv 4 end later\n* xyz 0 1\n*\n"));
+        assert!(!input_has_solvator("! r2SCAN-3c Opt  # %SOLVATOR next time\n"));
+        assert!(!input_has_solvator("! r2SCAN-3c CPCM(DMF) Opt Freq\n%cpcm smd true end\n"));
+        assert!(!input_has_solvator("! r2SCAN-3c Opt\n%solvatorx nsolv 4 end\n"));
+        assert!(!input_has_solvator("! r2SCAN-3c Opt solvator\n"));
+    }
+
+    /// W1-P A1 — the REAL SOLVATOR job (b7bf6c4d: XTB ALPB(DMF), `%SOLVATOR NSOLV 4 END`, 27-atom
+    /// solute): its `.property.txt` holds the 75-atom cluster. It is routed past the
+    /// single-structure parse like GOAT: `NoArtifact` (stays `completed`), no results row.
+    /// Negative-control target: without the route this returns the 27-vs-75 `ParseFailed`
+    /// (asserted directly below on the same files with the `%SOLVATOR` line removed).
+    #[test]
+    fn solvator_dir_is_routed_past_the_single_structure_readers() {
+        let dir = solvator_fixture_dir();
+        let input = std::fs::read_to_string(dir.join("input.inp")).unwrap();
+        let conn = jobs_db_with(None, None);
+        crate::db::create_results_table(&conn).unwrap();
+        let outcome = parse_and_store(&conn, "job1", dir.to_str().unwrap(), &input);
+        assert!(
+            matches!(outcome, ParseOutcome::NoArtifact),
+            "SOLVATOR is routed past the single-structure parse (stays completed): {outcome:?}"
+        );
+        assert!(read_job_results(&conn, "job1").unwrap().is_none(), "no results row for the cluster");
+    }
+
+    /// The pre-state the route fixes, on the same real files: the input WITHOUT its `%SOLVATOR`
+    /// line takes the single-structure path and the property post-condition refuses the cluster.
+    #[test]
+    fn solvator_cluster_without_the_route_is_the_27_vs_75_parse_failure() {
+        let dir = solvator_fixture_dir();
+        let input = std::fs::read_to_string(dir.join("input.inp")).unwrap();
+        let plain: String = input.lines().filter(|l| !l.contains("SOLVATOR")).map(|l| format!("{l}\n")).collect();
+        assert!(!input_has_solvator(&plain));
+        let conn = jobs_db_with(None, None);
+        crate::db::create_results_table(&conn).unwrap();
+        match parse_and_store(&conn, "job1", dir.to_str().unwrap(), &plain) {
+            ParseOutcome::ParseFailed(msg) => {
+                assert!(msg.contains("expected 27") && msg.contains("got 75"), "{msg}")
+            }
+            other => panic!("expected the 27-vs-75 ParseFailed, got {other:?}"),
+        }
+    }
+
+    /// W1-P A6 end to end — the REAL single-atom K⁺ Freq job (b432ad63, wB97X-3c CPCM(DMF)):
+    /// before A6 its `.hess` failed the zero-mode post-condition ("3 exact-zero (trans/rot)
+    /// modes; expected 5 (linear) or 6") and the job read as a failed parse. Now it parses, with
+    /// 3 all-zero frequencies (no vibrations — an atom has none).
+    #[test]
+    fn single_atom_freq_job_parses_end_to_end() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/single_atom_k");
+        let input = std::fs::read_to_string(dir.join("input.inp")).unwrap();
+        let conn = jobs_db_with(None, None);
+        crate::db::create_results_table(&conn).unwrap();
+        let outcome = parse_and_store(&conn, "job1", dir.to_str().unwrap(), &input);
+        assert!(matches!(outcome, ParseOutcome::Parsed), "{outcome:?}");
+        let r = read_job_results(&conn, "job1").unwrap().unwrap();
+        assert_eq!(r.final_geometry.elements, ["K"]);
+        let f = r.frequencies.expect("the single-atom .hess is parsed");
+        assert_eq!(f.frequencies_cm.len(), 3);
+        assert!(f.frequencies_cm.iter().all(|v| *v == 0.0));
+        assert_eq!(f.zero_count, 3);
+        assert_eq!(r.converged, None, "a Freq-only job has no optimization verdict");
+        assert_eq!(r.earlier_not_converged, None, "no output.out in the fixture: not checked");
     }
 
     /// Mayer is AUXILIARY, not fatal (debugging/023): a job whose Mayer block is corrupt

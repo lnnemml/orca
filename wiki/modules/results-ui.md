@@ -482,6 +482,15 @@ older logic still shows its ensemble), and `showsSingleStructureResults(input)` 
 shown; a GOAT job with no readable ensemble shows a plain note. Non-GOAT jobs are unaffected. Regression
 + fix: [debugging/017](../debugging/017-goat-parsed-hid-ensemble.md).
 
+**The convergence verdict in `ResultsCard`.** Two warning lines sit above the export bar, both from
+the stored verdict (`orca/convergence-status.md`): `converged === false` → "Optimization did not
+converge (reached max cycles)" — the geometry and energy are the last cycle, frequencies not
+reported; `converged === true && earlier_not_converged === true` → "An earlier optimization in this
+output did not converge; the result below is from the last one, which did." `null` (no optimization,
+or not checked) shows nothing. A stale job's verdict is refreshed by the re-parse
+(`modules/parser.md`): the job detail's **Re-parse results** button for a `completed` job with a parse
+error, or Settings → Results parser for every stale job.
+
 ## See also
 - [ADR-011](../architecture/adr-011-editor-graphics-stack.md) — 3Dmol is a dumb renderer until the
   spike passes; the reason the frame number may not live in the viewer.

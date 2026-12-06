@@ -34,6 +34,11 @@ export interface ParsedResults {
    * expected consequence, not a parse error), `null` = no optimization (SP/scan/GOAT — never
    * flagged). Only `false` drives a UI state; `true`/`null` render as a clean completed job. */
   converged: boolean | null;
+  /** The warning beside `converged`: `true` when the last optimization converged but an EARLIER
+   * one in the same output did not (a multi-step `%compound` / `$new_job` job); `false` when the
+   * output was read and holds none; `null` when not checked (no readable output, a scan/NEB, or
+   * results parsed before parser v7). Only `true` drives a UI line. */
+  earlier_not_converged: boolean | null;
   final_energy_eh: number | null;
   dipole: { magnitude_au: number; total_au: [number, number, number] } | null;
   charges: AtomCharges[];
@@ -111,8 +116,14 @@ export interface NebResults {
   iterations: NebIteration[];
   /** The converged smooth minimum-energy path (relative energies, image 0 = 0). */
   mep: NebImage[];
-  /** The final iteration's barrier (Eh) — the converged NEB-TS barrier estimate. */
+  /** The final iteration's barrier (Eh) as ORCA prints it — measured from image 0 (the reactant end). */
   final_barrier_eh: number | null;
+  /** The final iteration's forward barrier (Eh), measured from the lowest image at or before the
+   * highest one (a pre-reactive minimum inside the band, else image 0); null before parser v7. */
+  barrier_forward_from_min_eh: number | null;
+  /** The final iteration's reverse barrier (Eh), measured from the lowest image at or after the
+   * highest one (the product end, or a post-reactive minimum); null before parser v7. */
+  barrier_reverse_from_min_eh: number | null;
   /** The converged transition-state geometry (seeds OptTS in E3a-2). */
   ts_geometry: { elements: string[]; xyz_angstrom: [number, number, number][] };
   /** The converged TS energy (Eh) from `_NEB-TS_converged.xyz` — the saddle's energy,
@@ -899,4 +910,56 @@ export interface AuditPage {
   rows: AuditRowView[];
   /** The `beforeId` of the next (older) page; `null` when no older row exists. */
   next_before_id: number | null;
+}
+
+/** Mirrors `src-tauri/src/commands/reparse.rs::StaleJob` — one job a bulk re-parse would touch. */
+export interface StaleJob {
+  job_id: string;
+  title: string;
+  status: JobStatus;
+  /** `old_parser_version`: its stored results come from an older parser; `parse_failed`: a
+   * `completed` job carrying a recorded results-parse failure. */
+  reason: "old_parser_version" | "parse_failed";
+  stored_parser_version: number | null;
+  error_message: string | null;
+  /** The job directory exists on this machine; without it the job is skipped. */
+  dir_present: boolean;
+}
+
+/** Mirrors `StaleScan` — the read-only answer of `list_stale_parse_jobs`. */
+export interface StaleScan {
+  /** The current parser version the stored rows are compared against. */
+  parser_version: number;
+  jobs: StaleJob[];
+}
+
+/** Mirrors `ReparseResult`. The two `kept_previous_*`: the job was `parsed` and is NOT downgraded,
+ * its previous results kept — because the re-parse failed, or because the current parser stores no
+ * results for it (a routed-away job type such as GOAT/SOLVATOR, or no `.property.txt`). */
+export type ReparseResult =
+  | "parsed"
+  | "no_artifact"
+  | "failed"
+  | "kept_previous_parse_failed"
+  | "kept_previous_no_result"
+  | "skipped"
+  | "error";
+
+/** Mirrors `ReparseProgress` — the `reparse:progress` event after each job (1-based `done`). */
+export interface ReparseProgress {
+  done: number;
+  total: number;
+  job_id: string;
+  title: string;
+}
+
+/** Mirrors `ReparseOutcome` — what one job's re-parse did. */
+export interface ReparseOutcome {
+  job_id: string;
+  title: string;
+  old_status: JobStatus;
+  new_status: JobStatus;
+  result: ReparseResult;
+  /** The failure, or why the job was skipped / kept; null on `parsed` / `no_artifact`. */
+  error: string | null;
 }

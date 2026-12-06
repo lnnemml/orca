@@ -63,6 +63,8 @@ const NEB: NebResults = {
     { distance_angstrom: 3.0, energy_eh: 0.0015 },
   ],
   final_barrier_eh: 0.01555,
+  barrier_forward_from_min_eh: null,
+  barrier_reverse_from_min_eh: null,
   ts_geometry: { elements: ["N", "C"], xyz_angstrom: [[0, 0, 0], [2.353, 0, 0]] },
   ts_energy_eh: -472.754853,
 };

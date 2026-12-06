@@ -553,6 +553,7 @@ mod tests {
         ("*.relaxscan*.dat", &["input.relaxscanact.dat", "input.relaxscanscf.dat"]),
         ("input.[0-9]*.xyz", &["input.001.xyz", "input.010.xyz"]),
         ("*.finalensemble.xyz", &["input.finalensemble.xyz"]),
+        ("input.solvator*.xyz", &["input.solvator.xyz", "input.solvator.solventbuild.xyz"]),
     ];
 
     /// Selected for the download only, never by the curated export. `.submitting` and

@@ -196,7 +196,7 @@ shows the draft as it was left.
   duplication.
 - **`SettingsScreen` layout** — two independent vertical stacks (`.settings-columns` in `app.css`, a
   two-column grid with `align-items: start`, max 1600 px, 12/20 px gaps): the left stack holds every
-  section but MCP in their order (ORCA path, xtb, CPU, API key, Servers), the right stack the tall MCP
+  section but MCP in their order (ORCA path, xtb, CPU, API key, Servers, Results parser), the right stack the tall MCP
   card. Stacks, not a row grid, so the MCP card does not leave an empty cell beside it. A card fills its
   column (the global 560 px `.card` cap is lifted inside `.settings-columns`). Below 1100 px of window
   width it falls into one 560 px column in the same order (left stack, then MCP).
@@ -218,6 +218,18 @@ shows the draft as it was left.
   **immediately** (compared against the live list), not as a surprise on the first Explain. **No price is
   shown** — `/v1/models` doesn't return it and hardcoding one is the recalled-constant anti-pattern
   (ADR-014 (1a)).
+- **Settings → Results parser** (`src/jobs/ReparseSection.tsx`, under Servers) — the bulk re-parse of
+  existing jobs (`modules/parser.md`). Nothing runs on mount: **Check for stale results** calls the
+  read-only `list_stale_parse_jobs` and shows the count by reason (older parser / parse failure / no
+  job directory) with a collapsible list; **Re-parse N jobs** calls `reparse_stale_jobs`, shows
+  "Re-parsing k of N: <title>" from the `reparse:progress` event while it runs (listened before the
+  invoke, inside the `try` so a rejected `listen` shows the error and clears `busy`; dropped after; the
+  handler only sets local state — no IPC), with the buttons disabled while busy (the backend also
+  refuses a second concurrent run), then the run's OWN total ("This run: N jobs", naming the check's count when it
+  differs — the run re-lists) with per-result counts, plus every job that did not end cleanly with its
+  reason (a kept parsed job is listed, never hidden; a routed-away one reads "current parser stores none
+  for this job", not "failed"). Text from the pure `src/jobs/reparse.ts` (tests: `reparse.test.ts`).
+  Local state, no store; the look is Anton's live WebKitGTK gate.
 - **Settings → MCP** (`src/mcp/McpSection.tsx`, the last card; ADR-027 M2 amendment item 2) — the switch row first:
   the switch (a checkbox, checked only when `McpStatus.enabled === true`), decision 9's data line beside
   it (`MCP_DATA_LINE`: research data — geometries, input headers, energies, output excerpts — goes to the

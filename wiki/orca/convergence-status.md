@@ -1,26 +1,44 @@
 # ORCA geometry-optimization convergence verdict (rule #10, measured)
 
-Two exact markers ORCA prints in the **output tail** decide whether a geometry optimization
-converged. Both measured from real runs on the dev machine — the manual is not the source.
+Two exact markers ORCA prints in `output.out` decide whether a geometry optimization converged. Both
+measured from real runs on the dev machine — the manual is not the source.
 
 ## The two markers
 
 | Verdict | Exact marker (substring) | Measured in |
 |---|---|---|
-| **Converged** | `*** OPTIMIZATION RUN DONE ***` | `dexketoprofen_output_tail.out:1061` (a converged r2SCAN-3c Opt) |
+| **Converged** | `*** OPTIMIZATION RUN DONE ***` | `dexketoprofen_output_tail.out:1061` (a converged r2SCAN-3c Opt+Freq) |
 | **Not converged** | `The optimization did not converge but reached the maximum` | the Diels-Alder OptTS job `e710c8b8…`, `output.out:44735` |
-| **Not applicable** | *(neither present)* | a single point / relaxed scan / GOAT — no optimization to judge |
+| **Not applicable** | *(neither present)* | a single point / Freq-only / GOAT — no optimization to judge |
 
-- Both live in the **tail** (rule #5: the completion detector already tails `output.out`; the
-  verdict adds no unbounded read). The not-converged marker sits ~115 lines before
-  `****ORCA TERMINATED NORMALLY****` (the failed optimization is the last thing that runs), so a
-  64 KB tail catches it with wide margin.
+- **Where they sit — not always near the end.** The not-converged marker sits ~115 lines before
+  `****ORCA TERMINATED NORMALLY****` (the failed optimization is the last thing that runs). The
+  converged marker of an **Opt+Freq** precedes the whole frequency section: on the 33-atom
+  dexketoprofen it is ~164 KB before the end (line 1061 of 3527). So no bounded tail is safe for the
+  converged case; the verdict is read over the **whole** output, streamed line by line (rule #5 — the
+  log is never loaded whole). A 64 KB tail (parser v6) stored `converged = null` for such jobs
+  (2026-12-05 audit: 24 of 28 converged Opt/Opt+Freq research jobs; 102 of the local job outputs).
+- **Several markers in one output.** A relaxed scan prints one `*** OPTIMIZATION RUN DONE ***` per
+  scan step (measured: 6, 15, 19, 144 on real scans; a scan is routed to its own profile parse and
+  never uses this verdict). Compound jobs or chained optimizations can print more than one. The rule:
+  the **last marker in the file decides** — the last optimization to finish. Over every local real
+  output (695 `output.out` files, 2026-12-05) no output holds both markers, and wherever the old 64 KB
+  tail held a marker (114 outputs) the last-marker verdict equals it.
+- **An earlier optimization that did not converge.** The verdict stays the last marker's, and the
+  same streamed pass records a warning beside it: `earlier_not_converged` is true when a not-converged
+  marker comes **before** a converged last marker (a multi-step `%compound` / `$new_job` output whose
+  final optimization converged after an earlier one ran out of cycles). It is a guard — 0 of the 695
+  outputs hold both markers. Stored as `ParsedResults.earlier_not_converged: Option<bool>`: `None` when
+  not checked (no readable output, a scan/NEB, or a row from parser v6 or earlier), never a guessed
+  `false`. The Results card shows a one-line warning when it is true beside a converged verdict, and
+  MCP `get_results` serves it next to `converged` (Anton, 2026-12-05).
 - The not-converged sentence is **wrapped** by ORCA (`… reached the maximum \n number of
   optimization cycles.`), so we match only the stable **leading prefix** — verified byte-for-byte
-  against the real line (which even has a trailing space after `maximum `, correctly ignored).
-- **Exact-substring, tail-only** — never fuzzy. A single point prints `SCF CONVERGED` (a *different*
+  against the real line (which even has a trailing space after `maximum `, correctly ignored). The
+  prefix is on one line, so a per-line match sees it.
+- **Exact-substring** — never fuzzy. A single point prints `SCF CONVERGED` (a *different*
   convergence), which must NOT be read as an optimization verdict; keying on the exact optimization
-  markers is what keeps an SP/scan `NotApplicable` and never flagged.
+  markers is what keeps an SP `NotApplicable` and never flagged.
 
 ## Why this is a first-class verdict: TERMINATED NORMALLY ≠ converged
 
@@ -43,8 +61,10 @@ instead of the misleading `.hess: geometry mismatch`.
 
 ## How the app uses it
 
-`optimization_verdict(output_tail) -> OptVerdict {Converged, NotConverged, NotApplicable}`
-(`src-tauri/src/convergence.rs`) is read in `results::parse_and_store` **before** the `.hess` branch,
+`optimization_verdict_of_file(path) -> io::Result<OptVerdict>` (`{Converged, NotConverged,
+NotApplicable}`, `src-tauri/src/convergence.rs`; the pure core is `optimization_verdict_from_reader`
+over any `BufRead`) is read in `results::parse_and_store` **before** the `.hess` branch (an unreadable
+output is `NotApplicable`, never a guessed verdict),
 stored as `ParsedResults.converged: Option<bool>` (`Some(true)` / `Some(false)` / `None`). Only
 `Some(false)` drives a UI state — a "did not converge (max cycles)" banner on the results card; a
 converged opt (`Some(true)`) and a non-optimization job (`None`) render as a clean completed job.

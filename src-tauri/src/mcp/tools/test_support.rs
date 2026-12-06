@@ -245,11 +245,14 @@ pub fn results_json(n_scan: usize, n_mep: usize, n_imag: usize, n_warn: usize, s
             "iterations": [{"index": 0, "images": [], "barrier_eh": 0.05, "climbing_image": null}, {"index": 1, "images": [], "barrier_eh": 0.04, "climbing_image": 4}],
             "mep": (0..n_mep).map(|i| json!({"distance_angstrom": i as f64 * 0.1, "energy_eh": (i as f64 * 0.3).sin() * 0.04})).collect::<Vec<_>>(),
             "final_barrier_eh": 0.04,
+            "barrier_forward_from_min_eh": 0.045,
+            "barrier_reverse_from_min_eh": 0.07,
             "ts_geometry": {"elements": ["O", "H", "H"], "xyz_angstrom": [[0.0, 0.0, 0.1], [0.0, 0.75, 0.6], [0.0, -0.75, 0.6]]},
             "ts_energy_eh": -76.36
         },
         "unknown_blocks": [],
         "converged": true,
+        "earlier_not_converged": true,
         "parse_warnings": (0..n_warn).map(|i| format!("warning {i}: {}", "w".repeat(5_000))).collect::<Vec<_>>()
     })
 }

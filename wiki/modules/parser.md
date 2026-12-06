@@ -149,12 +149,31 @@ See [debugging/024](../debugging/024-dipole-total-silent-zero-default.md) (FIXED
 **unconsumed** downstream, so a default there animates nothing wrong. It is left as-is intentionally —
 recorded here so the matrix is complete and honest, not silently omitted.
 
-**Retiring a stale failure — `reparse_job`.** A job whose parse failed sits `completed` with an
-`error_message`. After a parser fix lands, `reparse_job` (Tauri command in `commands/jobs.rs`, testable
-core `reparse_job_conn`) re-runs the same idempotent `parse_and_store`; on success it advances the job to
-`parsed`, overwrites the header energy from the authoritative tier (like the live-finish path), **and
-clears the stale error** — the one behaviour the finish path deliberately omits. `ResultsCard` offers a
-"Re-parse results" button only for `completed && error_message` jobs.
+**Re-parse of existing jobs — `commands/reparse.rs`.** One per-job core, `reparse_one_conn`, serves
+both the job detail's **"Re-parse results"** button (`reparse_job` → `reparse_job_conn`, offered for
+`completed && error_message` jobs) and the **bulk** pair `list_stale_parse_jobs` (read-only dry run)
+/ `reparse_stale_jobs` (Settings → Results parser). Stale = a `parsed`/`completed` job whose results
+row has `parser_version < PARSER_VERSION`, or a `completed` job whose `error_message` has a LINE
+starting with `RESULTS_PARSE_FAILED_PREFIX` (`results parse failed: `, the one spelling the poller and
+the re-parse write; `results_parse_failed_message` always writes it as one line). The transition is the
+post-completion parse's (`Parsed` → `parsed` + the authoritative energy; `ParseFailed` → stays
+`completed`, reason recorded; `NoArtifact` → `completed`), plus retiring a recorded results-parse
+failure on `Parsed`/`NoArtifact` — so a SOLVATOR job ends `completed` without its old "27 vs 75" error
+and a K⁺ Freq ends `parsed`. **Only that line is the re-parse's:** `error_message_with_parse_failure`
+removes it (success, `NoArtifact`) or replaces it in place (a new failure; first when there was none,
+the poller's order) and keeps every other line byte for byte — the remote poller's ended-first note
+(`poller::ENDED_FIRST_NOTE`) survives. **No downgrade:** a `parsed` job keeps its row, status, energy
+and message untouched and is reported `kept_previous_parse_failed` ("parse failed: …; previous results
+kept") or `kept_previous_no_result` (the current parser stores no results for its job type — GOAT,
+SOLVATOR — or its `input.property.txt` is gone; not a failure). Each job runs in its own transaction (a
+failure after the row is written rolls it back — the previous row is never lost); the bulk run takes the
+DB lock per job, runs off the IPC thread and emits only `reparse:progress` (k of N) after each job —
+**never a per-job `job:status`** (`emit_after_job`; ~640 of them froze the window at the live gate,
+each making two screens re-read over IPC; no listener needs the terminal-to-terminal move); one run
+at a time (`BulkRunGuard`, a second is refused with `Conflict`); a lock
+that fails mid-run stops the run — that job `error`, the rest `skipped`, the outcomes so far returned;
+a job without its directory on this machine is `skipped`; a `failed`/`cancelled`/`lost` job is never
+re-parsed. Never automatic (no pass at startup) — Anton triggers it. Tests: `commands/reparse_tests.rs`.
 
 ## Notes
 

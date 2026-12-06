@@ -255,14 +255,19 @@ impl HessFile {
             .ok_or_else(|| ParseError::MissingField("$vibrational_frequencies".into()))?;
         let values_cm: Vec<f64> = s.data_rows().iter().filter_map(|r| r.last().copied()).collect();
         let imaginary_count = values_cm.iter().filter(|&&v| v < 0.0).count();
-        // Measured: the 6 (or 5, linear) translation/rotation modes are printed as
-        // EXACTLY 0.0 — an exact-zero test, no threshold.
+        // Measured: the 6 (or 5, linear; 3, a single atom) translation/rotation modes are
+        // printed as EXACTLY 0.0 — an exact-zero test, no threshold.
         let zero_count = values_cm.iter().filter(|&&v| v == 0.0).count();
         Ok(Frequencies {
             values_cm,
             imaginary_count,
             zero_count,
-            is_linear: zero_count == 5,
+            // Fewer than 3 rotational zero modes: 5 zeros (a linear molecule) or 3 (a single atom,
+            // no rotations at all). The atom counts as linear because ORCA's own `.property.txt`
+            // says so (`&isLinear [&Type "Boolean"] true` on the K⁺ Freq, job b432ad63) and the
+            // stored flag agrees with ORCA's. 3 zeros only verify for N = 1 (`check_zero_modes`),
+            // so for N ≥ 2 this is the old `zero_count == 5`, unchanged.
+            is_linear: matches!(zero_count, 3 | 5),
         })
     }
 
@@ -407,17 +412,34 @@ impl HessFile {
         Ok(())
     }
 
-    /// Exactly 6 zero modes (non-linear) or 5 (linear) — both legal. Anything else
-    /// is malformed. Measured: the trans/rot modes are printed as exact `0.0`.
+    /// The exact-zero (trans/rot) mode count must be the one the atom count `N` allows:
+    /// see [`expected_zero_modes`]. Anything else is malformed. Measured: the trans/rot modes
+    /// are printed as exact `0.0` (a single K⁺ Freq prints all three as `0.0`).
     fn check_zero_modes(&self) -> Result<(), ParseError> {
+        let n = self.atoms()?.len();
         let z = self.frequencies()?.zero_count;
-        if z != 5 && z != 6 {
+        let expected = expected_zero_modes(n);
+        if !expected.contains(&z) {
+            let set = expected.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(" or ");
             return Err(ParseError::Malformed {
                 field: "$vibrational_frequencies".into(),
-                detail: format!("{z} exact-zero (trans/rot) modes; expected 5 (linear) or 6"),
+                detail: format!("{z} exact-zero (trans/rot) modes for N = {n} atoms; expected {set}"),
             });
         }
         Ok(())
+    }
+}
+
+/// The legal trans/rot (exact-zero) mode counts for a structure of `n` atoms: a single atom
+/// has only its 3 translations; a diatomic is always linear (3 translations + 2 rotations); from
+/// three atoms on it is 5 (linear, e.g. CO₂) or 6 (non-linear). A function of `n`, not one set
+/// for everyone — "3 zeros" stays malformed for a polyatomic. `n = 0` allows nothing.
+fn expected_zero_modes(n: usize) -> &'static [usize] {
+    match n {
+        0 => &[],
+        1 => &[3],
+        2 => &[5],
+        _ => &[5, 6],
     }
 }
 
@@ -480,8 +502,9 @@ pub struct Frequencies {
     /// Negative frequencies — the saddle-point count. An explicit field, not a UI
     /// derivation: 0 = minimum, 1 = transition state, >1 = neither.
     pub imaginary_count: usize,
-    /// Exact-zero (translation/rotation) modes: 6 non-linear, 5 linear.
+    /// Exact-zero (translation/rotation) modes: 6 non-linear, 5 linear, 3 a single atom.
     pub zero_count: usize,
+    /// A linear molecule (5 zero modes) or a single atom (3) — ORCA's `isLinear` for both.
     pub is_linear: bool,
 }
 

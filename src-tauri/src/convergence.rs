@@ -18,6 +18,10 @@
 //! normal-mode eigenvector rows that match the row shape exactly but are not SCF
 //! data — the gate is what keeps them out.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::result_extraction::extract_final_energy;
@@ -242,14 +246,16 @@ fn parse_criterion(line: &str) -> Option<Criterion> {
 }
 
 // --------------------------------------------------------------------------- //
-// Overall optimization-convergence verdict (from the output tail)               //
+// Overall optimization-convergence verdict (streamed over the whole output)     //
 // --------------------------------------------------------------------------- //
 
 /// The **overall** verdict of a geometry optimization, distinct from the per-cycle
 /// [`Criterion::converged`] flags. A geometry optimization either converges
 /// (`*** OPTIMIZATION RUN DONE ***`) or exhausts its cycle budget (`The optimization
 /// did not converge but reached the maximum ...`); a job with **no** optimization at
-/// all (single point, relaxed scan, GOAT) prints neither and is `NotApplicable`.
+/// all (single point, GOAT) prints neither and is `NotApplicable`. A relaxed scan prints one
+/// `*** OPTIMIZATION RUN DONE ***` per scan step (measured: 6, 15, 144 markers on real scans)
+/// but never reaches this verdict — it is routed to its own profile parse first.
 ///
 /// This is why the app can now report a max-cycles OptTS honestly: ORCA still prints
 /// `ORCA TERMINATED NORMALLY` and exits 0 on a non-converged optimization (the job is
@@ -284,21 +290,91 @@ const CONVERGED_MARKER: &str = "*** OPTIMIZATION RUN DONE ***";
 /// wraps the sentence, so we match only the leading, stable prefix.
 const NOT_CONVERGED_MARKER: &str = "The optimization did not converge but reached the maximum";
 
-/// Classify a geometry optimization's overall convergence from the **output tail**.
-///
-/// Both markers live in the tail (rule #5: the completion detector already tails, so
-/// no unbounded read is added). Exact substrings, not fuzzy: a non-converged run is
-/// checked FIRST so honesty dominates if both were ever present; a job with neither
-/// (SP / scan / GOAT) is [`OptVerdict::NotApplicable`] and must never be flagged as
-/// not-converged.
-pub fn optimization_verdict(output_tail: &str) -> OptVerdict {
-    if output_tail.contains(NOT_CONVERGED_MARKER) {
-        OptVerdict::NotConverged
-    } else if output_tail.contains(CONVERGED_MARKER) {
-        OptVerdict::Converged
+/// The verdict one output line carries, if it is a verdict marker. Exact substrings, not
+/// fuzzy (an SCF `CONVERGED` line is not a marker). The not-converged marker is checked first
+/// so honesty dominates on the (never observed) line holding both.
+fn line_verdict(line: &str) -> Option<OptVerdict> {
+    if line.contains(NOT_CONVERGED_MARKER) {
+        Some(OptVerdict::NotConverged)
+    } else if line.contains(CONVERGED_MARKER) {
+        Some(OptVerdict::Converged)
     } else {
-        OptVerdict::NotApplicable
+        None
     }
+}
+
+/// What one streamed pass over an output found: the verdict of the **last** marker, plus
+/// whether an EARLIER optimization in the same output did not converge although the last one
+/// did ([`Self::earlier_not_converged`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerdictScan {
+    pub verdict: OptVerdict,
+    /// `true` iff a not-converged marker occurs BEFORE the last marker AND the last marker is
+    /// converged — a multi-step output (`%compound`, `$new_job`) whose final optimization
+    /// converged after an earlier one exhausted its cycles. The verdict stays the last marker's;
+    /// this is the warning beside it. Measured: 0 of 695 local outputs hold both markers, so it
+    /// is a guard, not an observed case. When the last marker is itself not-converged, the
+    /// verdict already says so and this is `false`.
+    pub earlier_not_converged: bool,
+}
+
+/// Classify a geometry optimization's overall convergence by **streaming** an output line by
+/// line: the verdict is the one carried by the **last** marker in the stream (the last
+/// optimization to finish), or [`OptVerdict::NotApplicable`] when there is none (SP / GOAT).
+/// The same single pass records whether any not-converged marker was seen, which gives
+/// [`VerdictScan::earlier_not_converged`] (no second read).
+///
+/// Why the whole stream and why the last marker. A large Opt+Freq prints
+/// `*** OPTIMIZATION RUN DONE ***` before the whole frequency section, ~164 KB before the end
+/// on a 33-atom molecule, so a bounded tail missed it and stored `converged = null` for a
+/// converged job (`wiki/orca/convergence-status.md`). A relaxed scan prints one marker per
+/// scan step, and the last one is what a tail used to see; taking the last marker keeps the
+/// verdict identical to the old tail read whenever that tail held a marker (proved over every
+/// output fixture by `whole_output_verdict_equals_the_old_tail_verdict_where_it_had_one`).
+///
+/// Rule #5: the output is never loaded whole — each line is read into one reused buffer
+/// (lossy UTF-8, so a stray non-UTF-8 byte does not end the scan early).
+pub fn verdict_scan_from_reader<R: BufRead>(mut reader: R) -> std::io::Result<VerdictScan> {
+    let mut verdict = OptVerdict::NotApplicable;
+    let mut saw_not_converged = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            // Any not-converged marker precedes a converged last marker by construction.
+            let earlier_not_converged = verdict == OptVerdict::Converged && saw_not_converged;
+            return Ok(VerdictScan { verdict, earlier_not_converged });
+        }
+        if let Some(v) = line_verdict(&String::from_utf8_lossy(&line)) {
+            saw_not_converged |= v == OptVerdict::NotConverged;
+            verdict = v;
+        }
+    }
+}
+
+/// [`verdict_scan_from_reader`] over a job's `output.out`, streamed through a `BufReader`
+/// (rule #5).
+pub fn verdict_scan_of_file(path: &Path) -> std::io::Result<VerdictScan> {
+    verdict_scan_from_reader(BufReader::new(File::open(path)?))
+}
+
+/// The verdict alone of [`verdict_scan_from_reader`].
+#[cfg(test)]
+pub fn optimization_verdict_from_reader<R: BufRead>(reader: R) -> std::io::Result<OptVerdict> {
+    verdict_scan_from_reader(reader).map(|s| s.verdict)
+}
+
+/// The verdict alone of [`verdict_scan_of_file`].
+#[cfg(test)]
+pub fn optimization_verdict_of_file(path: &Path) -> std::io::Result<OptVerdict> {
+    verdict_scan_of_file(path).map(|s| s.verdict)
+}
+
+/// [`optimization_verdict_from_reader`] over text already in memory (the tests' fixtures).
+#[cfg(test)]
+pub fn optimization_verdict(text: &str) -> OptVerdict {
+    // Reading from a byte slice cannot fail; NotApplicable is only the type-level fallback.
+    optimization_verdict_from_reader(text.as_bytes()).unwrap_or(OptVerdict::NotApplicable)
 }
 
 #[cfg(test)]
@@ -503,6 +579,155 @@ TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds
             OptVerdict::NotApplicable
         );
         assert_eq!(optimization_verdict(""), OptVerdict::NotApplicable);
+    }
+
+    // ── The whole-output verdict (W1-P A4) ───────────────────────────────────
+
+    /// The bounded tail the verdict used to read (`VERDICT_TAIL_BYTES`, parser v6).
+    const OLD_TAIL_BYTES: u64 = 64 * 1024;
+
+    /// The v6 verdict, verbatim — kept as the ORACLE the whole-output verdict is checked
+    /// against: on a tail that held a marker the two must agree.
+    fn legacy_tail_verdict(output_tail: &str) -> OptVerdict {
+        if output_tail.contains(NOT_CONVERGED_MARKER) {
+            OptVerdict::NotConverged
+        } else if output_tail.contains(CONVERGED_MARKER) {
+            OptVerdict::Converged
+        } else {
+            OptVerdict::NotApplicable
+        }
+    }
+
+    fn fixtures_root() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    /// Every regular file under `tests/fixtures`, recursively, in a stable order.
+    fn all_fixture_files() -> Vec<std::path::PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&fixtures_root(), &mut out);
+        out
+    }
+
+    /// The real dexketoprofen Opt+Freq: its converged marker sits at line 1061 of a 200 KB
+    /// fixture, ~164 KB before `ORCA TERMINATED NORMALLY`. The v6 64 KB tail missed it and stored
+    /// `converged = null`; the whole-output stream (the production path, over the file) finds it.
+    #[test]
+    fn large_optfreq_converged_marker_outside_the_old_tail_is_found() {
+        let path = fixtures_root().join("dexketoprofen_output_tail.out");
+        assert_eq!(optimization_verdict_of_file(&path).unwrap(), OptVerdict::Converged);
+        assert_eq!(optimization_verdict_of_file(&path).unwrap().as_flag(), Some(true));
+        // The pre-state this fixes: the old tail read held no marker at all.
+        let old_tail = crate::local_backend::read_tail(&path, OLD_TAIL_BYTES).unwrap();
+        assert_eq!(legacy_tail_verdict(&old_tail), OptVerdict::NotApplicable);
+    }
+
+    /// The real DA OptTS that hit max cycles stays NotConverged over the whole file.
+    #[test]
+    fn not_converged_output_stays_not_converged_over_the_whole_file() {
+        let path = fixtures_root().join("optts_not_converged_tail.out");
+        assert_eq!(optimization_verdict_of_file(&path).unwrap().as_flag(), Some(false));
+    }
+
+    /// MAIN RISK (a false `converged: true`): wherever the old 64 KB tail held a marker, the
+    /// whole-output verdict is IDENTICAL to it, on every fixture in the repo. It may differ only
+    /// where the old tail held none. The run is not vacuous: at least three fixtures carry a
+    /// marker in their tail, and the dexketoprofen fixture is the one known widening.
+    #[test]
+    fn whole_output_verdict_equals_the_old_tail_verdict_where_it_had_one() {
+        let mut compared = 0;
+        let mut widened = Vec::new();
+        for path in all_fixture_files() {
+            let old = legacy_tail_verdict(&crate::local_backend::read_tail(&path, OLD_TAIL_BYTES).unwrap());
+            let new = optimization_verdict_of_file(&path).unwrap();
+            if old == OptVerdict::NotApplicable {
+                if new != OptVerdict::NotApplicable {
+                    widened.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            } else {
+                assert_eq!(new, old, "{}: whole-output verdict differs from the old tail's", path.display());
+                compared += 1;
+            }
+        }
+        assert!(compared >= 3, "only {compared} fixtures had a marker in their tail");
+        assert_eq!(widened, ["dexketoprofen_output_tail.out"], "the only widening is the known one");
+    }
+
+    /// Several optimizations in one output (a relaxed scan prints one `RUN DONE` per step; a
+    /// compound job or an OptTS followed by another optimization prints more): the LAST marker
+    /// decides. Negative control target: a first-marker implementation fails both orders.
+    #[test]
+    fn several_markers_the_last_one_decides() {
+        let done = "                                *** OPTIMIZATION RUN DONE ***\n";
+        let failed = "       The optimization did not converge but reached the maximum \n       number of optimization cycles.\n";
+        let filler = "   some ordinary output line\n".repeat(50);
+        let converged_last = format!("{failed}{filler}{done}{filler}");
+        let not_converged_last = format!("{done}{filler}{failed}{filler}");
+        let scan_like = format!("{done}{filler}{done}{filler}{done}");
+        assert_eq!(optimization_verdict(&converged_last), OptVerdict::Converged);
+        assert_eq!(optimization_verdict(&not_converged_last), OptVerdict::NotConverged);
+        assert_eq!(optimization_verdict(&scan_like), OptVerdict::Converged);
+    }
+
+    /// W1-P A4 warning (Anton, 2026-12-05): a not-converged optimization BEFORE a converged last
+    /// one sets `earlier_not_converged`; the verdict stays the last marker's. Negative-control
+    /// target: a scan that never sets the flag fails the first assert.
+    #[test]
+    fn an_earlier_not_converged_marker_before_a_converged_last_one_is_flagged() {
+        let done = "                                *** OPTIMIZATION RUN DONE ***\n";
+        let failed = "       The optimization did not converge but reached the maximum \n       number of optimization cycles.\n";
+        let filler = "   some ordinary output line\n".repeat(20);
+        let compound = format!("{failed}{filler}{done}{filler}");
+        let s = verdict_scan_from_reader(compound.as_bytes()).unwrap();
+        assert_eq!(s, VerdictScan { verdict: OptVerdict::Converged, earlier_not_converged: true });
+        // Also when a converged step precedes the failed one that precedes the last converged one.
+        let three = format!("{done}{filler}{failed}{filler}{done}");
+        assert!(verdict_scan_from_reader(three.as_bytes()).unwrap().earlier_not_converged);
+    }
+
+    /// The flag stays false wherever there is nothing to warn about: one converged marker, a
+    /// scan's many converged markers, a not-converged LAST marker (the verdict itself says it),
+    /// and no marker at all.
+    #[test]
+    fn earlier_not_converged_is_false_without_an_earlier_failure() {
+        let done = "   *** OPTIMIZATION RUN DONE ***\n";
+        let failed = "   The optimization did not converge but reached the maximum\n";
+        for (text, verdict) in [
+            (done.to_string(), OptVerdict::Converged),
+            (format!("{done}{done}{done}"), OptVerdict::Converged),
+            (format!("{done}{failed}"), OptVerdict::NotConverged),
+            (format!("{failed}{failed}"), OptVerdict::NotConverged),
+            ("no markers here\n".to_string(), OptVerdict::NotApplicable),
+        ] {
+            let s = verdict_scan_from_reader(text.as_bytes()).unwrap();
+            assert_eq!(s, VerdictScan { verdict, earlier_not_converged: false }, "{text:?}");
+        }
+        // The real files: the converged dexketoprofen Opt+Freq and the not-converged OptTS.
+        let root = fixtures_root();
+        let dex = verdict_scan_of_file(&root.join("dexketoprofen_output_tail.out")).unwrap();
+        assert_eq!(dex, VerdictScan { verdict: OptVerdict::Converged, earlier_not_converged: false });
+        let ts = verdict_scan_of_file(&root.join("optts_not_converged_tail.out")).unwrap();
+        assert_eq!(ts, VerdictScan { verdict: OptVerdict::NotConverged, earlier_not_converged: false });
+    }
+
+    /// A non-UTF-8 byte (ORCA prints Latin-1 in some banners) does not end the scan early: the
+    /// marker after it is still seen.
+    #[test]
+    fn a_non_utf8_line_does_not_stop_the_stream() {
+        let mut bytes = b"header\n\xff\xfe broken line\n".to_vec();
+        bytes.extend_from_slice(b"   *** OPTIMIZATION RUN DONE ***\n");
+        assert_eq!(optimization_verdict_from_reader(bytes.as_slice()).unwrap(), OptVerdict::Converged);
     }
 
     #[test]

@@ -91,6 +91,15 @@ export function ResultsCard({
             are not reported. Re-run with more cycles or a better starting geometry.
           </div>
         )}
+        {/* The warning beside a converged verdict: the LAST optimization converged, but an earlier
+            one in the same output (a multi-step %compound / $new_job job) did not. Only `true`
+            shows it; `false`/`null` (none, or not checked) render nothing. */}
+        {results.converged === true && results.earlier_not_converged === true && (
+          <div className="banner warn" role="status">
+            ⚠ An earlier optimization in this output did not converge; the result below is from the
+            last one, which did.
+          </div>
+        )}
         <ExportBar results={results} jobTitle={jobTitle} />
         <div className="mono" style={{ fontSize: 13 }}>
           {results.final_energy_eh != null && (

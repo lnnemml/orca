@@ -90,3 +90,5 @@ correctly and are untouched (extending the picker to them is the next unit).
 - [021](021-input-vs-output-geometry-carry-forward.md) — the first half (carry the converged output);
   this closes the verdict-null hole it left.
 - `wiki/modules/new-job-screen.md` — the frame picker + the unconditional default.
+- The `null` itself (case 2) is fixed at the source since parser v7: the verdict is the last marker of the
+  whole streamed output, not a 64 KB tail (`wiki/orca/convergence-status.md`, log 2026-12-05 W1-P).

@@ -28,6 +28,10 @@
 ///   2026-10-05 (Anton) — before that the curated export omitted it.
 /// - `input.[0-9]*.xyz` is the per-step scan geometry (`input.001.xyz` …); the digit right after
 ///   `input.` keeps `input.xyz` and a would-be `input.foo.xyz` out of this rule.
+/// - `input.solvator*.xyz` is a SOLVATOR run's cluster (`input.solvator.xyz`, named in
+///   `output.out`) and its solvent-build geometry (`input.solvator.solventbuild.xyz`, seen in a
+///   remote job dir); added 2026-12-05 — before that a remote SOLVATOR job came down without its
+///   cluster (`wiki/orca/solvator.md`).
 pub const ARTIFACT_PATTERNS: &[&str] = &[
     "input.inp",
     "output.out",
@@ -42,6 +46,7 @@ pub const ARTIFACT_PATTERNS: &[&str] = &[
     "*.relaxscan*.dat",
     "input.[0-9]*.xyz",
     "*.finalensemble.xyz",
+    "input.solvator*.xyz",
 ];
 
 /// Whether the leaf name `name` is one of a job's result artifacts.
@@ -137,6 +142,9 @@ mod tests {
         assert!(!glob_match("[0-9", "1"), "an unclosed class matches nothing");
         assert!(glob_match("*.relaxscan*.dat", "input.relaxscan.dat"));
         assert!(!glob_match("*.relaxscan*.dat", "input.relaxscandat"));
+        assert!(glob_match("input.solvator*.xyz", "input.solvator.xyz"));
+        assert!(glob_match("input.solvator*.xyz", "input.solvator.solventbuild.xyz"));
+        assert!(!glob_match("input.solvator*.xyz", "input.solvator.xyz.tmp"));
     }
 
     /// The list holds leaf-name patterns only: a `/` or `**` would mean something different to

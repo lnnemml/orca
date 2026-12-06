@@ -82,6 +82,21 @@ otherwise lose the `%neb` block.
 - Final barrier (last iteration) ≈ **0.01555 Eh ≈ 9.76 kcal/mol** = E(climbing image) −
   E(reactant end). A screening value; the honest ΔE‡/ΔG‡ comes from refining the TS with
   OptTS + Freq (E3a-2 → E1b).
+- ORCA's `barrier` is relative to **image 0**, not to the band's minimum. On this run the product
+  end (image 9, −472.82033 Eh) lies 0.0521 Eh below the reactant end (−472.76824 Eh), so the band's
+  global **max − min** (0.06765 Eh ≈ 42.4 kcal/mol) is the **reverse** barrier (product → TS), not the
+  forward one. The results therefore carry **three** barriers, each named by its zero (Anton,
+  2026-12-05):
+  - `final_barrier_eh` — ORCA's, measured from **image 0** (the reactant end): 0.01555 Eh;
+  - `barrier_forward_from_min_eh` — E(i_max) − min E(images 0..=i_max), measured from the lowest image
+    at or before the highest (a pre-reactive complex inside the band, else image 0): 0.01555 Eh here,
+    since no image before the TS lies below the reactant;
+  - `barrier_reverse_from_min_eh` — E(i_max) − min E(images i_max..=last), measured from the lowest
+    image at or after the highest (the product end, or a post-reactive minimum): 0.06765 Eh here.
+
+  `i_max` is the highest image of the final iteration; on an exactly equal maximum the **first** image
+  wins. Whether a lower image is a real intermediate is the chemist's call — the reader reports the
+  numbers with their zeros and does not choose.
 
 ## Artifacts + formats (measured — the sixth reader, `parse/neb.rs`)
 

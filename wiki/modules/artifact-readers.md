@@ -69,9 +69,11 @@ typestate, the same shape as ADR-010's `parse_output` (uncallable without the
 - **Lengths, measured not trusted** — charges = N, `&ATNO` = N, `&grad` = 3N, `&FREQ` = 3N,
   checked against N from the geometry, never read off `&Dim`.
 
-## Optimization convergence verdict (v6) — read BEFORE `.hess`
-`parse_and_store` reads `convergence::optimization_verdict(output_tail)` (two exact tail markers,
-`wiki/orca/convergence-status.md`) **before** the `.hess` branch and stores it as
+## Optimization convergence verdict — read BEFORE `.hess`
+`parse_and_store` reads `convergence::verdict_scan_of_file(output.out)` — the **last** of two
+exact markers in the **whole** output, streamed line by line (rule #5), not a bounded tail: the
+converged marker of a large Opt+Freq lies ~164 KB before the end (`wiki/orca/convergence-status.md`;
+the tail read was parser v6, the stream is v7) — **before** the `.hess` branch and stores it as
 `ParsedResults.converged: Option<bool>` (`Some(true)`/`Some(false)`/`None`). The ordering is
 load-bearing: an OptTS that **reached max cycles** has a final geometry far from the seed where
 `Calc_Hess true` computed the Hessian, so the `.hess` geometry post-condition (above) legitimately
@@ -81,7 +83,13 @@ the flow **skips `.hess`** (`hess.exists() && !not_converged`), suppressing freq
 Energy/geometry/trajectory still parse (the honest partial result). A converged opt (`Some(true)`) and
 a non-optimization job (`None` — SP/scan/GOAT, never flagged) take the normal path unchanged.
 Rule #6 (completion = marker + exit) is untouched; the job still reaches `parsed`, carrying the flag.
-Verified on the **real** DA OptTS + a real converged Opt+Freq (two `#[ignore]` real-data gates).
+Verified on the **real** DA OptTS + a real converged Opt+Freq (two `#[ignore]` real-data gates). The
+equivalence gate `whole_output_verdict_equals_the_old_tail_verdict_where_it_had_one` runs the stream
+and the v6 tail read (kept verbatim as a test oracle) over every file in `tests/fixtures`: they agree
+wherever the tail held a marker, and the only widening is the dexketoprofen Opt+Freq (`None` → `Some(true)`).
+The same pass gives `VerdictScan::earlier_not_converged` — a not-converged marker before a converged
+last one — stored as `ParsedResults.earlier_not_converged: Option<bool>` (`None` = not checked: no
+readable output, a scan/NEB result, a pre-v7 row; `orca/convergence-status.md`).
 
 ## The `IndexMap` post-condition (unit 1d) — one function per reader, verified not trusted
 Unit 1d pairs the readers with the ADR-016 identity core. `verify()` now takes the job's
@@ -166,7 +174,12 @@ units by type — so nothing new had to be invented. Two deliberate differences,
 Measured facts the `.hess` reader encodes in structure: `$vibrational_frequencies` keeps its
 **sign** and `imaginary_count` is an **explicit field** (0 = minimum, 1 = TS, >1 = neither), not
 a UI derivation; the 5–6 **exact-zero** trans/rot modes are matched by exact `== 0.0` (no
-threshold), and 5 (linear) vs 6 (non-linear) is a distinction, not a failure; `$normal_modes` is
+threshold), and the legal count is a **function of N** (`expected_zero_modes`): N = 1 → 3 (an
+atom has only translations — measured on a real K⁺ Freq), N = 2 → 5 (always linear), N ≥ 3 → 5
+(linear) or 6 (non-linear) — a distinction, not a failure; any other count, e.g. 3 for a polyatomic,
+is `Malformed` and the error names N and the expected set; `is_linear` is true for 5 zeros **and for
+a single atom** (3 zeros), matching ORCA's own `&isLinear true` in the K⁺ job's `.property.txt`
+(N ≥ 2 unchanged); `$normal_modes` is
 **Cartesian** (unit-3.6 gate — see `parse-sources.md`), consumed as-is with **no ÷√m**;
 `$ir_spectrum` intensity is column 2 (km/mol); `$hessian` and `$dipole_derivatives` have
 UNDETERMINED units and are **recognized but not read**, so no value is shown with a unit taken on
@@ -272,6 +285,21 @@ the **converged TS** (`ParsedResults::from_neb`, single-structure quantities abs
 `from_scan_profile`), and uses the reactant `* xyz` ONLY for the element-ORDER check (the mandatory NEB
 precondition) — never the reactant geometry match. The order guard is kept, only the mismatched
 geometry-match guard is dropped (rule #11: the guard moved to where its premise holds).
+
+**Three barriers on the band, each named by its zero.** `Verified::final_barrier_eh` is ORCA's
+`barrier` of the last iteration, measured from **image 0** (the reactant end).
+`barrier_forward_from_min_eh` = E(i_max) − min E(images 0..=i_max) — from the lowest image at or
+before the highest; `barrier_reverse_from_min_eh` = E(i_max) − min E(images i_max..=last) — from the
+lowest image at or after it (the pure cores in `parse/neb.rs`; `i_max` = the first highest image).
+Menshutkin fixture: forward 0.01555 Eh (= ORCA's, image 0 is the lowest before the TS), reverse
+0.06765 Eh (from the product end). All three are stored in `ParsedResults.neb` (the two new ones
+`#[serde(default)]`, `None` on pre-v7 rows) and served by MCP `get_results` (`wiki/orca/neb.md`).
+
+**The SOLVATOR route.** A job whose input has a `%solvator` block (`input_has_solvator`: any case,
+whole word after `%`, outside a `#` comment) returns `NoArtifact` before the readers run, like GOAT:
+its `.property.txt` holds the solvated cluster (solute + solvent molecules), not the input `* xyz`, so
+the single-structure post-condition would refuse it ("expected 27, got 75"). The job stays
+`completed`, no results row, the cluster is stored nowhere (`wiki/orca/solvator.md`).
 
 ## Seventh reader — `output.out` Mayer bond orders (Mayer-in-results)
 `parse/mayer.rs` is the first reader whose source is the **unbounded `output.out` log**, not a

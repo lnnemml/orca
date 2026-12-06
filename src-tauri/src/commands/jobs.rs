@@ -608,19 +608,6 @@ pub(crate) fn set_job_parse_error_conn(
     Ok(())
 }
 
-/// Clear a stale parse-error message after a *successful* re-parse. The live-finish
-/// path never sets a parse error on success (it only ever calls
-/// [`set_job_parse_error_conn`] on failure), so this is the counterpart used by
-/// `reparse_job`: once the fixed parser succeeds, the recorded reason is no longer
-/// true and must not linger in the UI. Idempotent (`NULL`-on-`NULL` is a no-op).
-pub(crate) fn clear_job_parse_error_conn(conn: &Connection, id: &str) -> Result<(), AppError> {
-    conn.execute(
-        "UPDATE jobs SET error_message = NULL WHERE id = ?1",
-        params![id],
-    )?;
-    Ok(())
-}
-
 /// Transition a job to `status`, stamping the matching timestamp:
 /// `started_at` on entering `running`, `completed_at` on a terminal state (`completed`, `failed`,
 /// `cancelled`, `lost`).
@@ -790,52 +777,26 @@ pub fn read_job_results(
     crate::results::read_job_results(&conn, &id)
 }
 
-/// Re-run the authoritative results parse on an already-`completed` job whose parse
-/// previously failed (e.g. after a parser fix landed). Idempotent: it re-invokes the
-/// same [`crate::results::parse_and_store`] the live-finish path uses, so a job that
-/// already parses cleanly is simply re-parsed with no ill effect.
-///
-/// On [`ParseOutcome::Parsed`] the job advances to `parsed`, the header/list energy is
-/// overwritten from the authoritative tier (mirroring the finish path), **and** the now-
-/// stale `error_message` is cleared ([`clear_job_parse_error_conn`]) — the recorded reason
-/// is no longer true. On `ParseFailed` the reason is re-recorded and the job stays
-/// `completed`; on `NoArtifact` nothing changes. Distinct from the live-finish path in one
-/// way only: that path never clears the error, and this one must, because the whole point
-/// of a re-parse is to retire a stale failure. Returns the reloaded job so the UI reflects
-/// the new status/error in one round-trip.
+/// Re-run the authoritative results parse on a finished job (the job detail's "Re-parse results"
+/// button — offered for a `completed` job whose parse previously failed, e.g. after a parser fix
+/// landed). Idempotent: it runs the same [`crate::results::parse_and_store`] the post-completion
+/// parse uses, through the one re-parse core shared with the bulk re-parse,
+/// [`crate::commands::reparse::reparse_one_conn`]: `Parsed` → `parsed`, the authoritative energy
+/// written and the stale results-parse failure line retired; `ParseFailed` → stays `completed`, that
+/// line replaced; `NoArtifact` (a job type now routed past the single-structure parse, e.g.
+/// SOLVATOR) → `completed` with the line retired. Any other text of the message (the remote
+/// ended-first note) is kept. A `parsed` job whose re-parse fails is not downgraded (the core's rule). Returns the reloaded job so the UI reflects the new status and
+/// error in one round-trip.
 #[tauri::command]
 pub fn reparse_job(db: State<'_, DbState>, job_id: String) -> Result<Job, AppError> {
     let conn = db.lock()?;
     reparse_job_conn(&conn, &job_id)
 }
 
-/// The testable core of [`reparse_job`] (thin-wrapper convention, top of this file):
-/// re-run the authoritative parse and reconcile the job's status/energy/error, returning
-/// the reloaded record. Deliberately mirrors `parse_results_after_completion` (the live-
-/// finish path) with ONE added step — clearing the stale error on success — so a job that
-/// already parses cleanly re-parses with no behaviour change.
+/// The testable core of [`reparse_job`] (thin-wrapper convention, top of this file): the shared
+/// re-parse core, then the reloaded record.
 pub(crate) fn reparse_job_conn(conn: &Connection, job_id: &str) -> Result<Job, AppError> {
-    let job = get_job_conn(conn, job_id)?;
-    let Some(dir) = job.job_dir.as_deref() else {
-        // Nothing on disk to re-parse (a draft/never-run job): return the record as-is.
-        return Ok(job);
-    };
-    match crate::results::parse_and_store(conn, job_id, dir, &job.input_content) {
-        crate::results::ParseOutcome::Parsed => {
-            update_job_status_conn(conn, job_id, "parsed")?;
-            // Same authoritative-energy overwrite as the finish path (ADR-012): the
-            // header/list energy comes from `.property.txt`, not the output tail estimate.
-            if let Some(e) = crate::results::stored_final_energy(conn, job_id) {
-                set_job_energy_conn(conn, job_id, e)?;
-            }
-            // The re-parse succeeded — retire the stale failure reason.
-            clear_job_parse_error_conn(conn, job_id)?;
-        }
-        crate::results::ParseOutcome::ParseFailed(msg) => {
-            set_job_parse_error_conn(conn, job_id, &format!("results parse failed: {msg}"))?;
-        }
-        crate::results::ParseOutcome::NoArtifact => {}
-    }
+    crate::commands::reparse::reparse_one_conn(conn, job_id)?;
     get_job_conn(conn, job_id)
 }
 

@@ -1350,10 +1350,13 @@ profile commands) or the literal `local`, and its timestamps are SQLite's.
 the server's slot, Claude submitting it.
 
 **`get_results`** summarises `read_job_results` with no per-atom array: `final_energy_eh`,
-`converged`, `atom_count`, the imaginary modes (`imaginary_freqs_cm1` most negative first, their
+`converged` and beside it `earlier_not_converged` (an earlier optimization in the same output did not
+converge; `null` when not checked), `atom_count`, the imaginary modes (`imaginary_freqs_cm1` most negative first, their
 `imaginary_ir_km_mol`, the parser's `imaginary_count`, a warning if the two disagree), the
 thermochemistry (`ThermoJson`, every field already suffixed), the scan profile and the NEB summary
-(`relative_energy_eh` along `distance_ang`). A scan coordinate is `coordinate_ang` or
+(`relative_energy_eh` along `distance_ang`; three barriers named by their zero — `final_barrier_eh`
+from image 0, `barrier_forward_from_min_eh` from the lowest image before the highest,
+`barrier_reverse_from_min_eh` from the lowest image after it; the last two `null` on pre-v7 rows). A scan coordinate is `coordinate_ang` or
 `coordinate_deg` by the stored `coordinate_unit` literal (`Å`/`°`); any other unit gives no
 coordinate and a warning. No results: `parsed: false` with the reason.
 
