@@ -55,7 +55,20 @@ export function checkElectronParity(scene: Scene): ParityIssue | null {
     return null; // unknown element — can't count electrons, so no parity claim
   }
 
-  const multiplicity = scene.multiplicity;
+  return electronParityIssue(electrons, scene.multiplicity, "scene");
+}
+
+/**
+ * The parity rule on bare counts — the one implementation behind {@link checkElectronParity}
+ * (a scene) and the import step's `validateChargeMultiplicity` (a file's atoms). `null` when the
+ * multiplicity has the right parity for `electrons`; `subject` only words the message ("This
+ * scene has …" / "This structure has …"). Arithmetic only, like the scene check.
+ */
+export function electronParityIssue(
+  electrons: number,
+  multiplicity: number,
+  subject: string,
+): ParityIssue | null {
   const electronsEven = electrons % 2 === 0;
   // even electrons ⇒ odd multiplicity; odd electrons ⇒ even multiplicity.
   const multiplicityOk = electronsEven
@@ -77,7 +90,7 @@ export function checkElectronParity(scene: Scene): ParityIssue | null {
     .map((m) => `${multiplicityName(m)} (${m})`)
     .join(", ");
   const message =
-    `This scene has ${electrons} electrons (${parityWord}), so its spin ` +
+    `This ${subject} has ${electrons} electrons (${parityWord}), so its spin ` +
     `multiplicity must be ${requiredParity} — ${options}. ` +
     `Multiplicity ${multiplicity} (${multiplicityName(multiplicity)}) has the ` +
     `wrong parity for ${electrons} electrons; the nearest valid value is ${nearest}.`;

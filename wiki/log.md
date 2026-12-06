@@ -14920,3 +14920,71 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
   12-dir sweep now asserts it found at least one SOLVATOR dir (no vacuous pass). Totals after the
   round: cargo 1598 passed / 0 failed / 32 ignored (lib), 3 relay-bin; the sweep reads all 12; src/
   unchanged (tsc/vitest as above).
+
+## [2026-12-06] feat | W1-U Part A — job id, duplicate titles, group filter, charge on xyz import (helpers)
+- Source: the sultone run's job-organization notes (C1, C2, C4) and A12 (charge 0 saved silently after an
+  xyz import). Pure helpers only; no component, no schema, no Rust touched. The UI wiring is Part B.
+- `src/jobs/job-id.ts`: `shortJobId` (8 chars), `duplicateTitleRows` (NFC + trim + whitespace-collapse,
+  case-SENSITIVE; run on the visible list), `formatCreatedMinutes`. `src/groups/search.ts`: a query that is
+  a job-id prefix (>= 4 hex digits, dashes and a trailing ellipsis tolerated) also matches the id.
+  `src/groups/tree.ts`: `filterGroupTree` (matches + ancestors, ancestors forced open, `null` = no filter)
+  and `collapsibleGroupIds`. `src/viewer/import-charge.ts`: `validateChargeMultiplicity` with seven named
+  reasons, reusing `atomicNumber` and the parity rule, which is now `electronParityIssue` in
+  `src/scene/parity.ts` (`checkElectronParity` delegates; its tests are unchanged and green — the negative
+  control for the extraction).
+- Negative controls (each red, restored byte-identical, `cmp`): id-prefix minimum 4 -> 2; the filter
+  dropping ancestors / not force-expanding them; the duplicate key made case-insensitive; the shared parity
+  rule reversed (9 red in `import-charge.test.ts` + 10 in `parity.test.ts`); electrons = Z + charge; the multiplicity > electrons + 1
+  check removed; NaN charge coerced to 0.
+- Totals: tsc clean; vitest 122 files / 1709 tests (was 120 / 1670; 1708 before the fix round).
+- Clipboard (rule #10): no Tauri clipboard plugin in the repo (`package.json`, `Cargo.toml`, capabilities:
+  dialog and opener only) and nothing in `src/` uses the clipboard. Whether `navigator.clipboard` works in
+  the WebKitGTK webview is UNDETERMINED until a live run.
+- Fix round (verifier FAIL, tree d15d2135): `parity.test.ts` now pins the scene message prefix (`^This scene
+  has 10 electrons (even)`), so the extraction's "message identical for a scene" claim bites — NC: subject
+  `"scene"` -> `"system"` red. `job-id.test.ts` gains a composed-vs-decomposed accent case — NC: removing
+  `.normalize("NFC")` red. Both restored byte-identical (`cmp`).
+
+## [2026-12-06] feat | W1-U Part B — job id chip and copy, duplicate-title times, group filter, charge confirm on xyz import
+- Wired the Part A helpers. `src/jobs/CopyId.tsx`: the short id (monospace, full id as tooltip) and a copy button
+  that calls `navigator.clipboard.writeText(fullId)`; if the API is absent or rejects, the full id shows in a
+  read-only field, selected and focused, with "press Ctrl+C". No dependency added. It is mounted in each
+  `JobsScreen` row's title cell and in the `JobDetailScreen` header, and stops click propagation (a row click
+  opens the job). Rows in `duplicateTitleRows(visibleJobs)` show the created time. The search box reads "Search
+  title, method or job id…". `formatCreatedMinutes` (Part A) became `withoutSeconds(formatLaptopUtc(...))`: the
+  source pin in `format.test.ts` forbids a raw `.created_at` in a screen, so the conversion stays in
+  `formatLaptopUtc` and the helper only trims seconds.
+- `GroupSidebar`: filter box + "Collapse all". The filter never writes `collapsed`; while it is active the open
+  state comes from `expand` and the twisties and Collapse all are inert. "No groups match" when empty.
+- `MoleculesScreen.AddMoleculeForm` (now exported for its test): an imported file shows a confirm step; Save is
+  disabled until the box is ticked at the current values and `validateChargeMultiplicity` passes; editing
+  charge or multiplicity clears the tick; SMILES generation is not gated. The impossible-pair guard is two
+  independent ones (the checkbox is disabled, and the Save gate checks validity), so removing only one stays green by
+  design; removing both is red.
+- **NewJobScreen's xyz import is unchanged** (charge 0 / multiplicity 1 fragment, the scene parity banner already
+  warns). A confirm step there is a possible follow-up; Anton has not asked for it.
+- Existing tests touched: `JobsScreen.claude.test.tsx` gave two jobs distinct ids (`stuck-id`, `done-id`), since a
+  job whose id equalled its title now shows that text twice.
+- Negative controls (each red, restored byte-identical with `cmp`): `CopyId` without the select fallback (3 red),
+  copying the short id (1), click reaching the row (2 incl. the Jobs screen), the filter also clearing `collapsed`
+  (1), no forced expand (2), no pruning (1); Save gated on the confirm removed (2), edits not clearing the confirm
+  (1), the SMILES path gated (1), both validity guards removed (1); duplicates computed on all jobs instead of the
+  visible ones (1); the id chip removed from the detail header (1); `withoutSeconds` slice 16 -> 19 (1).
+- Totals: tsc clean; vitest 126 files / 1735 tests (1742 after the final round below). Rust untouched.
+- **Live gate passed (Anton, 2026-12-06).** `navigator.clipboard.writeText` works in this app's WebKitGTK webview: the ⧉ button turned ✓ and the full 36-character id pasted (measured live, 2026-12-06); the Ctrl+C field is the fallback for a webview where it does not.
+- Live gate (render + clipboard, Anton): the chip's look, whether copy works in WebKitGTK or falls to the
+  Ctrl+C field, the filter box and Collapse all, the confirm step on Molecules.
+- Final round (verifier PASS WITH FINDINGS, tree 9803c51b). **Anton, 2026-12-06: unknown element -> confirm with a
+  warning.** An element the Z table does not know (dummy `X`, `C1`, Z > 86) no longer blocks Save on Molecules:
+  the confirm block shows "electron count unknown (unrecognised element(s): ...) - the parity of charge and
+  multiplicity is not checked" and the user may tick and save; every other refusal still blocks. The helper keeps
+  the `unknown-element` reason, now naming all the distinct symbols (`unknownElements`), and its two whole-number
+  checks moved before the element table so an unknown element cannot mask them. Tests: unknown element warns, Save
+  needs the tick then works; numbered labels / Z > 86 named; a bad multiplicity is not excused; a known-element
+  mismatch still blocks. M1: a re-import resets the confirm, and an import after a SMILES generation is gated.
+  L1: both `CopyId` fallback tests assert `document.activeElement` is the id field and the text is selected. L3:
+  `frontend.md` now says what the screen does with an empty field (`Number("")` = 0, shown and named in the
+  confirm label).
+- Final-round negative controls (red, restored with `cmp`): unknown element blocking again (Save gate only, and
+  gate + checkbox: 1 red each); the helper's input checks after the element check (2 red: `import-charge.test.ts` `an unknown element never masks a charge or multiplicity that is not a whole number` and `MoleculesScreen.import.test.tsx` `an unknown element does not excuse a multiplicity that is not a whole number`); the re-import line
+  deleted (1); `CopyId` without `focus()` (2) and without `select()` (2).

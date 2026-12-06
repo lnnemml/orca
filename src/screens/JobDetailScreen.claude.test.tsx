@@ -115,6 +115,17 @@ describe("JobDetailScreen: the Claude badge", () => {
   });
 });
 
+describe("JobDetailScreen: the job id (W1-U)", () => {
+  // CONTROL: remove `<CopyId id={job.id} />` from the header → no chip → red.
+  it("shows the short id beside the title, with a copy button", async () => {
+    answer(job({ id: "d316e31a-1111-4222-8333-444455556666", title: "TS C-C" }));
+    render(screenFor(false));
+    await waitFor(() => expect(screen.getByText("d316e31a")).toBeTruthy());
+    expect(screen.getByText("d316e31a").closest("h2")!.textContent).toContain("TS C-C");
+    expect(screen.getByRole("button", { name: "Copy job id" })).toBeTruthy();
+  });
+});
+
 describe("JobDetailScreen: a PROPOSED draft's reasons", () => {
   // CONTROL: show the first reason only (not the list) → the second line is missing → red.
   it("lists every reason", async () => {

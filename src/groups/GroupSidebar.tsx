@@ -7,6 +7,8 @@ import { exportGroup, type CopyMode } from "../export/save";
 import { ROOT_OPTION } from "./GroupSelect";
 import {
   buildGroupTree,
+  collapsibleGroupIds,
+  filterGroupTree,
   moveTargetsFor,
   type GroupNode,
   type GroupSelection,
@@ -49,7 +51,14 @@ export function GroupSidebar({
   // Inline export-mode chooser (mirrors the move picker). `null` = not exporting.
   const [exportingId, setExportingId] = useState<string | null>(null);
 
+  // Name filter (W1-U): while it is non-empty the tree shows the matches and their ancestors, the
+  // ancestors forced open. It never writes `collapsed`, so clearing it restores the user's own state.
+  const [filter, setFilter] = useState("");
+
   const tree = buildGroupTree(groups);
+  const groupFilter = filterGroupTree(groups, filter);
+  const shown = (nodes: GroupNode[]) =>
+    groupFilter ? nodes.filter((n) => groupFilter.visible.has(n.group.id)) : nodes;
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -137,9 +146,10 @@ export function GroupSidebar({
   };
 
   const renderNode = (node: GroupNode, depth: number) => {
-    const { group, children } = node;
+    const { group } = node;
+    const children = shown(node.children);
     const hasChildren = children.length > 0;
-    const isCollapsed = collapsed.has(group.id);
+    const isCollapsed = groupFilter ? !groupFilter.expand.has(group.id) : collapsed.has(group.id);
     const isSelected = selection.kind === "group" && selection.id === group.id;
 
     return (
@@ -150,9 +160,9 @@ export function GroupSidebar({
         >
           <button
             className="group-twisty"
-            onClick={() => hasChildren && toggle(group.id)}
+            onClick={() => hasChildren && !groupFilter && toggle(group.id)}
             style={{ visibility: hasChildren ? "visible" : "hidden" }}
-            title={isCollapsed ? "Expand" : "Collapse"}
+            title={groupFilter ? "Clear the filter to expand or collapse" : isCollapsed ? "Expand" : "Collapse"}
           >
             {isCollapsed ? "▶" : "▼"}
           </button>
@@ -304,7 +314,41 @@ export function GroupSidebar({
         </button>
       </div>
 
-      <div className="group-tree">{tree.map((n) => renderNode(n, 0))}</div>
+      <div className="group-filter">
+        <input
+          className="input"
+          type="text"
+          placeholder="Filter groups…"
+          aria-label="Filter groups"
+          value={filter}
+          onChange={(e) => setFilter(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setFilter("");
+          }}
+          spellCheck={false}
+        />
+        {filter !== "" ? (
+          <button className="icon-btn" title="Clear the filter" onClick={() => setFilter("")}>
+            ✕
+          </button>
+        ) : null}
+        <button
+          className="btn btn-sm"
+          title={groupFilter ? "Clear the filter first" : "Collapse every group"}
+          disabled={groupFilter !== null}
+          onClick={() => setCollapsed(collapsibleGroupIds(groups))}
+        >
+          Collapse all
+        </button>
+      </div>
+
+      <div className="group-tree">
+        {groupFilter && groupFilter.visible.size === 0 ? (
+          <div className="group-no-match muted">No groups match</div>
+        ) : (
+          shown(tree).map((n) => renderNode(n, 0))
+        )}
+      </div>
 
       {creatingParent === null ? (
         <div className="group-create">

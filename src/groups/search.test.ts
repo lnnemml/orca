@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Group, Job, JobStatus } from "../types";
-import { parseMethodLine, filterJobsBySearch } from "./search";
+import { parseMethodLine, filterJobsBySearch, jobIdPrefixOf } from "./search";
 import { filterJobsByGroup } from "./tree";
 
 /** Minimal Job carrying the fields the search/group filters read. */
@@ -122,5 +122,49 @@ describe("composition — search narrows WITHIN the group subtree (the main risk
     // "alpha" matches all three titles, but only R + descendant S survive the group filter.
     expect(composed.map((x) => x.id).sort()).toEqual(["a1", "a2"]);
     expect(composed.some((x) => x.id === "b")).toBe(false);
+  });
+});
+
+describe("filterJobsBySearch — job-id prefix (W1-U, C2)", () => {
+  const ID_A = "d316e31a-1111-4222-8333-444455556666";
+  const ID_B = "6bd3659a-aaaa-4bbb-8ccc-ddddeeeeffff";
+  const jobs = [j(ID_A, "TS C–C", "! HF"), j(ID_B, "other", "! HF")];
+  const none = new Set<JobStatus>();
+  const ids = (q: string) => filterJobsBySearch(jobs, q, none).map((x) => x.id);
+
+  it("matches a prefix of 4 or more hex characters, case-insensitively", () => {
+    expect(ids("d316")).toEqual([ID_A]);
+    expect(ids("D316E31A")).toEqual([ID_A]);
+    expect(ids("6bd3659a")).toEqual([ID_B]);
+  });
+
+  it("matches a full pasted id and an id written with the wiki's trailing ellipsis", () => {
+    expect(ids(ID_A)).toEqual([ID_A]);
+    expect(ids("d316e31a…")).toEqual([ID_A]);
+    expect(ids("d316e31a...")).toEqual([ID_A]);
+  });
+
+  it("does not treat 3 characters as an id search (the cutoff is 4)", () => {
+    expect(ids("d31")).toEqual([]);
+    expect(jobIdPrefixOf("d31")).toBeNull();
+    expect(jobIdPrefixOf("d316")).toBe("d316");
+  });
+
+  it("matches a PREFIX only, not the middle of an id", () => {
+    expect(ids("e31a")).toEqual([]);
+  });
+
+  it("a non-hex query is never an id search", () => {
+    expect(jobIdPrefixOf("d316x")).toBeNull();
+    expect(jobIdPrefixOf("TS C")).toBeNull();
+  });
+
+  it("title and method matching are unchanged and still OR with the id", () => {
+    expect(ids("other")).toEqual([ID_B]);
+    expect(ids("hf")).toEqual([ID_A, ID_B]);
+  });
+
+  it("an id hit still respects the status filter", () => {
+    expect(filterJobsBySearch(jobs, "d316", new Set<JobStatus>(["completed"]))).toEqual([]);
   });
 });

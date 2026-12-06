@@ -21,6 +21,7 @@ import { buildReoptInput, DEFAULT_REOPT_METHOD } from "../scene/reopt";
 import { GroupSelect } from "../groups/GroupSelect";
 import { useGroupPicker } from "../groups/useGroupPicker";
 import { InlineRename } from "../jobs/InlineRename";
+import { CopyId } from "../jobs/CopyId";
 import { CancelButtons } from "../jobs/CancelButtons";
 import { autoRunRefusal } from "../jobs/claude";
 import { fanoutChildRefusal, fanoutReport, keepsGoing, runFanout, submitChild } from "../jobs/fanout";
@@ -773,7 +774,8 @@ export function JobDetailScreen({
                   setError(String(e));
                 }
               }}
-            />
+            />{" "}
+            <CopyId id={job.id} />
           </h2>
           <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
             created {formatLaptopUtc(job.created_at)}

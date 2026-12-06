@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { MoleculeViewer } from "../viewer/MoleculeViewer";
 import { atomLinesToXyz } from "../viewer/xyz-format";
 import { importStructureFile, IMPORT_ACCEPT } from "../viewer/import-file";
+import { elementsOfAtomLines, validateChargeMultiplicity } from "../viewer/import-charge";
 import { postSidecar } from "../sidecar-client";
 import { formatLaptopUtc } from "../format";
 import type { Molecule } from "../types";
@@ -21,6 +22,12 @@ interface Draft {
   charge: number;
   multiplicity: number;
   tags: string;
+  /** The element column of a structure imported from a FILE (which carries no charge or
+   * multiplicity); `null` for any other source. While set, Save needs the explicit confirm below. */
+  importedElements: string[] | null;
+  /** The user ticked "confirm charge and multiplicity" for the imported structure at the CURRENT
+   * values — editing either field clears it (W1-U, A12). */
+  chargeConfirmed: boolean;
 }
 
 const EMPTY_DRAFT: Draft = {
@@ -30,6 +37,8 @@ const EMPTY_DRAFT: Draft = {
   charge: 0,
   multiplicity: 1,
   tags: "",
+  importedElements: null,
+  chargeConfirmed: false,
 };
 
 export function MoleculesScreen({ onUseMolecule }: MoleculesScreenProps) {
@@ -180,7 +189,7 @@ interface AddMoleculeFormProps {
 }
 
 /** Inline form to build and persist a new library molecule. */
-function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
+export function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [smiles, setSmiles] = useState("");
   const [generating, setGenerating] = useState(false);
@@ -188,7 +197,12 @@ function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
-    setDraft((d) => ({ ...d, [key]: value }));
+    setDraft((d) => ({
+      ...d,
+      [key]: value,
+      // A confirm holds for the values it was given at: changing either one asks again.
+      ...(key === "charge" || key === "multiplicity" ? { chargeConfirmed: false } : {}),
+    }));
 
   // Import a structure file: `.xyz` parsed locally, other formats converted to
   // xyz by the sidecar (see import-file.ts). Normalised into a standard xyz
@@ -201,6 +215,9 @@ function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
         xyz: atomLinesToXyz(atomLines, d.name || file.name),
         name: d.name || file.name.replace(/\.[^.]+$/, ""),
         formula: "",
+        // A file has no charge or multiplicity: ask, never save the form's 0 / 1 unseen (A12).
+        importedElements: elementsOfAtomLines(atomLines),
+        chargeConfirmed: false,
       }));
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -224,6 +241,8 @@ function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
         formula: data.formula,
         charge: data.charge,
         name: d.name || data.formula,
+        importedElements: null, // RDKit supplied the charge: no confirm step
+        chargeConfirmed: false,
       }));
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -232,9 +251,26 @@ function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
     }
   };
 
+  // An imported structure may be saved only once its charge and multiplicity are confirmed AND a
+  // possible pair (electrons = Σ Z − charge, parity). Other sources are not gated here.
+  const chargeCheck = draft.importedElements
+    ? validateChargeMultiplicity(draft.importedElements, draft.charge, draft.multiplicity)
+    : null;
+  const needsConfirm = chargeCheck !== null;
+  // An element the Z table does not know (a dummy `X`, a label like `C1`, Z > 86) leaves the parity
+  // unchecked, not wrong: the user may confirm past it, with the warning shown (Anton, 2026-12-06).
+  // Every other refusal still blocks.
+  const parityUnchecked = chargeCheck !== null && !chargeCheck.ok && chargeCheck.reason === "unknown-element";
+  const confirmable = chargeCheck !== null && (chargeCheck.ok || parityUnchecked);
+  const confirmBlocked = needsConfirm && !(draft.chargeConfirmed && confirmable);
+
   const save = async () => {
     if (!draft.xyz) {
       onError("Generate or import a structure first");
+      return;
+    }
+    if (confirmBlocked) {
+      onError("Confirm the charge and multiplicity of the imported structure first");
       return;
     }
     setSaving(true);
@@ -297,6 +333,40 @@ function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
           />
         </div>
       </div>
+
+      {needsConfirm ? (
+        <div className="charge-confirm" style={{ marginBottom: 12 }} role="group" aria-label="Confirm charge and multiplicity">
+          <div className="muted">
+            An imported file does not say its charge or multiplicity. Set them above, then confirm.
+          </div>
+          {chargeCheck.ok ? (
+            <div className="muted">
+              {chargeCheck.electrons} electrons — charge {draft.charge}, multiplicity {draft.multiplicity} is
+              arithmetically possible (not a statement about the ground state).
+            </div>
+          ) : parityUnchecked ? (
+            <div className="banner warn" role="status">
+              {chargeCheck.message}
+            </div>
+          ) : (
+            <div className="banner err" role="alert">
+              {chargeCheck.message}
+            </div>
+          )}
+          <label>
+            <input
+              type="checkbox"
+              checked={draft.chargeConfirmed}
+              disabled={!confirmable}
+              onChange={(e) => {
+                const checked = e.currentTarget.checked;
+                setDraft((d) => ({ ...d, chargeConfirmed: checked }));
+              }}
+            />{" "}
+            I confirm charge {draft.charge} and multiplicity {draft.multiplicity}
+          </label>
+        </div>
+      ) : null}
 
       <div className="import-row" style={{ marginBottom: 12 }}>
         <input
@@ -361,7 +431,7 @@ function AddMoleculeForm({ onSaved, onError }: AddMoleculeFormProps) {
         <button
           className="btn btn-primary"
           onClick={save}
-          disabled={saving || !draft.xyz}
+          disabled={saving || !draft.xyz || confirmBlocked}
         >
           {saving ? "Saving…" : "Save"}
         </button>

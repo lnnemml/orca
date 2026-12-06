@@ -3178,3 +3178,53 @@ button.ir-imaginary-mode.selected {
 .claude-badge {
   margin-left: 6px;
 }
+
+/* Job id chip + copy (W1-U) — the short id beside a title; render correctness is the live gate. */
+.job-title-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.job-title-created {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.job-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  vertical-align: middle;
+}
+.job-id-short {
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--muted, inherit);
+  user-select: text;
+}
+.job-id-manual {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+.job-id-full {
+  width: 20em;
+  font-size: 12px;
+}
+/* Group sidebar filter (W1-U) */
+.group-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+}
+.group-filter .input {
+  flex: 1;
+  min-width: 0;
+}
+.group-no-match {
+  padding: 4px 8px;
+  font-size: 12px;
+}

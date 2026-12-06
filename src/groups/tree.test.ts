@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import type { Group, Job } from "../types";
 import {
   buildGroupTree,
+  collapsibleGroupIds,
   descendantGroupIds,
+  filterGroupTree,
   filterJobsByGroup,
   moveTargetsFor,
 } from "./tree";
@@ -133,5 +135,66 @@ describe("moveTargetsFor — excludes self + descendants (no cycle offered)", ()
 
   it("moving a leaf offers every other group", () => {
     expect(moveTargetsFor(groups, "t").map((x) => x.id).sort()).toEqual(["o", "r", "s"]);
+  });
+});
+
+describe("filterGroupTree — the sidebar name filter (W1-U, C1)", () => {
+  // stage ▸ step ▸ kind ▸ {a, b}; a second stage with an unrelated chain.
+  const groups = [
+    g("s4", "04 Stage 4", null),
+    g("s4k", "02 Step", "s4"),
+    g("s4kd", "00 DMF", "s4k"),
+    g("s4kda", "a", "s4kd"),
+    g("s4kdb", "b", "s4kd"),
+    g("s5", "05 Stage 5", null),
+    g("s5k", "01 Other", "s5"),
+  ];
+
+  it("an empty or whitespace query is null — no filter, the user's collapse state stands", () => {
+    expect(filterGroupTree(groups, "")).toBeNull();
+    expect(filterGroupTree(groups, "   ")).toBeNull();
+  });
+
+  it("a match is shown together with ALL its ancestors, and the ancestors are force-expanded", () => {
+    const f = filterGroupTree(groups, "dmf")!;
+    expect([...f.visible].sort()).toEqual(["s4", "s4k", "s4kd"]);
+    expect([...f.expand].sort()).toEqual(["s4", "s4k"]);
+  });
+
+  it("a deep match pulls in the whole chain above it, and nothing from other branches", () => {
+    const f = filterGroupTree(groups, "a")!; // "Stage 4/5", "a", "Other"… every name containing "a"
+    expect(f.visible.has("s4kda")).toBe(true);
+    expect(f.visible.has("s4kd")).toBe(true); // ancestor of the match "a"
+    expect(f.visible.has("s4kdb")).toBe(false); // sibling "b" does not match
+    const g2 = filterGroupTree(groups, "other")!;
+    expect([...g2.visible].sort()).toEqual(["s5", "s5k"]);
+  });
+
+  it("matches case-insensitively, as a substring", () => {
+    expect([...filterGroupTree(groups, "STAGE")!.visible].sort()).toEqual(["s4", "s5"]);
+  });
+
+  it("a query nothing matches is empty sets, not null", () => {
+    const f = filterGroupTree(groups, "zzz")!;
+    expect(f.visible.size).toBe(0);
+    expect(f.expand.size).toBe(0);
+  });
+
+  it("an orphan (dangling parent) ends the walk; a cycle cannot loop it", () => {
+    const orphan = [g("o", "lost", "missing")];
+    expect([...filterGroupTree(orphan, "lost")!.visible]).toEqual(["o"]);
+    const cyc = [g("x", "cx", "y"), g("y", "cy", "x")];
+    const f = filterGroupTree(cyc, "cx")!;
+    expect([...f.visible].sort()).toEqual(["x", "y"]);
+  });
+});
+
+describe("collapsibleGroupIds (the set collapse-all collapses)", () => {
+  it("is exactly the groups with a child; leaves and orphans' missing parents are not in it", () => {
+    const groups = [g("r", "r", null), g("c", "c", "r"), g("l", "l", "c"), g("o", "o", "missing")];
+    expect([...collapsibleGroupIds(groups)].sort()).toEqual(["c", "r"]);
+  });
+  it("is empty for a flat list", () => {
+    expect(collapsibleGroupIds([g("a", "a", null), g("b", "b", null)]).size).toBe(0);
   });
 });

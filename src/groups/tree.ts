@@ -122,3 +122,53 @@ export function moveTargetsFor(groups: Group[], movingGroupId: string): Group[] 
   const excluded = descendantGroupIds(groups, movingGroupId);
   return groups.filter((g) => !excluded.has(g.id)).sort(compareGroups);
 }
+
+/** What the sidebar's name filter shows. */
+export interface GroupTreeFilter {
+  /** Groups to render: every group whose name matches, plus all of its ancestors. */
+  visible: Set<string>;
+  /** Groups to render EXPANDED (the user's collapse state is overridden for these only): the
+   * ancestors of a match, so the match is reachable. A match is not expanded by this — its
+   * children are shown only if they match too. */
+  expand: Set<string>;
+}
+
+/**
+ * The sidebar name filter. `null` for an empty / whitespace-only query — "no filter", the caller
+ * renders the whole tree with the user's own collapse state. Otherwise a group matches iff its
+ * name contains the query (case-insensitive substring, like job search). A query nothing matches
+ * returns EMPTY sets (nothing visible), which is not the same as `null`. Ancestors are found along
+ * `parent_id`; an orphan (dangling parent) ends the walk, and a cycle cannot loop it.
+ */
+export function filterGroupTree(groups: Group[], query: string): GroupTreeFilter | null {
+  const q = query.trim().toLowerCase();
+  if (q === "") return null;
+
+  const byId = new Map<string, Group>(groups.map((g) => [g.id, g]));
+  const visible = new Set<string>();
+  const expand = new Set<string>();
+  for (const g of groups) {
+    if (!g.name.toLowerCase().includes(q)) continue;
+    visible.add(g.id);
+    const seen = new Set<string>([g.id]);
+    let parent = g.parent_id !== null ? byId.get(g.parent_id) : undefined;
+    while (parent !== undefined && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      visible.add(parent.id);
+      expand.add(parent.id);
+      parent = parent.parent_id !== null ? byId.get(parent.parent_id) : undefined;
+    }
+  }
+  return { visible, expand };
+}
+
+/** The groups that have at least one child in `groups` — what "collapse all" collapses (a leaf has
+ * nothing to collapse). A dangling `parent_id` does not make its target a parent. */
+export function collapsibleGroupIds(groups: Group[]): Set<string> {
+  const ids = new Set(groups.map((g) => g.id));
+  const out = new Set<string>();
+  for (const g of groups) {
+    if (g.parent_id !== null && ids.has(g.parent_id)) out.add(g.parent_id);
+  }
+  return out;
+}

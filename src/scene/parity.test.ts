@@ -74,6 +74,7 @@ describe("checkElectronParity", () => {
 
   it("writes an explanatory message (electron count + why + what to use)", () => {
     const issue = checkElectronParity(scene(2, water()))!;
+    expect(issue.message).toMatch(/^This scene has 10 electrons \(even\)/); // the subject wording is part of the contract
     expect(issue.message).toContain("10 electrons");
     expect(issue.message).toContain("odd"); // required multiplicity parity
     expect(issue.message).toContain("singlet");

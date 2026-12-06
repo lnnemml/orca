@@ -9,6 +9,8 @@ import { filterJobsByGroup, type GroupSelection } from "../groups/tree";
 import { filterJobsBySearch } from "../groups/search";
 import { ROOT_OPTION } from "../groups/GroupSelect";
 import { InlineRename } from "../jobs/InlineRename";
+import { CopyId } from "../jobs/CopyId";
+import { duplicateTitleRows, withoutSeconds } from "../jobs/job-id";
 import { CancelButtons } from "../jobs/CancelButtons";
 import { ClaudeBadge, DeleteHeldNote, DraftRunSlot, RowReason, SubmittingButton } from "../jobs/ClaudeMarks";
 import { subscribeJobsReload } from "../jobs/jobs-reload";
@@ -230,6 +232,8 @@ export function JobsScreen({
   const groupJobs = filterJobsByGroup(jobs, selection, groups);
   const visibleJobs = filterJobsBySearch(groupJobs, query, statuses);
   const filterActive = query.trim() !== "" || statuses.size > 0;
+  // Rows whose title another VISIBLE row shares get their created time beside it (W1-U, C4).
+  const duplicateTitles = duplicateTitleRows(visibleJobs);
 
   // Select-all-visible: adds/removes EXACTLY the currently visible jobs (leaving any selected-
   // but-filtered-out jobs untouched). The header box is checked only when every visible job is
@@ -370,7 +374,7 @@ export function JobsScreen({
             <input
               className="input jobs-search"
               type="text"
-              placeholder="Search title or method…"
+              placeholder="Search title, method or job id…"
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
@@ -450,17 +454,25 @@ export function JobsScreen({
                       />
                     </td>
                     <td>
-                      <InlineRename
-                        value={job.title}
-                        onCommit={async (title) => {
-                          try {
-                            await invoke<Job>("rename_job", { id: job.id, title });
-                            await load();
-                          } catch (e) {
-                            setError(String(e));
-                          }
-                        }}
-                      />
+                      <div className="job-title-cell">
+                        <CopyId id={job.id} />
+                        <InlineRename
+                          value={job.title}
+                          onCommit={async (title) => {
+                            try {
+                              await invoke<Job>("rename_job", { id: job.id, title });
+                              await load();
+                            } catch (e) {
+                              setError(String(e));
+                            }
+                          }}
+                        />
+                        {duplicateTitles.has(job.id) ? (
+                          <span className="job-title-created muted mono" title="Another job here has the same title">
+                            {withoutSeconds(formatLaptopUtc(job.created_at))}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td>
                       {job.status === "queued" && queuePaused ? (

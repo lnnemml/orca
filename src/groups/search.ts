@@ -27,10 +27,25 @@ export function parseMethodLine(input: string): string {
   return "";
 }
 
+/** Fewest hex characters of a job id that count as an id search (below it, "ab" would match half the list). */
+export const JOB_ID_PREFIX_MIN = 4;
+
+/**
+ * The job-id prefix a query denotes, lowercased, or `null` if the query is not one: only hex
+ * digits and dashes (a pasted full UUID keeps its dashes), at least {@link JOB_ID_PREFIX_MIN} hex
+ * digits, and a trailing ellipsis (`d316e31a…`, as the wiki and the log write ids) is ignored.
+ */
+export function jobIdPrefixOf(query: string): string | null {
+  const q = query.trim().toLowerCase().replace(/(…|\.\.\.)$/, "");
+  if (!/^[0-9a-f-]+$/.test(q)) return null;
+  return q.replace(/-/g, "").length >= JOB_ID_PREFIX_MIN ? q : null;
+}
+
 /**
  * Filter jobs by a free-text query AND a status set. Both are ANDed:
  * - **query** matches iff it is empty, OR `title` contains it, OR the parsed method
- *   line contains it (both compared case-insensitively).
+ *   line contains it (both compared case-insensitively), OR it is a job-id prefix
+ *   ({@link jobIdPrefixOf}) of the job's id.
  * - **status** matches iff `statuses` is empty (no status filter = all), OR
  *   `statuses` contains the job's status.
  *
@@ -42,6 +57,7 @@ export function filterJobsBySearch(
   statuses: Set<JobStatus>,
 ): Job[] {
   const q = query.trim().toLowerCase();
+  const idPrefix = jobIdPrefixOf(query);
   if (q === "" && statuses.size === 0) return jobs; // identity fast-path
 
   return jobs.filter((job) => {
@@ -50,6 +66,10 @@ export function filterJobsBySearch(
     if (q === "") return true;
     const title = job.title.toLowerCase();
     const method = parseMethodLine(job.input_content).toLowerCase();
-    return title.includes(q) || method.includes(q);
+    return (
+      title.includes(q) ||
+      method.includes(q) ||
+      (idPrefix !== null && job.id.toLowerCase().startsWith(idPrefix))
+    );
   });
 }

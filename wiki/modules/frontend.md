@@ -760,6 +760,16 @@ with hits auto-switches to Browse):
   handle (`viewerApi`, set via a callback `ref`), and the `navRef`; `resetToken` (bumped on Reload)
   clears stale hits since line numbers can shift.
 
+### Job id chip (`src/jobs/CopyId.tsx`) — W1-U
+
+`<CopyId id>` shows the 8-character job id (monospace, the full id as tooltip) and a ⧉ button that copies
+the FULL id with `navigator.clipboard.writeText`; no clipboard plugin is installed. It sits in each Jobs
+row's title cell and in the job-detail header, and stops click propagation. If the API is absent or the
+write rejects, the full id appears in a read-only field, focused and selected, with "press Ctrl+C".
+**Live gate passed (Anton, 2026-12-06).** `navigator.clipboard.writeText` works in this app's WebKitGTK
+webview: the ⧉ button turned ✓ and the full 36-character id pasted (measured live, 2026-12-06); the Ctrl+C
+field is the fallback for a webview where it does not. Logic: [groups-ui.md](groups-ui.md).
+
 ## Multi-format import (`src/viewer/import-file.ts`)
 
 The "Import file" button on **both** New Job and Molecules accepts `.xyz,.pdb,.cif,.mol,.sdf,.gen`.
@@ -769,6 +779,36 @@ no round-trip); other formats send `from_format` from the extension to the sidec
 `Error(message)` on any failure, shown in each screen's existing banner; the editor/draft is only
 touched on success. On New Job the result becomes a fragment added via the scene store; on Molecules
 a standard xyz via `atomLinesToXyz`.
+
+**Charge and multiplicity of an imported file** (`src/viewer/import-charge.ts`, W1-U). An xyz file
+carries neither, so the import step asks for them instead of saving 0 / 1 silently.
+`validateChargeMultiplicity(elements, charge, multiplicity)` returns `{ ok: true, electrons }` or
+`{ ok: false, reason, message }` with a named reason: `no-atoms`, `charge-not-integer` (`NaN` and
+fractions), `multiplicity-not-positive-integer`, then `unknown-element` (with `unknownElements`, the
+distinct symbols the table does not know, in file order), `negative-electron-count`, `parity-mismatch`,
+`multiplicity-too-high` (> electrons + 1). The two whole-number checks run BEFORE the element table, so
+an unrecognised element can never mask them. Electrons = Σ Z − charge with the scene's `atomicNumber`
+table (H–Rn); the parity rule is `electronParityIssue` in `src/scene/parity.ts`, the same function
+`checkElectronParity` calls for a scene. Arithmetic only: it says a pair is impossible, never that it
+is the right ground state. `elementsOfAtomLines` takes the element column of the atom lines.
+
+On **Molecules**, an imported file puts the add-form in a confirm step: the charge and multiplicity
+fields (0 / 1 visible) plus a "confirm charge and multiplicity" checkbox and a line with the electron
+count, the warning, or the refusal message. **Save is disabled** until the box is ticked at the current
+values and the pair is confirmable; editing either field, or importing another file, clears the tick.
+The form's number inputs read an emptied field as 0 (`Number("")`), so a blank field is shown as "0" and
+named in the confirm label, not left undefined; the confirm tick is what makes that value deliberate.
+**Unknown elements warn, they do not block** (Anton, 2026-12-06): a dummy `X`, a numbered label (`C1`),
+Z > 86 or an atomic number in the element column makes the electron count unknown, so the block shows
+"electron count unknown (unrecognised element(s): …) — the parity of charge and multiplicity is not
+checked" and the user may tick the confirm and save. Every other refusal (not a whole number, negative
+electron count, parity mismatch, multiplicity too high, no atoms) still blocks, and the box is disabled
+for them — except that with an unknown element the negative-electron-count, parity and multiplicity-too-high
+checks cannot run (the electron count is unknown), so e.g. H + X with charge +5, multiplicity 1 is
+confirmable; the warning says the parity is not checked. SMILES generation (RDKit supplies the charge) and library molecules are not gated; an import
+after a SMILES generation is. **New Job's import** is unchanged: it adds a charge-0 / multiplicity-1
+fragment and relies on the scene's parity banner (a confirm there is a possible follow-up).
+(`MoleculesScreen.import.test.tsx`; `AddMoleculeForm` is exported for it.)
 
 ## Manual panel (`src/manual/`, `src/screens/ManualScreen.tsx`) — Phase 4.4
 

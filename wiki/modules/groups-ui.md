@@ -9,7 +9,8 @@ the **source** job's group — the explicit group picker is now **COMPLETE**.
 `src/groups/search.ts` (pure search/status logic), `src/groups/search.test.ts`,
 `src/groups/GroupSelect.tsx` (+`.test.tsx`, the reusable picker + pure helpers),
 `src/groups/useGroupPicker.ts` (the shared derived-spawn hook + `useJobGroupId` seed fetch),
-`src/groups/GroupSidebar.tsx`, `src/screens/JobsScreen.tsx` (two-pane host),
+`src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/jobs/CopyId.tsx` (+`.test.tsx`), `src/jobs/job-id.ts`,
+`src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`),
 `src/App.tsx` (lifted selection), `src/screens/NewJobScreen.tsx` (the New Job picker),
 the four spawn sites (`scan/ScanProfilePanel.tsx`, `reactions/NebBandPanel.tsx`,
 `spectrum/ConnectivityPanel.tsx`, `screens/JobDetailScreen.tsx`),
@@ -49,6 +50,14 @@ walk, reused — not two hand-rolled walks).
   so the picker can never offer a target that would create a cycle. (Moving to root is offered
   separately by the UI as "(root)".)
 
+- `filterGroupTree(groups, query)` — the sidebar name filter (W1-U). `null` for an empty query ("no
+  filter": the user's own collapse state stands). Otherwise `{ visible, expand }`: `visible` = every
+  group whose name contains the query (case-insensitive substring) **plus all its ancestors**;
+  `expand` = those ancestors (forced open so the match is reachable; the match itself is not expanded —
+  its children show only if they match too). A query nothing matches gives empty sets (not `null`).
+  Orphan- and cycle-safe along `parent_id`.
+- `collapsibleGroupIds(groups)` — the groups that have a child: what "collapse all" collapses.
+
 ## The sidebar (`GroupSidebar.tsx`)
 
 Renders the two special roots — **"All jobs"** (no filter) and **"Ungrouped"** (`group_id IS
@@ -70,6 +79,13 @@ Every mutation calls `onChanged()` (reload groups + jobs). The sidebar re-implem
 cycle guard beyond hiding self+descendants from the Move-to targets — the backend `move_group` is the
 source of truth (it re-validates and would reject a cycle); the UI just avoids offering an invalid
 target.
+
+The sidebar has a **filter box** and a **Collapse all** button above the tree. While the filter is
+non-empty the tree shows `filterGroupTree`'s `visible` groups, and a group is open iff it is in
+`expand`; the user's `collapsed` set is **never written by the filter**, so clearing it (the ✕, Esc
+or an empty box) restores exactly the state the user left. While filtering the twisties and Collapse
+all are inert (they would change state the filter hides). Nothing visible shows "No groups match".
+Collapse all sets `collapsed = collapsibleGroupIds(groups)`.
 
 ## Inline job rename (`jobs/InlineRename.tsx`, unit 3)
 
@@ -120,6 +136,10 @@ outside the selected group when a search is active — a `search.test.ts` compos
   **method**, where method is `parseMethodLine(input_content)` = the first `!` keyword line stripped
   of its `!` (client-side, NOT a column / SQL — e.g. `"! r2SCAN-3c Opt Freq"` → `"r2SCAN-3c Opt
   Freq"`, `""` if there is no `!` line);
+- **job id** — the query also matches when it is a job-id prefix (`jobIdPrefixOf`): hex digits and
+  dashes only, **at least 4 hex digits** (`JOB_ID_PREFIX_MIN`; "ab" would match half the list), case-
+  insensitive, a pasted full UUID works, and the trailing `…` / `...` the wiki and the log write after
+  a short id is ignored. A **prefix** only — not the middle of an id. ORed with title and method;
 - **status** — the job's status ∈ `statuses`, or all when `statuses` is empty;
 - ANDed; **empty query + empty statuses ⇒ identity** (drops nothing).
 
@@ -128,6 +148,28 @@ The search box + the seven **status chips** (draft…cancelled toggles) + a Clea
 "No jobs yet" (`jobs` empty) vs "No jobs in this group" (`groupJobs` empty) vs **"No jobs match this
 filter"** (the search over-narrowed) — so an over-narrow combination reads as a filter, not an empty
 app.
+
+## Job id and duplicate titles (`src/jobs/job-id.ts`)
+
+The Jobs list and the job-detail header show the id through these pure helpers (W1-U):
+`shortJobId(id)` = the first 8 characters of the id (the form the wiki, the log and the briefs use);
+the **full** id is what a copy action puts on the clipboard. `duplicateTitleRows(jobs)` returns the ids
+of the rows whose title is shared by at least one other job **in the list passed in** (the visible
+rows), so those rows get the created time (`withoutSeconds(formatLaptopUtc(created_at))`, local `YYYY-MM-DD HH:MM`) beside
+the title. Titles are compared NFC-normalised, trimmed and whitespace-collapsed (the browser collapses
+whitespace, so such titles look identical) and **case-sensitively** (`TS` and `ts` already look
+different, so they are not flagged); empty titles are not flagged.
+
+`<CopyId id>` (`src/jobs/CopyId.tsx`) is the chip: the short id in monospace (the full id as its
+tooltip) and a copy button, in each Jobs row's title cell and in the job-detail `<h2>` beside the
+title. Copy calls `navigator.clipboard.writeText(fullId)`; no clipboard plugin is installed. If the
+API is absent or the write rejects, the **full** id appears in a read-only field, focused and
+selected, with "press Ctrl+C". `navigator.clipboard.writeText` is measured to work in this app's WebKitGTK
+webview (the ⧉ button turned ✓ and the full 36-character id pasted; live gate, Anton, 2026-12-06,
+rule #10); the Ctrl+C field is the fallback for a webview where it does not. The chip
+`stopPropagation`s, so copying never opens the job. A row whose title is in
+`duplicateTitleRows(visibleJobs)` shows `withoutSeconds(formatLaptopUtc(created_at))` after the title. The
+Jobs search box reads "Search title, method or job id…".
 
 ## Multi-job selection export (the third export projection, driven from Jobs view)
 

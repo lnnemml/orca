@@ -197,8 +197,8 @@ describe("JobsScreen: Run and Delete for a draft Claude is submitting (Anton, 20
   // CONTROL: let `rowActions` keep `delete` on a flagged terminal row -> the Delete button is back -> red.
   it("holds Delete back on a terminal job that still carries mcp_state, with a note", async () => {
     rows = [
-      job({ id: "stuck", title: "stuck", status: "completed", origin: "mcp", grant_id: "g1", mcp_state: "submitting" }),
-      job({ id: "done", title: "done", status: "completed" }),
+      job({ id: "stuck-id", title: "stuck", status: "completed", origin: "mcp", grant_id: "g1", mcp_state: "submitting" }),
+      job({ id: "done-id", title: "done", status: "completed" }),
     ];
     mount();
     await waitFor(() => expect(screen.getByText("done")).toBeTruthy());
