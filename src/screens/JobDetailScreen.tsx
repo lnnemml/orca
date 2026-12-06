@@ -40,6 +40,7 @@ import {
 import { RemotePanel } from "../jobs/RemotePanel";
 import { parseScanCoordinates } from "../scene/scan";
 import { ScanSurface2dPanel } from "../scan/ScanSurface2dPanel";
+import { SolvatorClusterPanel } from "../solvator/SolvatorClusterPanel";
 import {
   aggregateReopt,
   CO_MINIMUM_TIE_KCAL,
@@ -855,6 +856,17 @@ export function JobDetailScreen({
           This is a GOAT conformer search, but no conformer ensemble
           (<code>input.finalensemble.xyz</code>) could be read from its job folder.
         </div>
+      ) : null}
+
+      {/* A SOLVATOR job's solvated cluster (W1-S), display only. The panel gates itself on the
+          input's `%solvator` block + a terminal-success status and reads the cluster once. */}
+      {job ? (
+        <SolvatorClusterPanel
+          jobId={jobId}
+          jobTitle={job.title}
+          inputContent={job.input_content}
+          status={job.status}
+        />
       ) : null}
 
       {ensemble ? (

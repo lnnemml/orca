@@ -299,7 +299,66 @@ Menshutkin fixture: forward 0.01555 Eh (= ORCA's, image 0 is the lowest before t
 whole word after `%`, outside a `#` comment) returns `NoArtifact` before the readers run, like GOAT:
 its `.property.txt` holds the solvated cluster (solute + solvent molecules), not the input `* xyz`, so
 the single-structure post-condition would refuse it ("expected 27, got 75"). The job stays
-`completed`, no results row, the cluster is stored nowhere (`wiki/orca/solvator.md`).
+`completed`, no results row, the cluster is stored nowhere (`wiki/orca/solvator.md`). The cluster is
+read on demand for display by the SOLVATOR cluster reader below.
+
+## SOLVATOR cluster reader — display only (`parse/solvator.rs`)
+Reads a SOLVATOR job's solvated cluster for the job page. **Display only:** nothing is stored, the
+cluster is not a result and not a source geometry for another job (that fork is ADR-029's). Two
+sources in two unit systems, converted once at the boundary (rule #11):
+- `input.solvator.xyz` — Å, read with the shared `XyzFile` tokenizer (`from_angstrom`); exactly one
+  frame expected (a multi-frame file is refused — which frame is the cluster would be a guess); the
+  comment line is not interpreted (its format is unmeasured). Preferred when present.
+- the LAST `$Geometry` of `input.property.txt` — Bohr → Å by its unit literal, through
+  `PropertyFile::last_geometry_witness()`: a witness read on the **unverified** handle (like
+  `XyzFile::first_frame`), because `verify()`'s single-structure post-condition fails by design on a
+  cluster. The only source in the existing SOLVATOR job dirs.
+
+Whether the two agree is UNDETERMINED (no job dir has both — `orca/solvator.md`); the source used is
+returned. `find_cluster_file(dir)` picks the file (exactly `input.solvator.xyz`, never
+`input.solvator.solventbuild.xyz`); `read_cluster` reads it; the pure `verify_cluster` owns the
+post-condition against the input `* xyz` (N atoms, built by `results::input_reference`):
+1. at least N rows, every row a known element (`LengthMismatch` / `Malformed`);
+2. rows `0..N` are the input elements in order — else the named `ParseError::SolutePrefixMismatch`;
+3. the solute's interatomic distances vs the input go through the `mo` reader's
+   `classify_geometry` (now `pub(super)`, reused, not copied). The ~1.889× / 0.529× signature is a
+   loud `GeometryUnitError`; `Pass` passes; `Mismatch` passes only when the median distance ratio
+   (`mo::median_distance_ratio`, extracted from the classifier without changing it) is in the
+   classifier's same-unit band, |median − 1| ≤ 0.08, or when no pair qualifies — a MOVED solute
+   (`FIXSOLUTE FALSE`: 979d5669, median 0.998, up to 1.13 Å per atom), reported as
+   `solute_max_delta_angstrom`, never rejected. Any other uniform scale (a double conversion ×3.57,
+   ×10) is the named `SoluteScaleMismatch`;
+4. every solvent row's nearest neighbour (over the whole cluster) at a distance / (sum of the two
+   Cordero covalent radii, `elements::covalent_radius_angstrom` — a main-group table equal to
+   `src/scene/covalent-radii.ts`, pinned by a parity test that reads the TS file) within [0.6, 1.3],
+   else the named `SolventBondLengths`. Rows whose element, or whose neighbour's, is not in the table
+   are skipped. Measured over the 12 local jobs: 0.857–1.036 correct, 1.620–1.958 with the conversion
+   skipped, 0.454–0.548 for a spurious ×0.529. This is the unit guard for a solute too small for
+   check 3 (a one-atom solute, a solvated ion, has no pair).
+
+The solvent is not split into molecules — only the counts `solute_atoms` / `solvent_atoms` are
+returned.
+
+`results::read_solvator_cluster(input_content, job_dir)` gates on the INPUT (`input_has_solvator`;
+a SOLVATOR job has no results row): `Ok(None)` for a non-SOLVATOR input, no dir, or a dir with neither
+file; an input without a readable `* xyz` block is a named `MissingField` error. The Tauri command
+`read_solvator_cluster(id)` (`commands/jobs.rs`) releases the DB lock before the file read, like
+`read_job_ensemble`; TS type `SolvatorCluster` (`src/types.ts`); shown by `SolvatorClusterPanel`
+(`results-ui.md`).
+
+Tests (`parse/solvator/tests.rs`, incl. the radius parity `rust_radii_equal_the_frontend_table`, +
+three in `results.rs`): the
+real b7bf6c4d property file → 75 atoms, 27 + 48, solute Δ 1.8 × 10⁻⁸ Å, the solvent four C₃H₇NO; a
+SYNTHETIC `input.solvator.xyz` (`tests/fixtures/solvator_synthetic_xyz/`, the same rows ×
+0.529177210903 — not ORCA output) → the same cluster from `solvator_xyz`, preferred when both exist;
+the same rows with the conversion skipped → `GeometryUnitError` (ratio 1.8897); a uniform ×3.57 / ×10
+cluster → `SoluteScaleMismatch`, and the same for a solvent-free ×3.57 cluster, where the scale
+guard is the only guard; a one-atom solute (K⁺ + the four DMF) passes with the solvent in Å
+and is refused (`SolventBondLengths`) with it in Bohr or ×0.529; swapped solute labels →
+`SolutePrefixMismatch`; too few rows, an unknown element, a multi-frame xyz refused; a solute moved
+non-uniformly (three atoms by ~1 Å) passes with its Δ; non-SOLVATOR / no dir / neither file → `None`;
+the `%solvator` gate against the shared parity table. An `#[ignore]` sweep reads every local SOLVATOR
+job dir (read-only; it fails if it finds none); all 12 pass.
 
 ## Seventh reader — `output.out` Mayer bond orders (Mayer-in-results)
 `parse/mayer.rs` is the first reader whose source is the **unbounded `output.out` log**, not a
@@ -343,6 +402,9 @@ honest fallback.
   per-point geometry cross-check confirming Å; Phase 4.5 B1).
 - `parse/neb.rs` — `.NEB.log` / `.final.interp` / `_NEB-TS_converged.xyz` (NEB-TS band + smooth MEP +
   converged TS; absolute vs relative energies kept apart; Phase 4.5 E3a-1).
+- `parse/solvator.rs` — a SOLVATOR job's solvated cluster for display (`input.solvator.xyz` Å, else
+  the last property `$Geometry` Bohr → Å; solute-prefix element, Bohr↔Å ratio / scale and solvent
+  covalent-ratio post-conditions).
 - `parse/mayer.rs` — `output.out` Mayer bond orders (the computed, authoritative order of the final
   structure; **streamed**, last block wins, bounds-checked; absent-is-normal).
 - `orca_json.rs` (top level) — the `orca_2json` **spawn** (ADR-009), lazy-cached in the job dir.

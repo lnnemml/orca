@@ -22,6 +22,7 @@ pub mod mo;
 pub mod neb;
 pub mod property;
 pub mod relaxscan;
+pub mod solvator;
 pub mod units;
 pub mod xyz;
 
@@ -198,6 +199,21 @@ pub enum ParseError {
 
     #[error("atom order mismatch in {block}: element sequence differs from $Geometry at index {index}")]
     OrderMismatch { block: String, index: usize },
+
+    /// The SOLVATOR cluster's first N rows are not the input solute in order (`solvator.rs`):
+    /// row `index` has atomic number `got` where the input `* xyz` has `expected`.
+    #[error("SOLVATOR cluster: solute row {index} has Z={got}, the input `* xyz` has Z={expected} — the cluster's first rows are not the input solute in order")]
+    SolutePrefixMismatch { index: usize, expected: u8, got: u8 },
+
+    /// The SOLVATOR cluster's solute distances differ from the input by a uniform scale that is
+    /// neither ≈ 1 (a moved solute) nor the Bohr↔Å signature (`solvator.rs`, check 3).
+    #[error("SOLVATOR cluster: the solute's interatomic distances differ from the input by a median ratio of {median_ratio:.4}× — not the same length unit")]
+    SoluteScaleMismatch { median_ratio: f64 },
+
+    /// A SOLVATOR solvent row's nearest-neighbour distance is outside [0.6, 1.3] × the covalent-
+    /// radius sum (`solvator.rs`, check 4) — the solvent rows are not in Å.
+    #[error("SOLVATOR cluster: solvent row {row} ({element}) has its nearest neighbour at {ratio:.3}× the covalent-radius sum, outside [0.6, 1.3] — the solvent rows are not in Å")]
+    SolventBondLengths { row: usize, element: String, ratio: f64 },
 
     #[error("length mismatch in {field}: expected {expected}, got {got}")]
     LengthMismatch {

@@ -526,6 +526,14 @@ text's constraints, then replaces all coordinates.
   changed) is guarded by `xtbResultApplies` — the launch scene is captured and the result applied
   only to that exact reference, else discarded.
 
+### SOLVATOR cluster panel
+- `src/solvator/solvatorCluster.ts` (pure): `inputHasSolvator` (the TS twin of Rust's
+  `input_has_solvator`, pinned by the shared `input_has_solvator_cases.json`), `clusterScene` (solute =
+  fragment 0, solvent = fragment 1), `clusterHeader`, `clusterXyzText`.
+- `src/solvator/SolvatorClusterPanel.tsx` — on `JobDetailScreen` beside the GOAT ensemble panel; reads
+  `read_solvator_cluster` once on a terminal-success SOLVATOR job, hides on `null`, shows a refusal as
+  an error banner, renders `MoleculeViewer`, offers "Save .xyz". Display only (`results-ui.md`).
+
 ### GOAT conformer search
 - **"Find conformers"** (per-fragment, in `FragmentList`) creates + runs a normal job:
   `input_content = goatInputForFragment(fragment)` (`%pal` inserted by the backend's

@@ -1409,6 +1409,38 @@ pub fn read_neb_geometries(
     Ok(Some(out))
 }
 
+/// The solvated cluster of a SOLVATOR job, for DISPLAY only (W1-S) — read on demand from the job
+/// dir, never stored, never a source for another job (that fork is ADR-029's). `Ok(None)` —
+/// absent-is-normal — when the input has no `%solvator` block, the job has no dir yet, or the dir
+/// holds neither `input.solvator.xyz` nor `input.property.txt`. Gated on the INPUT (not a results
+/// row: a SOLVATOR job is routed to `NoArtifact` and has none). A post-condition failure
+/// (`parse::solvator` — solute prefix elements, the Bohr↔Å ratio signature) is a loud `Err`, as is
+/// an input without a readable `* xyz` block (the solute reference cannot be built). Reads the
+/// small structured files whole under their caps (rule #5); writes nothing (rule #3).
+pub fn read_solvator_cluster(
+    input_content: &str,
+    job_dir: Option<&str>,
+) -> Result<Option<crate::parse::solvator::SolvatorCluster>, AppError> {
+    use crate::parse::solvator::{find_cluster_file, read_cluster};
+    if !input_has_solvator(input_content) {
+        return Ok(None);
+    }
+    let Some(job_dir) = job_dir else {
+        return Ok(None);
+    };
+    let Some((source, path)) = find_cluster_file(Path::new(job_dir)) else {
+        return Ok(None);
+    };
+    let reference = input_reference(input_content)
+        .filter(|r| !r.z.is_empty())
+        .ok_or_else(|| {
+            crate::parse::ParseError::MissingField(
+                "the `* xyz` block of the job input (the SOLVATOR solute reference)".into(),
+            )
+        })?;
+    Ok(Some(read_cluster(source, &path, &reference)?))
+}
+
 /// Read the stored results for a job (the full JSON structure), or `None`.
 pub fn read_job_results(conn: &Connection, job_id: &str) -> Result<Option<ParsedResults>, AppError> {
     let json: Option<String> = conn
@@ -1537,7 +1569,7 @@ fn input_is_goat(input_content: &str) -> bool {
 /// Extract the `* xyz charge mult … *` block from an ORCA input as the start
 /// geometry (elements + Å coords). The reference for `.property.txt` (coords only —
 /// it checks element order internally) and for `_trj.xyz` (elements + coords).
-fn input_reference(input_content: &str) -> Option<ReferenceGeometry> {
+pub(crate) fn input_reference(input_content: &str) -> Option<ReferenceGeometry> {
     let (mut z, mut xyz) = (Vec::new(), Vec::new());
     let mut inside = false;
     for line in input_content.lines() {
@@ -2520,6 +2552,22 @@ mod tests {
         assert!(!input_has_solvator("! r2SCAN-3c Opt solvator\n"));
     }
 
+    /// The Rust↔TS parity table: the SAME cases file pins `src/solvator/solvatorCluster.ts`'s
+    /// `inputHasSolvator` (W1-S Part B), so the panel gate and this route cannot drift apart.
+    #[test]
+    fn input_has_solvator_matches_the_shared_parity_table() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/input_has_solvator_cases.json"
+        ));
+        let cases: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+        assert!(cases.len() >= 10);
+        for c in cases {
+            let input = c["input"].as_str().unwrap();
+            assert_eq!(input_has_solvator(input), c["expected"].as_bool().unwrap(), "{}", c["why"]);
+        }
+    }
+
     /// W1-P A1 — the REAL SOLVATOR job (b7bf6c4d: XTB ALPB(DMF), `%SOLVATOR NSOLV 4 END`, 27-atom
     /// solute): its `.property.txt` holds the 75-atom cluster. It is routed past the
     /// single-structure parse like GOAT: `NoArtifact` (stays `completed`), no results row.
@@ -2537,6 +2585,74 @@ mod tests {
             "SOLVATOR is routed past the single-structure parse (stays completed): {outcome:?}"
         );
         assert!(read_job_results(&conn, "job1").unwrap().is_none(), "no results row for the cluster");
+    }
+
+    /// W1-S — the display read of the cluster: the real SOLVATOR job's dir yields the 75-atom
+    /// cluster from its `.property.txt`; gated on the INPUT, absent-is-normal otherwise.
+    #[test]
+    fn read_solvator_cluster_reads_the_real_cluster_and_is_none_otherwise() {
+        use crate::parse::solvator::ClusterSource;
+        let dir = solvator_fixture_dir();
+        let input = std::fs::read_to_string(dir.join("input.inp")).unwrap();
+        let c = read_solvator_cluster(&input, dir.to_str()).unwrap().expect("a cluster");
+        assert_eq!(c.source, ClusterSource::PropertyTxt);
+        assert_eq!((c.solute_atoms, c.solvent_atoms, c.elements.len()), (27, 48, 75));
+
+        // Not a SOLVATOR input (the same files, `%SOLVATOR` line removed) → None, not the cluster.
+        let plain: String = input.lines().filter(|l| !l.contains("SOLVATOR")).map(|l| format!("{l}\n")).collect();
+        assert!(read_solvator_cluster(&plain, dir.to_str()).unwrap().is_none());
+        // No job dir yet → None.
+        assert!(read_solvator_cluster(&input, None).unwrap().is_none());
+        // A dir with neither file → None.
+        let empty = std::env::temp_dir().join(format!("solvator-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let r = read_solvator_cluster(&input, empty.to_str());
+        std::fs::remove_dir_all(&empty).ok();
+        assert!(r.unwrap().is_none());
+    }
+
+    /// W1-S sweep over every local SOLVATOR job dir (READ-ONLY — `read_solvator_cluster` writes
+    /// nothing): each yields its cluster, solute prefix verified, and prints the source, counts and
+    /// solute max |Δ|. Ignored: depends on the user's job dirs; skips without a jobs dir, and
+    /// fails if the dir holds no SOLVATOR job (it must not pass vacuously).
+    #[test]
+    #[ignore = "reads the real SOLVATOR job dirs from ~/.local/share (read-only)"]
+    fn real_solvator_dirs_all_yield_a_verified_cluster() {
+        let jobs = Path::new(&std::env::var("HOME").unwrap()).join(".local/share/orcastudio/jobs");
+        let Ok(entries) = std::fs::read_dir(&jobs) else {
+            eprintln!("skipping: no jobs dir");
+            return;
+        };
+        let mut seen = 0;
+        for e in entries.flatten() {
+            let Ok(input) = std::fs::read_to_string(e.path().join("input.inp")) else { continue };
+            if !input_has_solvator(&input) {
+                continue;
+            }
+            let c = read_solvator_cluster(&input, e.path().to_str())
+                .unwrap_or_else(|err| panic!("{}: {err}", e.path().display()))
+                .unwrap_or_else(|| panic!("{}: no cluster file", e.path().display()));
+            eprintln!(
+                "{} {:?} solute {} solvent {} max|Δ| {:e} Å",
+                e.file_name().to_string_lossy(),
+                c.source,
+                c.solute_atoms,
+                c.solvent_atoms,
+                c.solute_max_delta_angstrom
+            );
+            seen += 1;
+        }
+        eprintln!("{seen} SOLVATOR job dirs read");
+        assert!(seen >= 1, "no SOLVATOR job dir found under {}: the sweep would pass vacuously", jobs.display());
+    }
+
+    /// A SOLVATOR dir with a cluster file but an input without a readable `* xyz` block is a named
+    /// error (no solute reference to check against), never an unchecked cluster.
+    #[test]
+    fn read_solvator_cluster_without_an_input_solute_is_an_error() {
+        let dir = solvator_fixture_dir();
+        let err = read_solvator_cluster("! XTB ALPB(DMF)\n%SOLVATOR NSOLV 4 END\n", dir.to_str()).unwrap_err();
+        assert!(err.to_string().contains("* xyz"), "{err}");
     }
 
     /// The pre-state the route fixes, on the same real files: the input WITHOUT its `%SOLVATOR`

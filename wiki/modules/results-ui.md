@@ -482,6 +482,21 @@ older logic still shows its ensemble), and `showsSingleStructureResults(input)` 
 shown; a GOAT job with no readable ensemble shows a plain note. Non-GOAT jobs are unaffected. Regression
 + fix: [debugging/017](../debugging/017-goat-parsed-hid-ensemble.md).
 
+**A SOLVATOR job shows its solvated cluster, display only.** A SOLVATOR job is routed past the
+single-structure readers (no results row, stays `completed` — `orca/solvator.md`), so the job page
+shows its cluster from `SolvatorClusterPanel` (`src/solvator/`), placed beside the GOAT ensemble panel.
+The panel gates itself on the INPUT (`inputHasSolvator`, the TS twin of Rust's `input_has_solvator`,
+both pinned by one shared case table `src-tauri/tests/fixtures/input_has_solvator_cases.json`) and on a
+terminal-success status, then invokes `read_solvator_cluster` once. `null` (no cluster file) hides the
+panel; a refused cluster (a named post-condition error from `parse/solvator.rs`) shows an error banner
+with the message. The viewer is the shared `MoleculeViewer` on a two-fragment preview Scene
+(`clusterScene`): the solute in CPK colours, the solvent in one flat palette colour. The header reads
+`N atoms — solute S + solvent V · from input.solvator.xyz | input.property.txt · solute max Δ x.xxx Å`;
+above 0.05 Å the last part is emphasised as `solute moved max Δ x.xxx Å` (no cause is guessed). "Save
+.xyz" writes xmol text (`clusterXyzText` over the shared `mergeToXyz` rows) through `saveText`, the
+comment line naming the job id and the source file. The cluster is stored nowhere and is not a source
+for another job (ADR-029). `ResultsCard` is still rendered for a SOLVATOR job (it has no results row).
+
 **The convergence verdict in `ResultsCard`.** Two warning lines sit above the export bar, both from
 the stored verdict (`orca/convergence-status.md`): `converged === false` → "Optimization did not
 converge (reached max cycles)" — the geometry and energy are the last cycle, frequencies not

@@ -1218,6 +1218,23 @@ pub fn read_job_output(
     Ok(crate::local_backend::read_tail_lines(&out_path, max_lines)?)
 }
 
+/// The solvated cluster of a SOLVATOR job, for DISPLAY only (W1-S): `input.solvator.xyz` (Å) when
+/// present, else the last `$Geometry` of `input.property.txt` (Bohr → Å), with the solute prefix
+/// checked against the job input (`parse::solvator`). `None` for a non-SOLVATOR job or a dir
+/// holding neither file; a post-condition failure is a named error. Stores nothing, writes nothing
+/// (rule #3). The DB lock is released before the file read, like `read_job_ensemble`.
+#[tauri::command]
+pub fn read_solvator_cluster(
+    db: State<'_, DbState>,
+    id: String,
+) -> Result<Option<crate::parse::solvator::SolvatorCluster>, AppError> {
+    let job = {
+        let conn = db.lock()?;
+        get_job_conn(&conn, &id)?
+    };
+    crate::results::read_solvator_cluster(&job.input_content, job.job_dir.as_deref())
+}
+
 /// Max size of a GOAT ensemble file we'll read whole. The ensemble is a
 /// multi-frame xyz of ONE (small) fragment — kilobytes in practice — so reading
 /// it fully is fine (unlike `output.out`, domain rule #5). Cap defensively so a

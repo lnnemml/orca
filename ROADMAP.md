@@ -1725,8 +1725,10 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
             (entry 1, 2026-12-05: the sultone study, 609 jobs)
       - **Post-M5 research fixes** (audit of the sultone handoff, 2026-12-05; order decided by Anton the
         same day, `wiki/log.md`). Letters are the handoff's (A bugs, B MCP gaps, C job-organization UI).
-        - [ ] **Wave 1 — simple fixes:** parsers (A4, A6, A1 route + collect, A5 additive); remote
-              collect A7 (live gate on uni); MCP reads B4/B5/B6/B9/A11/B10/A12 (ADR-027 §7 amendment);
+        - [ ] **Wave 1 — simple fixes:** SOLVATOR cluster display (W1-S; display only, not a result or
+              a source — ADR-029) ✅ (live gate 2026-12-06); parsers
+              (A4, A6, A1 route + collect, A5 additive) ✅ `24c3b0e`; remote collect A7 (live gate on
+              uni); MCP reads B4/B5/B6/B9/A11/B10/A12 (ADR-027 §7 amendment);
               UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import
         - [ ] **Wave 2 — job organization, design first:** projects (C1), source chain (C5), placement
               (C3) + MCP move/rename (B7), real start/end times (A10), SI export (B12), profile table

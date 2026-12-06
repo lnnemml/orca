@@ -327,6 +327,18 @@ impl PropertyFile {
             .and_then(Self::geometry_from_block)
     }
 
+    /// The LAST `$Geometry` (Bohr → Å by its unit literal, like every geometry here), read on
+    /// the **unverified** handle — a witness read, like `XyzFile::first_frame`. For the SOLVATOR
+    /// cluster ([`super::solvator`]): its `$Geometry` is the solute PLUS the added solvent, so
+    /// [`Self::verify`]'s single-structure post-condition (atom count = the input's) fails **by
+    /// design**. The caller owns the post-condition instead — `solvator::verify_cluster` checks
+    /// the solute prefix's element order and the Bohr↔Å ratio signature against the input.
+    pub fn last_geometry_witness(&self) -> Result<Geometry, ParseError> {
+        self.last_block("Geometry")
+            .ok_or_else(|| ParseError::MissingField("Geometry".into()))
+            .and_then(Self::geometry_from_block)
+    }
+
     fn geometry_from_block(b: &RawBlock) -> Result<Geometry, ParseError> {
         let prop = b
             .prop("CartesianCoordinates")

@@ -1,0 +1,52 @@
+[
+ {
+  "input": "! XTB ALPB(DMF)\n%SOLVATOR NSOLV 4 END\n* xyz 0 1\n*\n",
+  "expected": true,
+  "why": "the measured form (b7bf6c4d)"
+ },
+ {
+  "input": "! XTB\n%solvator\n  nsolv 4\nend\n",
+  "expected": true,
+  "why": "lower case, multi-line"
+ },
+ {
+  "input": "! XTB\n%pal nprocs 4 end %Solvator nsolv 2 end\n",
+  "expected": true,
+  "why": "second block on one line"
+ },
+ {
+  "input": "! XTB ALPB(DMF)\r\n%SOLVATOR\r\n  NSOLV 4\r\n  FIXSOLUTE FALSE\r\nEND\r\n",
+  "expected": true,
+  "why": "CRLF line endings"
+ },
+ {
+  "input": "! XTB ALPB(DMF)\n# try %solvator nsolv 4 end later\n* xyz 0 1\n*\n",
+  "expected": false,
+  "why": "only in a full-line comment"
+ },
+ {
+  "input": "! r2SCAN-3c Opt  # %SOLVATOR next time\n",
+  "expected": false,
+  "why": "only in a trailing comment"
+ },
+ {
+  "input": "! r2SCAN-3c CPCM(DMF) Opt Freq\n%cpcm smd true end\n",
+  "expected": false,
+  "why": "a different block"
+ },
+ {
+  "input": "! r2SCAN-3c Opt\n%solvatorx nsolv 4 end\n",
+  "expected": false,
+  "why": "a longer word after %"
+ },
+ {
+  "input": "! r2SCAN-3c Opt solvator\n",
+  "expected": false,
+  "why": "the word without %"
+ },
+ {
+  "input": "% solvator nsolv 4 end\n",
+  "expected": false,
+  "why": "a space after %"
+ }
+]

@@ -14828,3 +14828,95 @@ Settled the Open item of ADR-027 M3a (rule #10): does a `COMMIT` of a `BEGIN IMM
     `.hess` reader (jobs 9b2d0b34, 3ee57cee; old test jobs) — the 2 jobs still failing after the run;
     a pre-existing reader bug, out of W1-P's scope.
 
+## [2026-12-06] decision | SOLVATOR cluster shown display-only, ahead of ADR-029
+Anton, 2026-12-06: since `24c3b0e` a SOLVATOR job is routed to `NoArtifact` — it ends `completed`
+with no results row, so its job page shows no geometry at all, and he needs to see the clusters now.
+Decision: the job page shows the solvated cluster **for display only** — read on demand from the
+job dir, stored nowhere, not a result, not a source geometry for another job, no MCP tool. What the
+cluster becomes (a result, a source, choosing a solvent subset — B3) stays the design fork of
+ADR-029 (wave 3). Unit W1-S is the first item of wave 1 (`ROADMAP.md`).
+
+## [2026-12-06] feat | W1-S Part A — SOLVATOR cluster reader (display-only)
+`parse/solvator.rs` reads a SOLVATOR job's cluster in Å: `input.solvator.xyz` (Å, the shared
+`XyzFile` tokenizer, one frame) when present, else the last `$Geometry` of `input.property.txt`
+(Bohr → Å by the unit literal, via the new witness read `PropertyFile::last_geometry_witness`), the
+source returned (`solvator_xyz` | `property_txt`). Post-condition against the input `* xyz` (N atoms,
+`results::input_reference`, now `pub(crate)`): at least N known-element rows; rows `0..N` are the
+input elements in order (new named `ParseError::SolutePrefixMismatch`); the solute's interatomic
+distances through the `mo` reader's `classify_geometry` (made `pub(super)`, reused) — the Bohr↔Å
+ratio signature is a loud `GeometryUnitError`, ratio ≈ 1 passes. The solute displacement is reported
+(`solute_max_delta_angstrom`), never rejected. `results::read_solvator_cluster(input, dir)` gates on
+the input (`None` for a non-SOLVATOR input, no dir, neither file); Tauri command
+`read_solvator_cluster(id)` registered; TS `SolvatorCluster` in `src/types.ts`. No schema change.
+- **Measured (rule #10, read-only sweep of the 12 local SOLVATOR job dirs):** all read from
+  `property_txt` (no local `input.solvator.xyz`); the first N rows are the input solute in order in
+  all 12; the solute is unchanged to ≤ 3.8 × 10⁻⁸ Å in the 11 default jobs and **moved up to 1.13 Å
+  under `FIXSOLUTE FALSE`** (979d5669) — so "report, don't reject" is needed, not just cautious. The
+  `$Geometry` rows carry fragment tags (`(1)` solute, `(2)`…`(5)` each DMF). Whether the `.xyz` and
+  the property `$Geometry` agree stays UNDETERMINED (no dir has both). `wiki/orca/solvator.md`.
+- **Tests** (10 in `parse/solvator/tests.rs`, 2 + 1 ignored in `results.rs`): the real b7bf6c4d
+  cluster (75 atoms, 27 + 48, solute Δ 1.82 × 10⁻⁸ Å, four C₃H₇NO); a SYNTHETIC `.xyz` fixture
+  (`tests/fixtures/solvator_synthetic_xyz/`, the same rows × 0.529177210903) → the same cluster, and
+  preferred over property.txt when both exist; the conversion skipped in-tree → `GeometryUnitError`
+  ratio 1.8897; swapped solute labels → `SolutePrefixMismatch`; too few rows / unknown element /
+  multi-frame xyz refused; a moved solute (3 %, 10 % stretch + 1 Å shift) passes with its Δ;
+  non-SOLVATOR / no dir / neither file → `None`; no `* xyz` in the input → named error.
+- **Negative controls** (each red, restored byte-identical by `cmp`): `from_bohr` → `from_angstrom`
+  in `property.rs` → the real-cluster test red with `GeometryUnitError { ratio: 1.8897261339212166 }`;
+  property.txt probed first in `find_cluster_file` → the preference test red, `Some(PropertyTxt)` vs
+  `Some(SolvatorXyz)`; the solute element check disabled → the mismatch test red with `Ok(…)`.
+- Totals: cargo 1592 passed / 0 failed / 32 ignored (lib; +12 passed, +1 ignored = the sweep), 3 relay-bin;
+  tsc clean; vitest not run (no frontend logic changed — one interface added to `types.ts`).
+- Next: Part B — the cluster on `JobDetailScreen` (after the verifier and Anton's greenlight).
+
+## [2026-12-06] feat | W1-S Part B — the guards and the cluster panel
+Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addressed, then the panel.
+- **Scale guard (finding 1).** `verify_cluster` passed the classifier's `Mismatch` unconditionally, so
+  a uniformly mis-scaled cluster (a double conversion, ×3.57) came back Ok. Now `Mismatch` passes only
+  when the median distance ratio is in the classifier's same-unit band (|median − 1| ≤ 0.08) or no pair
+  qualifies; otherwise the named `ParseError::SoluteScaleMismatch`. The median is the new
+  `mo::median_distance_ratio` (+ `within_same_unit_band`), extracted from `classify_geometry` without
+  changing it — the `mo` tests are untouched and green. The Part A uniform 10 % stretch test was
+  unphysical; `a_moved_solute_is_reported_not_rejected` now moves three solute atoms by ~1 Å, like
+  979d5669 (median 0.998).
+- **Solvent-row guard (finding 2, covers a one-atom solute).** Every solvent row's nearest neighbour
+  (whole cluster) / the sum of the two Cordero covalent radii must lie in [0.6, 1.3], else the named
+  `SolventBondLengths`; elements outside the new main-group table `elements::covalent_radius_angstrom`
+  are skipped. The table equals `src/scene/covalent-radii.ts`, pinned by a test that parses the TS file.
+  Measured over the 12 local jobs: 0.857–1.036 correct, 1.620–1.958 conversion skipped, 0.454–0.548
+  spurious ×0.529 (`orca/solvator.md`). The 12-dir sweep still passes in all 12.
+- **Panel.** `src/solvator/SolvatorClusterPanel.tsx` on `JobDetailScreen` beside the GOAT ensemble
+  panel: gated on `inputHasSolvator` (TS twin of `input_has_solvator`; both read one shared case table,
+  `src-tauri/tests/fixtures/input_has_solvator_cases.json`) + a terminal-success status, one
+  `read_solvator_cluster` invoke; `null` hides it, a refusal shows an error banner with its message;
+  `MoleculeViewer` on a two-fragment Scene (solute CPK, solvent one colour); header `N atoms — solute S
+  + solvent V · from <file> · solute max Δ x.xxx Å` (emphasised as "solute moved" above 0.05 Å); "Save
+  .xyz" via `saveText`, the comment line naming the job id and the source file.
+- **Tests:** cargo +5 (`a_uniformly_scaled_cluster_is_a_scale_error` ×3.57/×10,
+  `a_one_atom_solute_with_correct_solvent_passes`, `a_one_atom_solute_with_the_solvent_in_bohr_is_refused`
+  (×1.889 and ×0.529), `rust_radii_equal_the_frontend_table`, `input_has_solvator_matches_the_shared_parity_table`);
+  vitest +2 files / +21 (`solvatorCluster.test.ts`: the parity table, scene split, header, xyz text;
+  `SolvatorClusterPanel.test.tsx`: no invoke off-gate (input / status), one invoke + header, null →
+  hidden, error → banner).
+- **Negative controls** (each red, restored byte-identical by `cmp`): `Mismatch` passing
+  unconditionally → `×3.57: expected SoluteScaleMismatch, got Err(SolventBondLengths { row: 27,
+  element: "C", ratio: 3.63 })`; `Mismatch` always an error → the moved-solute test red (so it does
+  exercise `Mismatch`); check 4 dropped → `expected SolventBondLengths, got Ok(…)`; Rust O radius 0.67
+  → the parity test red (`left: Some(0.67) right: Some(0.66)`); the panel gate without
+  `inputHasSolvator` → "expected vi.fn() to not be called at all, but actually been called 1 times";
+  the TS twin without the `#` strip → 2 parity cases red.
+- A source pin (`job_delete_pin_tests`) refuses `include_str!` with a non-literal path in non-test
+  files, so the radius parity test lives in `parse/solvator/tests.rs`, not an inline module.
+- Totals: cargo 1597 passed / 0 failed / 32 ignored (lib), 3 relay-bin; tsc clean; vitest 120 files /
+  1670 tests.
+- **Live gate + chemistry gate passed (Anton, 2026-12-06)** — the panel looks right, the [0.6, 1.3]
+  band accepted. W1-S is done in `ROADMAP.md`.
+- **Final-round LOWs (verifier, tree a9cb370f).** L1: the ×3.57/×10 test scales the solvent too, so
+  check 4 caught it even with the scale guard off — new
+  `a_scaled_solvent_free_cluster_is_refused_by_the_scale_guard_alone` (27 solute rows, no solvent,
+  ×3.57 → `SoluteScaleMismatch`); NC: the band disabled (`if false && …`) → `expected
+  SoluteScaleMismatch, got Ok(SolvatorCluster { … })`, restored byte-identical (`cmp`). L2: the module
+  page named `elements.rs` as the radius-parity home; it is `parse/solvator/tests.rs`. I2: the ignored
+  12-dir sweep now asserts it found at least one SOLVATOR dir (no vacuous pass). Totals after the
+  round: cargo 1598 passed / 0 failed / 32 ignored (lib), 3 relay-bin; the sweep reads all 12; src/
+  unchanged (tsc/vitest as above).

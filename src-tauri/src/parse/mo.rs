@@ -59,8 +59,11 @@ const BOHR_PER_ANGSTROM: f64 = 1.0 / ANGSTROM_PER_BOHR;
 /// Verdict of the geometry post-condition, classified from paired interatomic
 /// distances (json vs reference). Distance-matrix based, so still translation- and
 /// rotation-invariant. Pure ⇒ unit-testable without a full [`MoJson`].
+///
+/// `pub(super)`: the SOLVATOR cluster reader ([`super::solvator`]) reuses this classifier for
+/// its solute-prefix unit guard rather than writing a second one (rule #11).
 #[derive(Debug, PartialEq)]
-enum GeometryVerdict {
+pub(super) enum GeometryVerdict {
     /// Geometries agree — either the fast path (Δ < 1e-4, Opt+Freq) or benign
     /// same-unit `.gbw` staleness (ratio ≈ 1, Δ < the staleness tolerance).
     Pass,
@@ -76,7 +79,7 @@ enum GeometryVerdict {
 /// signature (loud unit error) → benign same-unit staleness → genuine mismatch. The
 /// ratio test is what lets benign `.gbw` staleness (ratio ≈ 1) pass while a real
 /// missed conversion (ratio ≈ 1.889 / 0.529) still fails loudly.
-fn classify_geometry(pairs: &[(f64, f64)]) -> GeometryVerdict {
+pub(super) fn classify_geometry(pairs: &[(f64, f64)]) -> GeometryVerdict {
     let max_delta = pairs
         .iter()
         .map(|(j, r)| (j - r).abs())
@@ -87,16 +90,9 @@ fn classify_geometry(pairs: &[(f64, f64)]) -> GeometryVerdict {
         return GeometryVerdict::Pass;
     }
 
-    // Median distance ratio over non-tiny reference pairs (robust to the odd short
-    // distance; the median, not the mean, so a few outliers cannot swing it).
-    let mut ratios: Vec<f64> = pairs
-        .iter()
-        .filter(|(_, r)| *r > MIN_DIST_FOR_RATIO_ANGSTROM)
-        .map(|(j, r)| j / r)
-        .collect();
     let within = |x: f64, target: f64| (x - target).abs() <= RATIO_TOL * target;
 
-    if let Some(r) = median(&mut ratios) {
+    if let Some(r) = median_distance_ratio(pairs) {
         // 2. Bohr↔Å ratio signature ⇒ a real unit error, loud.
         if within(r, BOHR_PER_ANGSTROM) || within(r, ANGSTROM_PER_BOHR) {
             return GeometryVerdict::UnitError { ratio: r };
@@ -109,6 +105,24 @@ fn classify_geometry(pairs: &[(f64, f64)]) -> GeometryVerdict {
 
     // 4. A genuinely different structure — NOT a unit error.
     GeometryVerdict::Mismatch { max_delta }
+}
+
+/// Median distance ratio `dist_json / dist_ref` over the non-tiny reference pairs (robust to the
+/// odd short distance; the median, not the mean, so a few outliers cannot swing it). `None` when
+/// no pair qualifies. `pub(super)` so the SOLVATOR reader can tell a moved solute (median ≈ 1) from
+/// a uniform scale error when [`classify_geometry`] says `Mismatch`.
+pub(super) fn median_distance_ratio(pairs: &[(f64, f64)]) -> Option<f64> {
+    let mut ratios: Vec<f64> = pairs
+        .iter()
+        .filter(|(_, r)| *r > MIN_DIST_FOR_RATIO_ANGSTROM)
+        .map(|(j, r)| j / r)
+        .collect();
+    median(&mut ratios)
+}
+
+/// Whether a distance ratio is in the classifier's same-unit band (≈ 1, ±[`RATIO_TOL`]).
+pub(super) fn within_same_unit_band(ratio: f64) -> bool {
+    (ratio - 1.0).abs() <= RATIO_TOL
 }
 
 /// Median of a slice (sorts in place). `None` for an empty slice.

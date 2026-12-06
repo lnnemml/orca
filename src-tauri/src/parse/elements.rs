@@ -48,3 +48,22 @@ pub fn strip_fragment_suffix(symbol: &str) -> &str {
         None => symbol,
     }
 }
+
+/// Cordero 2008 single-bond covalent radius (Å) for the MAIN-GROUP elements — the same values as
+/// the frontend's `src/scene/covalent-radii.ts` (one source, pinned by a parity test that reads the
+/// TS file, `solvator/tests.rs::rust_radii_equal_the_frontend_table`), used by the SOLVATOR
+/// cluster's solvent-row sanity check (`solvator.rs`). Deliberately small: noble gases and
+/// transition metals are absent, and an absent element is skipped by that check, never given a
+/// guessed radius.
+pub fn covalent_radius_angstrom(symbol: &str) -> Option<f64> {
+    Some(match symbol {
+        "H" => 0.31,
+        "Li" => 1.28, "Be" => 0.96, "B" => 0.84, "C" => 0.76, "N" => 0.71, "O" => 0.66, "F" => 0.57,
+        "Na" => 1.66, "Mg" => 1.41, "Al" => 1.21, "Si" => 1.11, "P" => 1.07, "S" => 1.05, "Cl" => 1.02,
+        "K" => 2.03, "Ca" => 1.76, "Ga" => 1.22, "Ge" => 1.2, "As" => 1.19, "Se" => 1.2, "Br" => 1.2,
+        "Rb" => 2.2, "Sr" => 1.95, "In" => 1.42, "Sn" => 1.39, "Sb" => 1.39, "Te" => 1.38, "I" => 1.39,
+        "Cs" => 2.44, "Ba" => 2.15, "Tl" => 1.45, "Pb" => 1.46, "Bi" => 1.48,
+        _ => return None,
+    })
+}
+

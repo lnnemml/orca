@@ -183,6 +183,23 @@ export interface NebImageGeometry {
   xyz_angstrom: [number, number, number][];
 }
 
+/** Mirrors `src-tauri/src/parse/solvator.rs::SolvatorCluster` — a SOLVATOR job's solvated
+ * cluster, DISPLAY only (W1-S; not a result, not a source — ADR-029), loaded lazily via
+ * `read_solvator_cluster` (null for a non-SOLVATOR job or a dir without either file). Rows
+ * `0..solute_atoms` are the input solute in input order, the rest the added solvent. */
+export interface SolvatorCluster {
+  /** `input.solvator.xyz` (Å, preferred) or the last `$Geometry` of `input.property.txt`
+   * (Bohr → Å). Whether the two agree is unmeasured (wiki/orca/solvator.md). */
+  source: "solvator_xyz" | "property_txt";
+  elements: string[];
+  xyz_angstrom: [number, number, number][];
+  solute_atoms: number;
+  solvent_atoms: number;
+  /** Largest per-atom displacement (Å) of the solute rows from the input `* xyz` — ≈1e-8 by
+   * default, up to ~1 Å with `FIXSOLUTE FALSE` (measured). Reported, never a rejection. */
+  solute_max_delta_angstrom: number;
+}
+
 /** Mirrors `src-tauri/src/cpu_presets.rs::CpuPresetInfo`. */
 export interface CpuPresetInfo {
   id: string;
