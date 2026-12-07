@@ -20,7 +20,7 @@ import {
   useSourceIsXtb,
   type OptTSMethodOverride,
 } from "../input-builder/OptTSMethodPicker";
-import { GroupSelect } from "../groups/GroupSelect";
+import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker, useJobGroupId } from "../groups/useGroupPicker";
 import { MoleculeViewer } from "../viewer/MoleculeViewer";
 import { finalGeometryXyz } from "../export/exporters";
@@ -624,20 +624,23 @@ export function NebBandPanel({
           {refining ? "Refining…" : "Refine TS with OptTS"}
         </button>
         <FanoutRunOn choice={runOn} disabled={refining} />
-        <label
+        <div
           className="scan-control"
           style={{ marginLeft: 8 }}
           title="Destination group for the refined child job"
         >
           group
-          <GroupSelect
-            className="select select-sm"
+          <GroupPicker
+            compact
             groups={picker.groups}
             value={picker.pickedGroupId}
             onChange={picker.onChange}
+            sourceGroupId={picker.sourceGroupId}
+            recent={picker.recent}
+            onCreateSubgroup={picker.onCreateSubgroup}
             aria-label="Destination group for the refined child"
           />
-        </label>
+        </div>
       </div>
       {/* OptTS method for the climbing-image refine — default "Inherit from source"
           (byte-identical); pick a level to refine at. */}

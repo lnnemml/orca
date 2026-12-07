@@ -16,6 +16,9 @@ export interface NebPayload {
   productXyz: string;
   reactantJobId: string;
   productJobId: string;
+  /** The reactant job's group — what `create_neb_job` stamps on the NEB job (Rust), shown as New
+   *  Job's untouched destination (ADR-030 §2). Display only: an untouched picker never moves a NEB. */
+  reactantGroupId: string | null;
 }
 
 /**
@@ -95,6 +98,7 @@ export function NebBuilderSection({
         productXyz,
         reactantJobId: reactantId,
         productJobId: productId,
+        reactantGroupId: rj.group_id,
       });
     } catch (e) {
       // A same-order / charge / no-`* xyz` failure lands here — NOTHING was generated.

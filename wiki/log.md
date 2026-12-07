@@ -15184,3 +15184,98 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
 - **Next:** U1 — the destination picker (frontend only, no schema): implementer Part A (pure path/search/
   suggest/recent/default cores) → verifier CODE → Part B (`<GroupPicker>` at eight sites) → verifier CODE →
   Anton's live gate → commit.
+
+## [2026-12-07] feat | ADR-030 U1 Part A — destination picker cores (path, ordered search, defaults, recents)
+- **What.** New `src/groups/destination.ts`: `groupPath` / `formatGroupPath` (full path, orphan- and
+  cycle-safe), `projectRootOf`, `childCount`, `matchesPathQuery` (ordered tokens, greedy), `searchGroupsByPath`
+  (project scope, childless first, `compareGroups` per segment), the recents set (`parseRecent`,
+  `recordRecent` cap 50 + de-dup, `liveRecent`, `recentInProject`, `serializeRecent`),
+  `resolveDefaultDestination` (every tier checked against the loaded groups), `suggestDestinations`,
+  `shouldRecordRecent`. `resolveGroupAssignment` gains `opts?: { neb?: boolean }` (untouched NEB →
+  `{ assign: false }`). `tree.ts`'s `compareGroups` is now exported (no behaviour change). **Not wired**:
+  no component, store or `src-tauri/` change; Part B wires them. Docs: `modules/groups-ui.md` section
+  "Destination cores"; ADR-030 §3 heading and trailing blank line; ADR-026 items 5 and 12 carry an
+  amendment note for the group.
+- **Tests.** `destination.test.ts` 47 tests (real Cyrillic / sub- / superscript fixtures from the ADR
+  Context); `src/groups` 105 pass, existing tests unchanged.
+- **Negative controls** (each broken, red, restored byte-identical): unordered match (`from = 0`) →
+  `the same tokens out of path order do NOT match` red (`expected true to be false`); leaf-only format →
+  `formats the FULL path, never the leaf alone` red; `childCount` → 0 → `counts direct sub-groups only` red
+  (`expected +0 to be 2`), and `childCount: 0` in the search → `lists childless groups before groups with
+  children` red (`[ 'ts', 'sol', 'sp1' ]` vs `[ 'sol', 'sp1', 'ts' ]`); stale tier (no existence check) →
+  `a DELETED iterated group falls through to recent` red (`expected 'deleted' to be 'sol'`); NEB case
+  removed → `untouched NEB is a no-op` red (`expected { assign: true, groupId: 'k3' } to deeply equal {
+  assign: false }`); no de-dup → `[ 'b', 'a', 'b', 'c' ]`; no cap → length 51; untouched iteration recorded →
+  `an untouched iteration or NEB is not a choice to remember` red.
+- **Orchestrator readings recorded.** `suggestDestinations` de-duplicates the source out of the recents
+  before the cap of 5 (control: cap before de-dup → `the source never eats a recent slot` red); its project
+  filter applies to the recents only (source and sidebar kept); a missing active-project root falls through
+  to the global recent.
+- **Next.** Verifier CODE, then Part B (`<GroupPicker>` at eight sites, New Job default, `revalidateGroup`,
+  record after create).
+
+## [2026-12-07] feat | ADR-030 U1 Part B — the path picker at eight sites, last-used default, sticky reset
+- **What.** `<GroupPicker>` (`src/groups/GroupPicker.tsx`) replaces every flat group `<select>`: New Job, the
+  five derived-spawn sites (DFT re-opt, Connectivity, Scan profile, NEB band, 2D surface), Jobs "Move…" and
+  the sidebar's group "Move to" (descendants excluded, root = "(new project)", no sub-group warning). Closed
+  it shows the full path; open, a search field over `searchGroupsByPath`, labelled suggestions (source /
+  recently used / open in the sidebar) then all groups, ↑/↓/Enter/Esc, an explicit "No group", "New
+  sub-group in «…»…" (`create_group`), and under the field "This group has N sub-groups — the job will sit
+  beside them, not in them". The open panel is portalled into `document.body` and positioned `fixed` from
+  the trigger (below, or above when there is no room; ≥ 380 px, clamped; re-placed on resize and on any
+  ancestor scroll), so the sidebar and the Jobs table cannot clip it. `recent-destinations.ts` reads/writes
+  settings `recent_group_destinations` (failed read → `[]`; a record whose re-read failed writes nothing;
+  a failed write is logged). `<GroupSelect>` and `ROOT_OPTION` are deleted;
+  `resolveGroupAssignment` moved to `destination.ts`.
+- **New Job.** The untouched default is `resolveDefaultDestination` (iteration → the iterated job's group;
+  NEB → exactly what Rust stamps, the reactant's group if it exists else "No group", with **no**
+  fall-through to last-used — orchestrator review, recorded in ADR-030 Clarification 3;
+  `NebPayload.reactantGroupId`, display only; else the last-used, else no group) — the follow-the-sidebar effect is gone, the sidebar group is a suggestion. A line under the
+  Create row says "Will be created in: ‹path›" (for an untouched NEB: the reactant's group). Draft store:
+  `pickGroup`; every seed releases the pick (`groupTouched` false, no group until the default resolves);
+  a create files the job (`fileCreatedJob`: `resolveGroupAssignment` with `{ neb }` → `move_job` →
+  `shouldRecordRecent` → `rememberDestination` → `releaseGroupPickAfterCreate` for Create / Create & Run
+  only — "Find conformers" keeps the draft and the pick, Anton, ADR-030 Clarification 4), the release
+  bound to a new `groupPickRev` so a pick made during the await is kept; `revalidateGroup(prefs, groups, defaults)`
+  resets a deleted pick to the default. "Find conformers" now captures its start at the click like
+  `create()`. The `conformer-scene` seed carries `sourceGroupId` (the GOAT job's group; the re-opt child's
+  for the DFT carry) → suggestion #1; a molecule seed gives none. Derived sites record last-used only for
+  a touched pick, after its `move_job`.
+- **Anton's decisions (recorded in ADR-030 "Clarifications at U1").** NFKC search (`k+` → `K⁺`, `dmf)n` →
+  `(DMF)ₙ`, NFD/NFC `й`; the Part A test that claimed sub/superscripts renamed); a conformer seed suggests
+  its GOAT job's group, a molecule seed nothing (ADR §2.3 and §3 now agree).
+- **Tests.** `tsc` 0; full vitest 131 files / 1851 tests. New: `GroupPicker.test.tsx` 20,
+  `recent-destinations.test.ts` 5, `useGroupPicker.test.tsx` 5, `JobsScreen.move.test.tsx` 3, sidebar
+  Move-to +2; `destination.test.ts` 55 (+3 NFKC, +1 ungrouped NEB reactant, +4 `resolveGroupAssignment` cases moved
+  verbatim from the deleted `GroupSelect.test.tsx`); `new-job-draft.test.ts` 57 → 72;
+  `NewJobScreen.draft.test.tsx` 38 → 51.
+  Changed by design (old rule → ADR-030): the Replace seed test (`groupTouched` now false), the
+  `revalidateGroup` tests (new signature), and the component tests that read the `<select>` value or
+  expected the sidebar default.
+- **Negative controls** (each broken, red, restored byte-identical): NEB tier falling through to last-used
+  (the Part A behaviour) → 4 red (`neb: an ungrouped reactant → No group (null), not last-used`, `ungrouped
+  reactant → the picker shows No group, not last-used`, the deleted-reactant-group case, the untouched-NEB
+  create test); NFKC dropped → the three NFKC tests red;
+  leaf-only trigger → `a duplicate leaf is shown with its parents`; Enter picks row 0 → `Enter picks the
+  HIGHLIGHTED row`; warning dropped → `a parent with sub-groups is warned about`; seed does not release →
+  5 red (incl. `a seed releases a touched pick`); create does not release → `…records the group and
+  releases the pick`; release before the assign → `a failed group move … still clears`; `neb: false` in
+  `fileCreatedJob` → `an untouched NEB create with a GROUPED reactant still calls no move_job` (`expected [
+  { jobId: 'job-1', groupId: 'g2' } ] to deeply equal []`) — **correction:** an earlier version of this
+  entry named the ungrouped-reactant test as this control; once the NEB tier stopped falling through, that
+  test's untouched value is null and `resolveGroupAssignment` no-ops with or without the flag, so it did not
+  bite (verifier CODE FAIL F1); Find conformers releasing the pick → `Find conformers keeps the draft, so
+  it keeps the pick: still B, still touched`; a record writing despite a failed re-read → `a failed read
+  skips the write`; the panel not portalled → `is portalled out of the trigger's container`; click-outside
+  ignoring the portalled panel → `a click inside the portalled panel does not count as outside`; record
+  before the assign → `a failed
+  group move …`; record regardless of `shouldRecordRecent` → the untouched-iteration and NEB tests; Find
+  conformers reading the draft after the await → `Find conformers files the GOAT job where the picker said
+  AT THE CLICK`; release ignoring `groupPickRev` → 4 red (incl. `Run on and the group changed while the
+  create was awaited`); derived site recording untouched → `untouched: … nothing is remembered`; derived
+  recording before the move → `a failed move throws and remembers nothing`.
+- **Live gate (Anton, WebKitGTK).** The portalled panel (placement under/above the field, flip near the
+  window bottom, following the field on scroll and resize, z-order over the viewer), keyboard, focus
+  return, click-outside, sizes; see the U1 Part B report. Accepted quirk: "Find conformers" from an
+  untouched NEB draft files the GOAT job into the reactant's group and records it.
+- **Next.** Verifier CODE → Anton's live gate → commit; then U2 (projects).

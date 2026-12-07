@@ -124,12 +124,16 @@ Its rules:
    when there is an assignment of tokens to path segments such that each token is a case-insensitive
    substring of its segment and the segment indices are **non-decreasing** in token order (two tokens may
    fall in the same segment, in any position and possibly overlapping — each is checked independently).
+   Query and segments are compared after Unicode **NFKC** normalisation, then lower-casing: `k+` finds
+   `K⁺`, `dmf)n` finds `(DMF)ₙ`, and a decomposed (NFD) and a precomposed (NFC) `й` match. The displayed
+   names are not changed.
    Greedy left-to-right assignment decides it. `2 03 sol` finds `…/Крок 2…/03 TS C–C·K⁺(DMF)ₙ/a SOLVATOR…`;
    `sol 03` does not. Results are scoped to the active project (a "search all projects" toggle widens),
    list childless groups before groups with children, and show each result's path and its number of
    sub-groups (job counts are not shown: the spawn panels do not hold the job list).
 3. **Suggestions** (the empty-query view): the **source job's group** when the site knows a source job (a
-   derived spawn's source; New iteration's iterated job — molecule and conformer seeds give none), the
+   derived spawn's source; New iteration's iterated job; a **conformer** seed's GOAT job — the re-opt child
+   for the DFT carry; a **molecule** seed gives none: molecules have no group until U3), the
    **last-used destinations** in this project (newest first, up to 5), and the **group open in the
    sidebar** — each labelled with why it is suggested.
 4. **"Has sub-groups" is a visible warning, not a block.** When the chosen group has child groups, the
@@ -185,11 +189,13 @@ makes the species folder the natural thing to have open; the source's group is r
 and iterations but wrong for a new step (the TS ends belong beside the OptTS folder, not in it). The
 source's group stays one keypress away as suggestion #1.
 
-### 3. Where a derived job lands (F5 — orchestrator's lean, open until acceptance)
+### 3. Where a derived job lands (F5 — orchestrator's lean, accepted with the ADR)
 
 - **Refine / re-opt / connectivity children**: the source job's group (unchanged).
 - **New iteration**: the iterated job's group (§2 table).
-- **A molecule or conformer seed**: the New Job default (last-used). The source's group is suggestion #1.
+- **A molecule or conformer seed**: the New Job default (last-used). A conformer seed's source job (its GOAT
+  job; the re-opt child for the DFT carry) gives suggestion #1; a molecule seed gives no source suggestion
+  (molecules have no group until U3).
 - **NEB from New Job**: the reactant's group unless the picker was touched.
 - **MCP `create_job` without `group_id`**: stays ungrouped (unchanged). An agent always names its target
   group in practice; inheriting the source's group would silently file an SP into the GOAT folder. B7
@@ -352,3 +358,23 @@ only — there was no F6 (LOW); "Find conformers" records last-used like a New J
 this ADR were added in ADR-019, ADR-026, ADR-027 (B7), `modules/groups-ui.md`, `modules/frontend.md`,
 ROADMAP and `wiki/index.md`.
 
+## Clarifications at U1 (Anton, 2026-12-07)
+
+Two decisions taken while U1 Part B was built (log: 2026-12-07, "ADR-030 U1 Part B"):
+
+1. **NFKC search.** `matchesPathQuery` compares the query and every segment after `normalize("NFKC")` and
+   `toLowerCase()`, so `k+` finds `K⁺`, `dmf)n` finds `(DMF)ₙ`, and NFD/NFC `й` match. Only the comparison
+   is normalised; the picker shows the names as stored. §2.2 now says so.
+2. **The source suggestion of a seed.** A **conformer** seed offers its GOAT job's group as suggestion #1
+   (for the DFT carry, the re-opt child whose row the button is on); a **molecule** seed offers none,
+   because a molecule has no group until U3. §2.3 and §3 contradicted each other here and now both say
+   this. The `conformer-scene` seed carries the id as an optional `sourceGroupId`.
+3. **The NEB default does not fall through** (orchestrator review, 2026-12-07). For a NEB from New Job the
+   untouched picker shows exactly what `create_neb_job` will stamp: the reactant's group when it is in the
+   loaded list, otherwise "No group" — never the last-used or project tiers, because Rust copies the
+   reactant's current `group_id`, which is already NULL for an ungrouped reactant or a deleted group. This
+   narrows "every default tier … falls through" in §2 for the NEB row only.
+4. **Only a create that clears the draft releases the pick** (Anton, 2026-12-07). A successful Create /
+   Create & Run releases the pick (after its group assignment); "Find conformers" does not — the draft is
+   not cleared, so the user's pick stays. A seed still releases it. This narrows "a successful create"
+   in §2 "Sticky picks".

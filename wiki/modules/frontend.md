@@ -121,7 +121,7 @@ shows the draft as it was left.
   "Ungrouped" roots) beside the table. The table renders `filterJobsByGroup(jobs, selection, groups)`
   (**deep**: a selected group shows its jobs + all descendants'), and each row gains a **"Move…"**
   picker → `move_job`. The active `GroupSelection` is **lifted to `App`** (single source of truth —
-  it also feeds assign-on-create). Sidebar mutations compose the 4.7.2 commands; **no drag-and-drop**
+  New Job's destination picker offers it as a suggestion, ADR-030 §2). Sidebar mutations compose the 4.7.2 commands; **no drag-and-drop**
   (explicit Move-to picker only). Full contract: `modules/groups-ui.md`. `Job` now carries
   **`group_id`** (v16 FK, null = ungrouped). **Phase 4.7.4 — search/status filter:** a search box
   (case-insensitive substring over **title OR the `!`-line method**, parsed client-side) + seven
@@ -608,6 +608,9 @@ accordion, busy flags and the draft notice are not touched.
   - The **work slice** (`DraftWork`, `initialWork()`) holds:
     - `title`, `content`, `selectedTemplateId`, `pendingNeb`, `smiles`, `formula`;
     - the NEB endpoint picks `nebReactantId`/`nebProductId`;
+    - `sourceGroupId`: the group of the job the draft was seeded from (an iteration's job; a conformer
+      seed's GOAT job or re-opt child), the destination picker's suggestion #1; null for a molecule seed
+      or none;
     - the iteration context: `iterSource` (the job), `iterFrames`, `selectedFrame`,
       `iterFrameSeed`, `carryBanner`, `carryRefusal`, `snapshotRejected`, `logRejected`;
     - `replaceMode` + `replaceSnapshot`;
@@ -615,7 +618,8 @@ accordion, busy flags and the draft notice are not touched.
     - `formalCharges`, `hiddenBonds`, `showCationBonds`.
   - The **preferences slice** (`DraftPreferences`) holds `builder` (`BuilderState`),
     `maxcoreTouched`, `nprocsText`, `runTarget` + `runTargetTouched`, and `pickedGroupId` +
-    `groupTouched`.
+    `groupTouched`. The group pick is the one preference that does **not** survive everything: a seed
+    and a successful create release it (below).
   - `setField(key, valueOrUpdater)` sets one field of either slice. A no-op update keeps the state
     reference.
 - **`resetDraft()` is the only clearing path.** It sets the work slice to `initialWork()` (fresh
@@ -635,11 +639,15 @@ accordion, busy flags and the draft notice are not touched.
     - `"ask"`: the draft has work. **Nothing is touched.**
   - `resolveSeedPrompt(seed, seedId, "replace" | "keep")` answers the prompt. Both choices consume the
     id.
-  - Writing a seed is the former mount effect:
+  - Writing a seed is the former mount effect. Every kind first **releases the group pick**
+    (`groupTouched = false`, `pickedGroupId = null` until the screen resolves the default, `groupPickRev`
+    bumped — ADR-030 "Sticky picks"); "Keep draft" writes nothing and so keeps the pick.
     - molecule → a `library` fragment plus its title and formula;
     - iteration → `restoreSceneLog` installed, the title `… (iteration)`, the job's input,
-      `iterFrameSeed = "pending"`;
-    - conformer-scene → `seedScene(scene, "new-iteration")`.
+      `iterFrameSeed = "pending"`, `sourceGroupId = job.group_id`;
+    - conformer-scene → `seedScene(scene, "new-iteration")`, `sourceGroupId` from the seed's optional
+      `sourceGroupId` (Job detail fills it with the GOAT job's group, or the re-opt child's for the DFT
+      carry).
   - `seedLabel(seed)` names the seed in the prompt.
 - **The iteration frame seed is a state** (`none | pending | landed | refused`), not a once-per-mount
   event. This guards against debugging/022 coming back.
@@ -659,15 +667,32 @@ accordion, busy flags and the draft notice are not touched.
 - **Generation guard.** An async path calls `captureGeneration()` before its `await` and
   `isCurrent(gen)` before writing. A mismatch means a reset or seed happened in between, and the
   result is dropped.
+- **The destination group** (ADR-030 §2; the picker itself is `modules/groups-ui.md`).
+  - `pickGroup(id)` is the user's pick: the value, touched, `groupPickRev + 1`.
+  - `nebRouteOf(d)` is the NEB route of a create (a pending payload AND a NEB keyword); `create()` and
+    `draftDestinationContext(d)` (`neb` | `iteration` | `blank`) both use it, so the route and the
+    picker's context cannot disagree. `draftDefaultInput(d, recent)` builds `resolveDefaultDestination`'s
+    input short of the group list (the iterated job's group, `pendingNeb.reactantGroupId`, the recents,
+    `activeProjectRootId: null` until U2). While untouched, a screen effect writes the resolved default
+    into `pickedGroupId` once `list_groups` and the recents have loaded.
+  - `releaseGroupPickAfterCreate(start)` runs after a create that **clears the draft** (Create / Create &
+    Run — not "Find conformers", which keeps the draft and the pick) **and its group assignment**
+    succeeded: it
+    clears `groupTouched` only when `groupPickRev` still equals the start's — a pick made, or a seed
+    applied, while the create was awaited is newer and is kept. The value stays (it is now the newest
+    last-used destination). It is bound to `groupPickRev`, not to the generation, because the create's
+    own `clearAfterCreate` bumps the generation.
 - **Create.**
   - `captureCreateStart()` reads everything `create()` uses: the generation, title, content,
-    `pendingNeb`, scene/log, Run On and the group pick.
+    `pendingNeb`, scene/log, Run On, the group pick, `groupPickRev`, and whether the draft is an
+    iteration (`iterating`). "Find conformers" captures it at its click too.
   - `clearAfterCreate(start)` resets only if the generation and the `title`/`content`/`scene`
     **references** are unchanged. Otherwise it keeps the draft and returns the reason for a notice.
   - `create()` captures at its start, clears right after the create call returns (a failed create
-    keeps the draft), then assigns the group and opens the detail with the captured Run on. A failed
-    `move_job` still leaves the draft cleared; its error names the job and, for Create & Run, says it
-    was not run.
+    keeps the draft), then files the job (`fileCreatedJob`: `resolveGroupAssignment` with `{ neb }` →
+    `move_job`; then `shouldRecordRecent` → `rememberDestination`; then `releaseGroupPickAfterCreate`)
+    and opens the detail with the captured Run on. A failed `move_job` still leaves the draft cleared but
+    records and releases nothing; its error names the job and, for Create & Run, says it was not run.
 - **Re-validation on mount.** Both helpers act only on a **successful** list (`ListResult`; a failed
   read is never an empty list) and only on a **touched** pick. They return a patch plus a notice, or
   `{changed:false}`.
@@ -676,21 +701,23 @@ accordion, busy flags and the draft notice are not touched.
     stays `loadRunTarget`'s job and follows its preselect silently. New Job calls it from
     `loadRunTarget`'s `profiles(list, error, settings)` callback, which runs before the touched check,
     so an un-touched choice is preselected in the same load.
-  - `revalidateGroup(prefs, groups, activeGroupId)`: a deleted group makes the pick untouched again,
-    following the active group. *(ADR-030 §2, unit U1: it resets to ADR-030's default instead.)*
+  - `revalidateGroup(prefs, groups, defaults)`: a deleted group makes the pick untouched again, holding
+    `resolveDefaultDestination({ ...defaults, groups })` (the last-used list and the iterated job's group
+    are among `defaults`, each tier checked against the loaded list), with the notice "…the destination
+    is back to its default".
   - **A kept pick is shown as itself while its list is not loaded** (`unlistedPick`, Anton). While
     `list_server_profiles` is loading or after it failed, a non-null `runTarget` missing from the
     options gets its own option "‹id› — profile list not loaded", so the select never shows Local for a
-    job that will go to a server. The group picker does the same through `GroupSelect`'s `unlisted`
-    prop ("‹id› — group list not loaded"). Nothing is blocked; once a list loads, re-validation owns
-    the case.
+    job that will go to a server. The group picker does the same through `<GroupPicker listLoaded>`
+    ("‹id› — group list not loaded"). Nothing is blocked; once a list loads, re-validation owns the
+    case.
 - **`builderStateOnOpen(remembered, content)`** keeps every remembered builder field except charge
   and multiplicity. Those are re-read from the `* xyz c m` header, falling back to the defaults when
   there is no header. Rule #9: a remembered multiplicity is never applied to a changed geometry. The
   form computes its opened state once (an untouched `%maxcore` takes the Run on default in it, so the
   remembered value never shows) and writes it to the draft before paint.
-- **`handOffConformer(plan, provenance, multiplicity, label)`** is the Job detail side of "Use this
-  conformer" (above).
+- **`handOffConformer(plan, provenance, multiplicity, label, sourceGroupId)`** is the Job detail side of
+  "Use this conformer" (above); `sourceGroupId` rides on the `new` branch's `conformer-scene` seed.
 - Tests: `new-job-draft.test.ts` covers the pure gates of ADR-026 item 12 and
   `NewJobScreen.draft.test.tsx` the component gates (Monaco, 3Dmol, the Tauri bridge and the sidecar
   mocked; unmount → remount field by field, create, New draft, the seed prompt, `<StrictMode>`). Each

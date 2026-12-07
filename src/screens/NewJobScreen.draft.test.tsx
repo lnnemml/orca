@@ -7,7 +7,7 @@
  */
 import { StrictMode, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -139,7 +139,7 @@ beforeEach(() => {
         return new Promise(() => {}); // memory_estimate & co.: never answered here
     }
   });
-  useNewJobDraft.setState({ ...initialWork(), ...initialPreferences(), generation: 0, consumedSeedId: 0 });
+  useNewJobDraft.setState({ ...initialWork(), ...initialPreferences(), generation: 0, consumedSeedId: 0, groupPickRev: 0 });
   useSceneStore.setState({ log: emptyLog(), scene: null });
 });
 
@@ -186,7 +186,21 @@ async function flush(ms = 0) {
 const titleInput = () => screen.getByLabelText("Job title") as HTMLInputElement;
 const editor = () => screen.getByLabelText("input editor") as HTMLTextAreaElement;
 const runOn = () => screen.getByLabelText("Run on") as HTMLSelectElement;
-const groupSelect = () => document.getElementById("job-group") as HTMLSelectElement;
+/** The destination picker's closed field: its text is the chosen group's path, or "No group". */
+const groupPicker = () => document.getElementById("job-group") as HTMLButtonElement;
+const shownGroup = () => groupPicker().textContent;
+/** The open destination picker's rows (its own listbox — the Run on `<select>` has options too). */
+const pickerOptions = () => within(screen.getByRole("listbox")).getAllByRole("option");
+/** Pick a group in the destination picker as the user does: open it, click the group's row. */
+function chooseGroup(id: string) {
+  fireEvent.click(groupPicker());
+  const row = pickerOptions().find((o) => o.textContent?.startsWith(`group ${id}`));
+  if (!row) throw new Error(`no row for group ${id}`);
+  fireEvent.click(row);
+}
+const recentWrites = () =>
+  calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "recent_group_destinations");
+const settingWrite = (key: string) => calls.find((c) => c.cmd === "set_setting" && c.args?.key === key)?.args;
 const openBuilder = () => fireEvent.click(screen.getByRole("button", { name: /Input Builder/ }));
 const dftRadio = () => screen.getByRole("radio", { name: "Functional + Basis" }) as HTMLInputElement;
 
@@ -258,10 +272,10 @@ describe("a tab switch keeps the draft (unmount → remount)", () => {
 
   it("the group pick, still touched (it does not follow a new active group)", async () => {
     const v = await mount({ activeGroupId: null });
-    fireEvent.change(groupSelect(), { target: { value: "g1" } });
+    chooseGroup("g1");
     v.unmount();
     await mount({ activeGroupId: "g2" });
-    expect(groupSelect().value).toBe("g1");
+    expect(shownGroup()).toBe("group g1");
   });
 
   it("the constraint composition warning (ЗАХИСТ 2)", async () => {
@@ -347,20 +361,24 @@ describe("create clears the work, keeps the preferences, uses the values it star
     fireEvent.change(titleInput(), { target: { value: "He SP" } });
     fireEvent.change(editor(), { target: { value: HE } });
     fireEvent.change(runOn(), { target: { value: "p1" } });
-    fireEvent.change(groupSelect(), { target: { value: "g1" } });
+    chooseGroup("g1");
   }
 
-  it("a successful Create & Run clears the work and keeps Run on and the group", async () => {
+  it("a successful Create & Run clears the work, keeps Run on, records the group and releases the pick", async () => {
     await fillAndPick();
     fireEvent.click(screen.getByText("Create & Run"));
     await flush();
     expect(onOpenDetail).toHaveBeenCalledWith("job-1", true, "p1");
     expect(calls.find((c) => c.cmd === "move_job")?.args).toEqual({ jobId: "job-1", groupId: "g1" });
-    expect(calls.find((c) => c.cmd === "set_setting")?.args).toEqual({ key: LAST_RUN_TARGET_SETTING, value: "p1" });
+    expect(settingWrite(LAST_RUN_TARGET_SETTING)).toEqual({ key: LAST_RUN_TARGET_SETTING, value: "p1" });
     expect(titleInput().value).toBe("");
     expect(editor().value).toBe("");
     expect(runOn().value).toBe("p1");
-    expect(groupSelect().value).toBe("g1");
+    // ADR-030: the pick is now the newest last-used destination, and the picker is untouched again,
+    // holding it as its default.
+    expect(recentWrites().map((c) => c.args?.value)).toEqual(['["g1"]']);
+    expect(useNewJobDraft.getState().groupTouched).toBe(false);
+    expect(shownGroup()).toBe("group g1");
   });
 
   it("Run on and the group changed while the create was awaited: the job goes where it was sent", async () => {
@@ -369,12 +387,15 @@ describe("create clears the work, keeps the preferences, uses the values it star
     await fillAndPick();
     fireEvent.click(screen.getByText("Create & Run"));
     fireEvent.change(runOn(), { target: { value: "p2" } });
-    fireEvent.change(groupSelect(), { target: { value: "g2" } });
+    chooseGroup("g2");
     await act(async () => pending.resolve({ id: "job-1", title: "He SP" } as Job));
     await flush();
     expect(onOpenDetail).toHaveBeenCalledWith("job-1", true, "p1");
     expect(calls.find((c) => c.cmd === "move_job")?.args).toEqual({ jobId: "job-1", groupId: "g1" });
-    expect(calls.find((c) => c.cmd === "set_setting")?.args).toEqual({ key: LAST_RUN_TARGET_SETTING, value: "p1" });
+    expect(settingWrite(LAST_RUN_TARGET_SETTING)).toEqual({ key: LAST_RUN_TARGET_SETTING, value: "p1" });
+    // The job's own destination is recorded; the newer pick g2 is NOT released (generation-safe).
+    expect(recentWrites().map((c) => c.args?.value)).toEqual(['["g1"]']);
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g2", groupTouched: true });
   });
 
   it("a failed create keeps the draft", async () => {
@@ -387,6 +408,9 @@ describe("create clears the work, keeps the preferences, uses the values it star
     expect(titleInput().value).toBe("He SP");
     expect(editor().value).toContain("He 0 0 0");
     expect(onOpenDetail).not.toHaveBeenCalled();
+    // No job: the pick stays the user's, nothing is remembered.
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g1", groupTouched: true });
+    expect(recentWrites()).toEqual([]);
   });
 
   it("a failed group move after the create names the job, says it was not run, and still clears", async () => {
@@ -399,6 +423,9 @@ describe("create clears the work, keeps the preferences, uses the values it star
     expect(screen.getByText(/“He SP” was created.*NOT run/)).toBeTruthy();
     expect(onOpenDetail).not.toHaveBeenCalled();
     expect(titleInput().value).toBe("");
+    // The job was not filed: its destination is not remembered and the pick is not released.
+    expect(recentWrites()).toEqual([]);
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g1", groupTouched: true });
   });
 });
 
@@ -446,13 +473,14 @@ describe("an async result never lands in a newer draft; a gone Run on or group i
     expect(screen.getByText(/deleted or disabled in Settings; Run on is now Local/)).toBeTruthy();
   });
 
-  it("a touched group deleted while away follows the active group again, with a notice", async () => {
-    const v = await mount({ activeGroupId: "g1" });
-    fireEvent.change(groupSelect(), { target: { value: "g2" } });
+  it("a touched group deleted while away goes back to the default (last-used), with a notice", async () => {
+    settings = { recent_group_destinations: '["g1"]' };
+    const v = await mount({ activeGroupId: null });
+    chooseGroup("g2");
     v.unmount();
     groups = [group("g1")];
-    await mount({ activeGroupId: "g1" });
-    expect(groupSelect().value).toBe("g1");
+    await mount({ activeGroupId: null });
+    expect(shownGroup()).toBe("group g1");
     expect(useNewJobDraft.getState().groupTouched).toBe(false);
     expect(screen.getByText(/group chosen for the new job was deleted/)).toBeTruthy();
   });
@@ -461,17 +489,17 @@ describe("an async result never lands in a newer draft; a gone Run on or group i
 // ── "New draft" ────────────────────────────────────────────────────────────────
 
 describe("New draft clears the work; untouched preferences keep following their defaults", () => {
-  it("asks on a draft with work, then Run on = last_run_target, group = the active group, %maxcore = its default", async () => {
-    settings = { [LAST_RUN_TARGET_SETTING]: "p1" };
+  it("asks on a draft with work, then Run on = last_run_target, group = the last-used (not the sidebar), %maxcore = its default", async () => {
+    settings = { [LAST_RUN_TARGET_SETTING]: "p1", recent_group_destinations: '["g2"]' };
     setLocalMaxcore(1600);
-    await mount({ activeGroupId: "g2" });
+    await mount({ activeGroupId: "g1" });
     expect(runOn().value).toBe("p1");
     fireEvent.change(titleInput(), { target: { value: "scratch" } });
     fireEvent.click(screen.getByText("New draft"));
     fireEvent.click(screen.getByText("Clear the draft"));
     expect(titleInput().value).toBe("");
     expect(runOn().value).toBe("p1");
-    expect(groupSelect().value).toBe("g2");
+    expect(shownGroup()).toBe("group g2");
     // %maxcore stays untouched, so it follows Run on: a server's 2000, this machine's fitted value.
     openBuilder();
     const maxcore = () => (screen.getByLabelText("maxcore (MB)") as HTMLInputElement).value;
@@ -675,7 +703,7 @@ describe("a kept target is shown as itself while its list is not loaded (ADR-026
     useNewJobDraft.setState({ pickedGroupId: "g9", groupTouched: true });
     groupsFail = true;
     await mount();
-    expect(groupSelect().value).toBe("g9");
+    expect(shownGroup()).toBe("g9 — group list not loaded");
     expect(screen.getByText("g9 — group list not loaded")).toBeTruthy();
     expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g9", groupTouched: true });
   });
@@ -766,5 +794,190 @@ describe("a new generation clears the previous job's transient view state", () =
     await flush();
     expect(titleInput().value).toBe("Water 2");
     expect(viewerProps.selection).toEqual([]);
+  });
+});
+
+// ── The destination picker (ADR-030 §2, U1 Part B) ─────────────────────────────
+
+describe("the destination: ADR-030's default, last-used recording, sticky picks", () => {
+  const H2_INPUT = "! XTB Opt\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n";
+  const h2 = (z: number) =>
+    ({ converged: true, final_geometry: { elements: ["H", "H"], xyz_angstrom: [[0, 0, 0], [0, 0, z]] } }) as ParsedResults;
+  const nebSelects = () =>
+    Array.from(document.querySelectorAll("select")).filter((s) => s.options[0]?.text === "— pick a parsed job —");
+  const moves = () => calls.filter((c) => c.cmd === "move_job").map((c) => c.args);
+
+  /** Generate a NEB-TS input in the builder (reactant r in `reactantGroup`, product p). */
+  async function generateNeb(reactantGroup: string | null = null) {
+    parsedJobs = [
+      { id: "r", title: "H2 short", status: "parsed", input_content: H2_INPUT, group_id: reactantGroup } as Job,
+      { id: "p", title: "H2 long", status: "parsed", input_content: H2_INPUT, group_id: null } as Job,
+    ];
+    readResults = async (args) => (args.id === "r" ? h2(0.74) : h2(1.5));
+    openBuilder();
+    fireEvent.change(builderField("Job type"), { target: { value: "NEB-TS" } });
+    await flush();
+    fireEvent.change(nebSelects()[0], { target: { value: "r" } });
+    fireEvent.change(nebSelects()[1], { target: { value: "p" } });
+    fireEvent.click(screen.getByText("Generate NEB input"));
+    await flush();
+    expect(editor().value).toMatch(/NEB/);
+  }
+
+  it("untouched, the picker holds the last-used destination — not the sidebar group — and files the job there", async () => {
+    settings = { recent_group_destinations: '["g2"]' };
+    await mount({ activeGroupId: "g1" });
+    expect(shownGroup()).toBe("group g2");
+    expect(screen.getByText("Will be created in: group g2")).toBeTruthy();
+    fireEvent.change(editor(), { target: { value: HE } });
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(moves()).toEqual([{ jobId: "job-1", groupId: "g2" }]);
+    // A New Job create that held its default is remembered (ADR-030 Last-used).
+    expect(recentWrites().map((c) => c.args?.value)).toEqual(['["g2"]']);
+  });
+
+  it("nothing last-used → No group, whatever the sidebar shows; the create moves nothing", async () => {
+    await mount({ activeGroupId: "g1" });
+    expect(shownGroup()).toBe("No group");
+    fireEvent.change(editor(), { target: { value: HE } });
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(moves()).toEqual([]);
+    expect(recentWrites()).toEqual([]);
+  });
+
+  it("the sidebar group is offered as a labelled suggestion", async () => {
+    await mount({ activeGroupId: "g1" });
+    fireEvent.click(groupPicker());
+    const row = pickerOptions().find((o) => o.textContent?.includes("open in the sidebar"));
+    expect(row?.textContent).toContain("group g1");
+  });
+
+  it("a seed releases a touched pick: the picker shows the default again", async () => {
+    settings = { recent_group_destinations: '["g2"]' };
+    const v = await mount();
+    chooseGroup("g1");
+    expect(useNewJobDraft.getState().groupTouched).toBe(true);
+    v.unmount();
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    expect(titleInput().value).toBe("Water");
+    expect(useNewJobDraft.getState().groupTouched).toBe(false);
+    expect(shownGroup()).toBe("group g2");
+  });
+
+  it("an iteration seed defaults to the iterated job's group; an untouched create files it there and records nothing", async () => {
+    settings = { recent_group_destinations: '["g1"]' };
+    await mount({
+      activeGroupId: "g1",
+      seed: { kind: "iteration", job: { ...PARENT, group_id: "g2" } },
+      seedId: mintSeedId(),
+    });
+    expect(shownGroup()).toBe("group g2");
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(calls.some((c) => c.cmd === "create_job")).toBe(true);
+    expect(moves()).toEqual([{ jobId: "job-1", groupId: "g2" }]);
+    // An untouched iteration default is a rule, not a choice to remember (shouldRecordRecent).
+    expect(recentWrites()).toEqual([]);
+  });
+
+  it("an iteration whose pick WAS touched is remembered", async () => {
+    await mount({ seed: { kind: "iteration", job: { ...PARENT, group_id: "g2" } }, seedId: mintSeedId() });
+    chooseGroup("g1");
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(moves()).toEqual([{ jobId: "job-1", groupId: "g1" }]);
+    expect(recentWrites().map((c) => c.args?.value)).toEqual(['["g1"]']);
+  });
+
+  it("a conformer seed offers its GOAT job's group as suggestion #1", async () => {
+    const scene = { fragments: [], multiplicity: 1, nextAtomId: 0 };
+    await mount({
+      seed: { kind: "conformer-scene", scene, label: "conformer 1 of “GOAT”", sourceGroupId: "g2" },
+      seedId: mintSeedId(),
+    });
+    fireEvent.click(groupPicker());
+    const options = pickerOptions().map((o) => o.textContent ?? "");
+    expect(options[1]).toContain("group g2");
+    expect(options[1]).toContain("source job's group");
+  });
+
+  it("ungrouped reactant → the picker shows No group, not last-used", async () => {
+    settings = { recent_group_destinations: '["g1"]' };
+    await mount();
+    expect(shownGroup()).toBe("group g1"); // a blank draft: last-used
+    await generateNeb(); // reactant r has group_id null
+    expect(shownGroup()).toBe("No group");
+    expect(useNewJobDraft.getState().pickedGroupId).toBeNull();
+  });
+
+  it("an untouched NEB create calls no move_job, whatever the picker displays (Rust's stamp stands)", async () => {
+    settings = { recent_group_destinations: '["g1"]' };
+    await mount();
+    await generateNeb();
+    // The reactant is ungrouped: the picker shows what Rust will stamp — No group, not last-used.
+    expect(shownGroup()).toBe("No group");
+    expect(screen.getByText(/Will be created in: the reactant's group — No group/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(calls.some((c) => c.cmd === "create_neb_job")).toBe(true);
+    expect(moves()).toEqual([]);
+    expect(recentWrites()).toEqual([]);
+  });
+
+  it("an untouched NEB create with a GROUPED reactant still calls no move_job (the `{ neb }` bite)", async () => {
+    // The picker shows g2 (the reactant's group) — a non-null untouched value, which an ordinary
+    // create WOULD move into. Only the NEB rule keeps it a no-op, so Rust's stamp stands.
+    await mount();
+    await generateNeb("g2");
+    expect(shownGroup()).toBe("group g2");
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g2", groupTouched: false });
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(calls.some((c) => c.cmd === "create_neb_job")).toBe(true);
+    expect(moves()).toEqual([]);
+    expect(recentWrites()).toEqual([]);
+  });
+
+  it("a touched NEB pick still moves the job, and is remembered", async () => {
+    await mount();
+    await generateNeb();
+    chooseGroup("g2");
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(moves()).toEqual([{ jobId: "job-1", groupId: "g2" }]);
+    expect(recentWrites().map((c) => c.args?.value)).toEqual(['["g2"]']);
+  });
+
+  it("Find conformers keeps the draft, so it keeps the pick: still B, still touched", async () => {
+    // An iteration draft: a released pick would fall back to the iterated job's group (g2), visibly.
+    buildTwoFragments();
+    useNewJobDraft.setState({ iterSource: { ...PARENT, group_id: "g2" } });
+    await mount();
+    expect(shownGroup()).toBe("group g2"); // the iteration default
+    chooseGroup("g1"); // B
+    fireEvent.click(screen.getAllByText("Find conformers")[0]);
+    await flush();
+    expect(moves()).toEqual([{ jobId: "job-1", groupId: "g1" }]);
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g1", groupTouched: true });
+    expect(shownGroup()).toBe("group g1");
+  });
+
+  it("Find conformers files the GOAT job where the picker said AT THE CLICK, not after the await", async () => {
+    buildTwoFragments();
+    const pending = deferred<Job>();
+    createJob = () => pending.promise;
+    await mount();
+    chooseGroup("g1");
+    fireEvent.click(screen.getAllByText("Find conformers")[0]);
+    chooseGroup("g2"); // changed while the GOAT create is awaited
+    await act(async () => pending.resolve({ id: "goat-1", title: "Conformer search — diene" } as Job));
+    await flush();
+    expect(moves()).toEqual([{ jobId: "goat-1", groupId: "g1" }]);
+    expect(recentWrites().map((c) => c.args?.value)).toEqual(['["g1"]']);
+    expect(onOpenDetail).toHaveBeenCalledWith("goat-1", true);
+    // The newer pick g2 stays the user's (not released by the GOAT create).
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g2", groupTouched: true });
   });
 });

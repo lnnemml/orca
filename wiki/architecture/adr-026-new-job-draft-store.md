@@ -93,7 +93,7 @@ back** (Anton's observation, 2026-11-19). Cause (line numbers at `d1551db`):
    > successful create resets `groupTouched`. The rest of this item stands.
    - `resetDraft` = the work slice to its initial value **and** `seedScene(null, …)` on the scene
      store, in one function, the only clearing path. **The preferences slice is kept with its touched
-     flags** — the next job starts with the same method, Run On and group. Untouched preferences keep
+     flags** — the next job starts with the same method, Run On and group *(group: amended by ADR-030 §2 — a create resets `groupTouched`)*. Untouched preferences keep
      following their live defaults (`last_run_target` via `loadRunTarget`, `activeGroupId`, the
      `%maxcore` default), so no derived value is ever reset to a constant.
    - **after a successful create** — once `create_job` / `create_neb_job` returned a job, for both
@@ -230,7 +230,7 @@ back** (Anton's observation, 2026-11-19). Cause (line numbers at `d1551db`):
         moved back to local `useState` → red; plus the old `seedScene(null)` on mount → red;
       - the builder keeps the method after Generate closes the accordion (NC: builder state local →
         red);
-      - a successful Create & Run clears the work slice, keeps preferences, and still calls
+      - a successful Create & Run clears the work slice, keeps preferences *(group: amended by ADR-030 §2 — a create resets `groupTouched`)*, and still calls
         `onOpenDetail` with the chosen target and `move_job` with the chosen group (NC: read them from
         the store after the reset → red); a failed create keeps the draft (NC: clear before the invoke
         resolves → red);

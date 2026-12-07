@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Job, ParsedResults, Pathway, Reaction, RemoteState } from "../types";
 import { buildConnectivityChildren } from "../scene/connectivity";
 import { reactantHint } from "../reactions/compare";
-import { GroupSelect } from "../groups/GroupSelect";
+import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker, useJobGroupId } from "../groups/useGroupPicker";
 import { fanoutReport, keepsGoing, runFanout, type FanoutTarget } from "../jobs/fanout";
 import {
@@ -290,19 +290,22 @@ export function ConnectivityPanel({
             {creating ? "Creating…" : "Verify connectivity (± imaginary mode)"}
           </button>
           <FanoutRunOn choice={runOn} disabled={creating} />
-          <label
+          <div
             className="scan-control"
             title="Destination group for BOTH connectivity children (forward + backward)"
           >
             group
-            <GroupSelect
-              className="select select-sm"
+            <GroupPicker
+              compact
               groups={picker.groups}
               value={picker.pickedGroupId}
               onChange={picker.onChange}
+              sourceGroupId={picker.sourceGroupId}
+              recent={picker.recent}
+              onCreateSubgroup={picker.onCreateSubgroup}
               aria-label="Destination group for the connectivity children"
             />
-          </label>
+          </div>
         </div>
       ) : (
         <ConnectivityVerdict

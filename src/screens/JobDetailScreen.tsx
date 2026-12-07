@@ -18,7 +18,7 @@ import { stampFreshIds } from "../scene/ids";
 import { deserializeScene } from "../scene/scene";
 import { handOffConformer, type DraftSeed } from "./new-job-draft";
 import { buildReoptInput, DEFAULT_REOPT_METHOD } from "../scene/reopt";
-import { GroupSelect } from "../groups/GroupSelect";
+import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker } from "../groups/useGroupPicker";
 import { InlineRename } from "../jobs/InlineRename";
 import { CopyId } from "../jobs/CopyId";
@@ -249,10 +249,12 @@ export function JobDetailScreen({
   // decided purely by `planConformerApply`, which refuses (no throw, a banner) on a composition
   // mismatch. That refusal IS the atom count/element-order post-condition (rule #9) — carrying a
   // geometry with a different composition is rejected, never assumed away. On success it hands off
-  // to New Job (`onUseConformer`). `provenance` labels the op.
+  // to New Job (`onUseConformer`). `provenance` labels the op. `sourceGroupId` is the group of the
+  // job the geometry comes from — New Job's destination suggestion #1 (ADR-030 §2.3).
   const applyConformer = (
     conf: Conformer,
     provenance: FragmentGeometryVia & { via: "conformer" },
+    sourceGroupId: string | null,
   ): void => {
     if (!snapshotFragment || !job?.scene_json) {
       setError("This job has no fragment snapshot to apply a conformer to.");
@@ -271,6 +273,7 @@ export function JobDetailScreen({
       provenance,
       deserializeScene(job.scene_json)?.multiplicity ?? 1,
       `conformer ${conf.index} of “${job.title}”`,
+      sourceGroupId,
     );
     if (!handoff.ok) {
       setError(handoff.reason);
@@ -287,11 +290,12 @@ export function JobDetailScreen({
       return;
     }
     // On success `applyConformer` has already navigated to New Job.
-    applyConformer(conf, {
-      via: "conformer",
-      conformerIndex: conf.index,
-      deltaEKcal: null,
-    });
+    // The raw xTB frame comes from THIS GOAT job: its group is the suggestion.
+    applyConformer(
+      conf,
+      { via: "conformer", conformerIndex: conf.index, deltaEKcal: null },
+      job?.group_id ?? null,
+    );
   };
 
   // Carry the DFT-RE-OPTIMISED geometry of a re-opt child downstream (D3). Unlike
@@ -325,13 +329,13 @@ export function JobDetailScreen({
         index: conformerIndex,
       };
       // The same hand-off as the raw conformer: `replace` in place, or a seed (ADR-026 item 6).
-      applyConformer(dftConf, {
-        via: "conformer",
-        conformerIndex,
-        deltaEKcal: null,
-        level: "DFT",
-        method,
-      });
+      // The DFT geometry comes from the re-opt CHILD: its group is the suggestion (null when its
+      // row is not loaded — no suggestion rather than a guessed one).
+      applyConformer(
+        dftConf,
+        { via: "conformer", conformerIndex, deltaEKcal: null, level: "DFT", method },
+        reoptRows.get(childJobId)?.group_id ?? null,
+      );
     } catch (e) {
       setError(String(e));
     }
@@ -994,15 +998,19 @@ export function JobDetailScreen({
                   style={{ width: 96 }}
                 />
               </label>
-              <label className="reopt-ctl" title="Destination group for the re-opt children">
+              <div className="reopt-ctl" title="Destination group for the re-opt children">
                 Group
-                <GroupSelect
+                <GroupPicker
+                  compact
                   groups={reoptGroupPicker.groups}
                   value={reoptGroupPicker.pickedGroupId}
                   onChange={reoptGroupPicker.onChange}
+                  sourceGroupId={reoptGroupPicker.sourceGroupId}
+                  recent={reoptGroupPicker.recent}
+                  onCreateSubgroup={reoptGroupPicker.onCreateSubgroup}
                   aria-label="Destination group for the re-opt children"
                 />
-              </label>
+              </div>
               <FanoutRunOn choice={reoptTarget} disabled={reoptBusy} />
               <button
                 className="btn btn-primary btn-sm"

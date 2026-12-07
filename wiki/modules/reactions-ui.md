@@ -289,11 +289,11 @@ construction. A scan/SP/minimum (no `.hess`, or `imaginary_count ≠ 1`) never s
   child (the view-only `onOpenJob`). A `failed` or `lost` child shows its own `error_message` in the
   banner. **Reset** is refused while a child is live (queued, running, waiting, cancelling) or not yet
   read, and allowed once each is at rest or gone (`resetRefusal`, o27.14.1).
-- **Destination group (unit 2b).** A `<GroupSelect>` beside the Verify button (via `useGroupPicker`)
+- **Destination group (unit 2b).** A `<GroupPicker>` beside the Verify button (via `useGroupPicker`)
   sets where the children land — **ONE picker governs BOTH** (`assignPicked(forward.id)` +
   `assignPicked(backward.id)`). It **defaults to the TS job's own group** (seeded by
   `useJobGroupId(tsJobId)`, NOT the active sidebar group); an explicit pick overrides for both. See
-  [groups-ui.md](groups-ui.md#the-derived-spawn-picker-unit-2b).
+  [groups-ui.md](groups-ui.md#the-derived-spawn-picker-usegrouppicker).
 - **Verdict** once both parse — `connectivityVerdict`: `distinctBasins` ⟺ each endpoint left the TS
   AND the two endpoints differ from each other (rotation/translation-invariant **max interatomic-
   distance** metric, no Kabsch). `reactionCoordinateChanges` tables each endpoint's key bond
@@ -379,7 +379,7 @@ parser, no Rust**.
   it, as Create & Run does. No NEB-specific refine path. A failure surfaces as an honest banner that
   says "no job was created" only when that is true. The located TS it produces flows into the **existing E1b ΔG‡
   machinery** (role from `! OptTS`, pathway inherited) with **no new code** — closing NEB → located TS →
-  ΔG‡. A `<GroupSelect>` beside the button (via `useGroupPicker`) sets the child's destination group,
+  ΔG‡. A `<GroupPicker>` beside the button (via `useGroupPicker`) sets the child's destination group,
   **defaulting to this NEB job's group** (`useJobGroupId(jobId)`, not the active sidebar group; unit 2b).
 
 ### Manual gate — NEB band viewer + Refine (author, real window) — PENDING

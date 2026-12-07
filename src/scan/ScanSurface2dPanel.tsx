@@ -10,7 +10,7 @@ import {
   type OptTSMethodOverride,
 } from "../input-builder/OptTSMethodPicker";
 import { HARTREE_TO_KCAL } from "../units";
-import { GroupSelect } from "../groups/GroupSelect";
+import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker, useJobGroupId } from "../groups/useGroupPicker";
 import { parseScanSurface2d } from "./scanSurface2d";
 import { ContourPlot } from "./ContourPlot";
@@ -191,11 +191,14 @@ export function ScanSurface2dPanel({
 
       <div className="scan-surface-grouprow">
         <span className="muted">refined child group:</span>
-        <GroupSelect
-          className="select select-sm"
+        <GroupPicker
+          compact
           groups={picker.groups}
           value={picker.pickedGroupId}
           onChange={picker.onChange}
+          sourceGroupId={picker.sourceGroupId}
+          recent={picker.recent}
+          onCreateSubgroup={picker.onCreateSubgroup}
           aria-label="Destination group for the refined child"
         />
       </div>

@@ -77,8 +77,9 @@ non-existent group; (b) the count of (jobs + child-groups) that were under `id` 
 Two write paths populate `group_id`; both are one-row `UPDATE`s, **no filesystem** (rule #3):
 
 - **New Job (create-from-scratch).** A plainly-created job (`create_job`) is inserted **ungrouped**
-  (`group_id NULL`). The frontend then assigns the **active sidebar group** via `move_job` (Phase 4.7.3
-  assign-on-create). The insert itself never sets a group — pinned by `create_lists_job_as_draft`.
+  (`group_id NULL`). The frontend then files it in the New Job destination picker's group via `move_job`
+  (ADR-030 §2: the picked group, or untouched its default — last-used, an iteration's job group; never
+  the sidebar group). The insert itself never sets a group — pinned by `create_lists_job_as_draft`.
 - **Result-derived children (the inherit default, Phase 4.7.5).** A child produced by refining or
   re-optimizing an existing job — **OptTS** (`create_optts_job`, and therefore the connectivity check,
   which routes through it), **NEB-TS** (`create_neb_job`), **DFT re-opt** (`create_reopt_job`) —

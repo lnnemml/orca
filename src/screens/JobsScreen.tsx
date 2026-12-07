@@ -7,7 +7,8 @@ import { formatEnergy, formatLaptopUtc, formatWallTime } from "../format";
 import { GroupSidebar } from "../groups/GroupSidebar";
 import { filterJobsByGroup, type GroupSelection } from "../groups/tree";
 import { filterJobsBySearch } from "../groups/search";
-import { ROOT_OPTION } from "../groups/GroupSelect";
+import { GroupPicker } from "../groups/GroupPicker";
+import { createSubgroup } from "../groups/useGroupPicker";
 import { InlineRename } from "../jobs/InlineRename";
 import { CopyId } from "../jobs/CopyId";
 import { duplicateTitleRows, withoutSeconds } from "../jobs/job-id";
@@ -185,12 +186,9 @@ export function JobsScreen({
   );
 
   const moveJob = useCallback(
-    async (jobId: string, target: string) => {
+    async (jobId: string, groupId: string | null) => {
       try {
-        await invoke("move_job", {
-          jobId,
-          groupId: target === ROOT_OPTION ? null : target,
-        });
+        await invoke("move_job", { jobId, groupId });
         setMovingJobId(null);
         await load();
       } catch (e) {
@@ -568,25 +566,21 @@ export function JobsScreen({
                         {/* Move to… — a job can be (re)grouped in any run state; it
                             is pure metadata (no cycle concern for a job). */}
                         {movingJobId === job.id ? (
-                          <select
-                            className="select job-move-select"
-                            defaultValue=""
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              e.stopPropagation();
-                              if (e.currentTarget.value) moveJob(job.id, e.currentTarget.value);
-                            }}
-                          >
-                            <option value="" disabled>
-                              move to…
-                            </option>
-                            <option value={ROOT_OPTION}>(ungrouped)</option>
-                            {groups.map((g) => (
-                              <option key={g.id} value={g.id}>
-                                {g.name}
-                              </option>
-                            ))}
-                          </select>
+                          // The destination picker (ADR-030 §2), opened at once on the job's
+                          // current group; a pick moves it, Esc / a click outside cancels.
+                          <span onClick={(e) => e.stopPropagation()}>
+                            <GroupPicker
+                              compact
+                              autoOpen
+                              groups={groups}
+                              value={job.group_id}
+                              aria-label={`Move “${job.title}” to a group`}
+                              sidebarGroupId={selection.kind === "group" ? selection.id : null}
+                              onChange={(g) => moveJob(job.id, g)}
+                              onDismiss={() => setMovingJobId(null)}
+                              onCreateSubgroup={async (parentId, name) => (await createSubgroup(parentId, name)).id}
+                            />
+                          </span>
                         ) : (
                           <button
                             className="btn btn-sm"

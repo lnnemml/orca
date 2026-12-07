@@ -5,7 +5,8 @@
  * the filter never writes it. Render correctness is Anton's live gate.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: async () => true, message: async () => {}, open: async () => null }));
@@ -134,5 +135,36 @@ describe("GroupSidebar — Collapse all", () => {
     mount();
     fireEvent.change(filterBox(), { target: { value: "alpha" } });
     expect((screen.getByRole("button", { name: "Collapse all" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("GroupSidebar — Move to (the destination picker, ADR-030 §2)", () => {
+  const openMove = (groupName: string) =>
+    fireEvent.click(
+      screen.getByRole("button", { name: groupName }).parentElement!.querySelector('[title="Move to…"]')!,
+    );
+  const optionTexts = () => screen.getAllByRole("option").map((o) => o.textContent ?? "");
+
+  it("opens on the group's current location, never offers the group or its descendants, and names the root (new project)", () => {
+    mount();
+    openMove("02 Step");
+    expect(screen.getByRole("button", { name: "Move “02 Step” to" }).textContent).toBe("04 Stage");
+    const texts = optionTexts();
+    expect(texts[0]).toBe("(new project)");
+    expect(texts.some((t) => t.includes("02 Step"))).toBe(false);
+    expect(texts.some((t) => t.includes("00 DMF"))).toBe(false);
+    expect(texts.some((t) => t.includes("05 Stage › 01 Other"))).toBe(true);
+    // A parent is a normal target for a group: no sub-group warning.
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("(new project) moves the group to the root (move_group with a null parent)", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    mount();
+    openMove("02 Step");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "(new project)" }));
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("move_group", { id: "s4k", newParentId: null });
   });
 });

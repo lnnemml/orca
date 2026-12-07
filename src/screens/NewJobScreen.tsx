@@ -8,7 +8,6 @@ import { VIEWER_THEMES, viewerTheme } from "../viewer/theme";
 import { importStructureFile, IMPORT_ACCEPT } from "../viewer/import-file";
 import { InputBuilderForm } from "../input-builder/InputBuilderForm";
 import type { NebPayload } from "../reactions/NebBuilderSection";
-import { hasNebKeyword } from "../scene/neb";
 import { CrestPanel } from "../crest/CrestPanel";
 import { useSceneStore } from "../scene/store";
 import { FragmentList } from "../scene/FragmentList";
@@ -96,7 +95,17 @@ import type { Group, Job, Molecule, ParsedResults, ServerProfile, SidecarStatus 
 import { LAST_RUN_TARGET_SETTING, runTargetOptions } from "../jobs/remote";
 import { loadRunTarget, tauriBridge } from "../jobs/live-wiring";
 import { RunTargetSelect } from "../jobs/RunTargetSelect";
-import { GroupSelect, resolveGroupAssignment } from "../groups/GroupSelect";
+import { GroupPicker } from "../groups/GroupPicker";
+import {
+  formatGroupPath,
+  groupPath,
+  resolveDefaultDestination,
+  resolveGroupAssignment,
+  shouldRecordRecent,
+  type DestinationContext,
+} from "../groups/destination";
+import { loadRecentDestinations, rememberDestination } from "../groups/recent-destinations";
+import { createSubgroup } from "../groups/useGroupPicker";
 import { MemoryPreflightRow, useMemoryEstimate } from "../memory/MemoryPreflightRow";
 import { createAllowed } from "../memory/preflight";
 import {
@@ -104,9 +113,13 @@ import {
   captureCreateStart,
   captureGeneration,
   clearAfterCreate,
+  draftDefaultInput,
   isCurrent,
   isDraftEmpty,
   iterFrameSeedTask,
+  nebRouteOf,
+  pickGroup,
+  releaseGroupPickAfterCreate,
   resetDraft,
   resolveIterFrameSeed,
   resolveSeedPrompt,
@@ -158,9 +171,9 @@ interface NewJobScreenProps {
    * draft is shown as it was left. */
   seed?: DraftSeed;
   seedId?: number;
-  /** Assign-on-create (Phase 4.7.3): the active group in the Jobs sidebar, or null
-   * when "All jobs"/"Ungrouped" is active. A newly created job inherits it via
-   * `move_job` (pure composition — no Rust change). */
+  /** The group open in the Jobs sidebar, or null for "All jobs"/"Ungrouped": one of the
+   * destination picker's suggestions — never its default (ADR-030 §2: the sidebar is a viewing
+   * state, and defaulting to it misfiled jobs into parent folders). */
   activeGroupId?: string | null;
 }
 
@@ -222,38 +235,61 @@ export function NewJobScreen({
   const selectedFrame = useNewJobDraft((s) => s.selectedFrame);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // ── Destination group (explicit picker, Phase 4.7 unit 2a) ──────────────────
-  // The group the created job lands in. DEFAULT = the active sidebar group, and it FOLLOWS
-  // the active group until the user touches the picker — a `groupTouched` flag, NOT a naive
-  // `useState(activeGroupId)` init that would freeze on the first render and ignore a later
-  // sidebar switch. After an explicit pick the picker WINS (see `assignPickedGroup`). Both live in
-  // the draft's preferences: the pick survives a tab switch and a cleared draft.
+  // ── Destination group (ADR-030 §2) ───────────────────────────────────────────
+  // The group the created job lands in, shown as its full path. Untouched, the picker holds
+  // ADR-030's default — an iteration → the iterated job's group, a NEB → the reactant's group
+  // (display only: Rust stamps it), otherwise the last-used destination, else no group — which the
+  // effect below writes into the draft. A pick wins until the next seed or successful create
+  // releases it (`pickGroup` / `releaseGroupPickAfterCreate`). The sidebar group is a suggestion.
   const [groups, setGroups] = useState<Group[]>([]);
   // Whether `list_groups` answered: until it has (loading, or failed) a kept pick missing from
-  // `groups` is shown as its own option, never as "(ungrouped)" (ADR-026 item 9).
+  // `groups` is shown as itself, never as "No group" (ADR-026 item 9).
   const [groupsLoaded, setGroupsLoaded] = useState(false);
-  const [pickedGroupId, setPickedGroupId] = useDraftField("pickedGroupId");
-  const [groupTouched, setGroupTouched] = useDraftField("groupTouched");
-  // On a successful list, a touched pick whose group was deleted while away goes back to following
-  // the active group, with a notice (ADR-026 item 9). A failed list changes nothing.
-  const activeGroupRef = useRef(activeGroupId ?? null);
-  activeGroupRef.current = activeGroupId ?? null;
+  // The last-used destinations; null until read (a failed read is `[]`).
+  const [recent, setRecent] = useState<string[] | null>(null);
+  const pickedGroupId = useNewJobDraft((s) => s.pickedGroupId);
+  const groupTouched = useNewJobDraft((s) => s.groupTouched);
+  const sourceGroupId = useNewJobDraft((s) => s.sourceGroupId);
+  // What the default depends on: an iteration (its job's group), a NEB route (its reactant's).
+  const iterSource = useNewJobDraft((s) => s.iterSource);
+  const pendingNeb = useNewJobDraft((s) => s.pendingNeb);
+  const defaultInput = draftDefaultInput({ pendingNeb, content, iterSource }, recent ?? []);
+  const destinationReady = groupsLoaded && recent !== null;
+  const defaultGroupId = destinationReady ? resolveDefaultDestination({ ...defaultInput, groups }) : null;
+  // On a successful list, a touched pick whose group was deleted while away goes back to the
+  // default, with a notice (ADR-026 item 9, ADR-030 §2). A failed list changes nothing.
   useEffect(() => {
-    invoke<Group[]>("list_groups")
-      .then((list) => {
+    void Promise.all([invoke<Group[]>("list_groups"), loadRecentDestinations()])
+      .then(([list, rec]) => {
         setGroups(list);
         setGroupsLoaded(true);
-        const r = revalidateGroup(useNewJobDraft.getState(), { ok: true, items: list }, activeGroupRef.current);
+        setRecent(rec);
+        const d = useNewJobDraft.getState();
+        const r = revalidateGroup(d, { ok: true, items: list }, draftDefaultInput(d, rec));
         if (r.changed) {
           useNewJobDraft.setState(r.patch);
           setDraftNotice(r.notice);
         }
       })
-      .catch(() => setGroups([]));
+      .catch(() => {
+        setGroups([]);
+        void loadRecentDestinations().then(setRecent);
+      });
   }, []);
+  // The untouched picker holds the default, recomputed as its inputs change (a seed, a NEB
+  // generate, a create that just recorded a last-used destination).
   useEffect(() => {
-    if (!groupTouched) setPickedGroupId(activeGroupId ?? null);
-  }, [activeGroupId, groupTouched]);
+    if (groupTouched || !destinationReady) return;
+    if (pickedGroupId !== defaultGroupId) useNewJobDraft.setState({ pickedGroupId: defaultGroupId });
+  }, [groupTouched, destinationReady, defaultGroupId, pickedGroupId]);
+  // The line under Create says where the job will be filed — for an untouched NEB, where Rust will
+  // put it (the reactant's group), whatever the picker's default displays.
+  const pathOrId = (id: string | null) =>
+    id === null ? "No group" : formatGroupPath(groupPath(groups, id)) || id;
+  const destinationLine =
+    defaultInput.context === "neb" && !groupTouched
+      ? `the reactant's group — ${pathOrId(defaultInput.nebReactantGroupId ?? null)} (set by the NEB create)`
+      : pathOrId(pickedGroupId);
   // Set by the builder when the current buffer is a generated NEB-TS input; carries the
   // product.xyz + the two source job ids so `create()` can route to `create_neb_job`.
   // CLEARED whenever the buffer is replaced by anything else (adoptWholeInput) so a stale
@@ -1372,23 +1408,29 @@ export function NewJobScreen({
     }
   };
 
-  // Assign the created job to the PICKED destination group (unit 2a — explicit picker over
-  // the 4.7.3 implicit active-group assign). Pure composition of the existing `move_job`
-  // command — no Rust change, same `null`-for-ungrouped semantics as `JobsScreen.moveJob`.
-  //
-  // The `groupTouched` guard preserves zero regression AND makes an explicit pick authoritative:
-  //   • untouched + no active group (pickedGroupId == null) → NO-OP — exactly today's behavior,
-  //     and it does NOT clobber a create-path default (a NEB-TS inherits its reactant's group in
-  //     Rust, Unit 1);
-  //   • untouched + an active group → assign it (as the 4.7.3 assign-on-create did);
-  //   • an explicit pick → the picker WINS, including "(ungrouped)" (null), overriding any default.
-  //
-  // The pick is passed in: `create()` hands the values it captured at its start, never the draft
-  // after the clear (ADR-026 item 5).
-  const assignPickedGroup = async (jobId: string, touched: boolean, picked: string | null) => {
-    const decision = resolveGroupAssignment(touched, picked);
-    if (!decision.assign) return;
-    await invoke("move_job", { jobId, groupId: decision.groupId });
+  // File the created job where the picker said, from the state captured at the create's START
+  // (ADR-026 item 5) — never the draft after the clear. `resolveGroupAssignment`: untouched + no
+  // group → no-op; untouched + a group → that default; a pick wins, "No group" included; an
+  // untouched NEB → no-op (Rust stamped the reactant's group). Then, only once the job is filed:
+  // remember the destination when it was the user's choice (`shouldRecordRecent`), and — for a
+  // create that clears the draft (`releasePick`) — release the pick so the next job starts from the
+  // default again (ADR-030 "Sticky picks"; "Find conformers" keeps the draft, so it keeps the pick).
+  // Throws if `move_job` fails — nothing is recorded or released then.
+  const fileCreatedJob = async (
+    jobId: string,
+    start: ReturnType<typeof captureCreateStart>,
+    context: DestinationContext,
+    releasePick: boolean,
+  ) => {
+    const decision = resolveGroupAssignment(start.groupTouched, start.pickedGroupId, {
+      neb: context === "neb",
+    });
+    if (decision.assign) await invoke("move_job", { jobId, groupId: decision.groupId });
+    const groupId = start.pickedGroupId;
+    if (groupId !== null && shouldRecordRecent({ site: "new-job", context, touched: start.groupTouched, groupId })) {
+      setRecent(await rememberDestination(groupId));
+    }
+    if (releasePick) releaseGroupPickAfterCreate(start);
   };
 
   const create = async (run: boolean) => {
@@ -1419,7 +1461,7 @@ export function NewJobScreen({
       // pathway). BOTH gates required: a pending payload AND a `!` line that still carries
       // NEB — so a stale payload after the user replaced the buffer with a non-NEB input
       // falls through to the ordinary create_job.
-      const neb = start.pendingNeb != null && hasNebKeyword(start.content) ? start.pendingNeb : null;
+      const neb = nebRouteOf(start);
       job = neb
         ? await invoke<Job>("create_neb_job", {
             title: jobTitle,
@@ -1450,8 +1492,10 @@ export function NewJobScreen({
     const clear = clearAfterCreate(start);
     if (!clear.cleared) setDraftNotice(clear.reason);
     try {
-      // Assign the picked destination group before navigating (unit 2a).
-      await assignPickedGroup(job.id, start.groupTouched, start.pickedGroupId);
+      // File the job in the picked destination before navigating (ADR-030 §2).
+      const context: DestinationContext =
+        nebRouteOf(start) !== null ? "neb" : start.iterating ? "iteration" : "blank";
+      await fileCreatedJob(job.id, start, context, true);
     } catch (e) {
       // The job exists and its draft is cleared (keeping it would invite a duplicate), so the error
       // names the job; a Create & Run stops here and does not run it.
@@ -1481,6 +1525,9 @@ export function NewJobScreen({
   // added by the backend's `align_pal_nprocs` at submit, same as every job.
   const findConformers = async (fragment: SceneFragment) => {
     setError(null);
+    // The destination is read at the click, like `create()`'s (ADR-030 §2: the New Job picker
+    // itself, same rules) — never after the await.
+    const start = captureCreateStart();
     try {
       const job = await invoke<Job>("create_job", {
         title: `Conformer search — ${fragment.name}`,
@@ -1494,8 +1541,9 @@ export function NewJobScreen({
         // seeds a fresh log from its snapshot (the "legacy" restore branch).
         sceneLogJson: null,
       });
-      // A conformer search started under an active group belongs in it too.
-      await assignPickedGroup(job.id, groupTouched, pickedGroupId);
+      // The conformer search is filed like any New Job create (a GOAT job is never a NEB), but the
+      // draft stays, so the pick stays the user's (Anton, 2026-12-07: no release).
+      await fileCreatedJob(job.id, start, start.iterating ? "iteration" : "blank", false);
       onOpenDetail(job.id, true); // queue + run, then open its detail
     } catch (e) {
       setError(String(e));
@@ -2130,15 +2178,21 @@ export function NewJobScreen({
           <label className="label" htmlFor="job-group">
             Group
           </label>
-          <GroupSelect
+          <GroupPicker
             id="job-group"
             groups={groups}
             value={pickedGroupId}
-            unlisted={unlistedPick(pickedGroupId, groupsLoaded, groups.map((g) => g.id))}
-            onChange={(g) => {
-              setGroupTouched(true);
-              setPickedGroupId(g);
-            }}
+            listLoaded={groupsLoaded}
+            onChange={pickGroup}
+            sourceGroupId={sourceGroupId}
+            recent={recent ?? []}
+            sidebarGroupId={activeGroupId ?? null}
+            onCreateSubgroup={(parentId, name) =>
+              createSubgroup(parentId, name).then((g) => {
+                setGroups((prev) => [...prev, g]);
+                return g.id;
+              })
+            }
           />
         </div>
         <div className="field">
@@ -2181,6 +2235,8 @@ export function NewJobScreen({
           </button>
         </div>
       </div>
+
+      <div className="muted new-job-destination">Will be created in: {destinationLine}</div>
 
       {/* An incoming seed met a draft with work (ADR-026 item 6): nothing is touched until Replace. */}
       {seedPrompt ? (

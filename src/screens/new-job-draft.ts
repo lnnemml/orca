@@ -25,6 +25,12 @@
  * `generation` is bumped by `resetDraft` (and so by every applied seed). An async path that writes
  * the draft or the scene after an `await` captures it first and drops its result on a mismatch.
  *
+ * ── The destination group is sticky only until the next job (ADR-030 §2) ────
+ * A touched group pick survives a tab switch and "New draft", but **a seed and a successful create
+ * release it** (`groupTouched` → false), so the picker shows ADR-030's default again. The release
+ * after a create is bound to `groupPickRev`, not to the generation: a pick made while the create
+ * was awaited is the user's newer choice and is kept.
+ *
  * Session only (item 2): nothing here is persisted.
  */
 
@@ -34,6 +40,12 @@ import { create } from "zustand";
 import { DEFAULT_BUILDER_STATE, type BuilderState } from "../input-builder/build-input";
 import { resolveRunTarget, runTargetOptions } from "../jobs/remote";
 import { isSinglePoint } from "../reactions/compare";
+import {
+  resolveDefaultDestination,
+  type DefaultDestinationInput,
+  type DestinationContext,
+} from "../groups/destination";
+import { hasNebKeyword } from "../scene/neb";
 import type { NebPayload } from "../reactions/NebBuilderSection";
 import { finalGeometryXyz } from "../export/exporters";
 import {
@@ -77,6 +89,10 @@ export interface DraftWork {
   /** `NebBuilderSection`'s endpoint picks (a job id, `""` = none). */
   nebReactantId: string;
   nebProductId: string;
+  /** The group of the job this draft was seeded from — an iteration's job, a conformer's GOAT (or
+   *  re-opt) job — offered as the destination picker's suggestion #1 (ADR-030 §2.3). Null for a
+   *  molecule seed and for no seed. */
+  sourceGroupId: string | null;
 
   // The iteration context ("New iteration" of a job).
   /** The job being iterated; null when the draft is not an iteration. */
@@ -115,7 +131,8 @@ export interface DraftPreferences {
   /** The Run On target: a profile id, null = this machine. */
   runTarget: string | null;
   runTargetTouched: boolean;
-  /** The destination group; follows the active sidebar group until touched. */
+  /** The destination group. Untouched, it follows ADR-030's default (the screen's effect writes
+   *  it); a pick sets `groupTouched`, which a seed or a successful create releases. */
   pickedGroupId: string | null;
   groupTouched: boolean;
 }
@@ -130,6 +147,9 @@ export interface NewJobDraftStore extends DraftFields {
   generation: number;
   /** The newest seed id handled (applied, replaced or kept). Survives reset. 0 = none yet. */
   consumedSeedId: number;
+  /** Bumped by every user pick of the group (`pickGroup`) and every release; a create releases the
+   *  pick only when it is unchanged since the create started. Survives reset. */
+  groupPickRev: number;
   /** Set one field of either slice. */
   setField<K extends keyof DraftFields>(key: K, value: Update<DraftFields[K]>): void;
 }
@@ -145,6 +165,7 @@ export function initialWork(): DraftWork {
     formula: "",
     nebReactantId: "",
     nebProductId: "",
+    sourceGroupId: null,
     iterSource: null,
     iterFrames: null,
     selectedFrame: null,
@@ -181,6 +202,7 @@ export const useNewJobDraft = create<NewJobDraftStore>((set) => ({
   ...initialPreferences(),
   generation: 0,
   consumedSeedId: 0,
+  groupPickRev: 0,
 
   setField: (key, value) =>
     set((s) => {
@@ -246,13 +268,93 @@ export function isCurrent(gen: number): boolean {
   return useNewJobDraft.getState().generation === gen;
 }
 
+// ── The destination group (ADR-030 §2, amending items 5, 9) ────────────────────
+
+/** The user picked a destination in New Job's picker: it holds the pick from now on (touched). */
+export function pickGroup(groupId: string | null): void {
+  useNewJobDraft.setState((s) => ({
+    pickedGroupId: groupId,
+    groupTouched: true,
+    groupPickRev: s.groupPickRev + 1,
+  }));
+}
+
+/**
+ * A seed releases the pick (ADR-030 "Sticky picks"): untouched, and **no group until the screen's
+ * effect resolves the default** against the loaded groups — so a create pressed before that files
+ * the job nowhere (what the picker then shows), never into the previous job's group.
+ */
+function releaseGroupPickForSeed(): void {
+  useNewJobDraft.setState((s) => ({
+    pickedGroupId: null,
+    groupTouched: false,
+    groupPickRev: s.groupPickRev + 1,
+  }));
+}
+
+/**
+ * After a create and its group assignment succeeded, release the pick (ADR-030 "Sticky picks") —
+ * only if it is the pick the create started with (`groupPickRev` unchanged). A pick made, or a seed
+ * applied, while the create was awaited is newer than this job and is left alone. The value stays:
+ * it is now the newest last-used destination, i.e. what the default resolves to. Returns whether
+ * it released.
+ */
+export function releaseGroupPickAfterCreate(start: Pick<CreateStart, "groupPickRev">): boolean {
+  if (useNewJobDraft.getState().groupPickRev !== start.groupPickRev) return false;
+  useNewJobDraft.setState((s) => ({ groupTouched: false, groupPickRev: s.groupPickRev + 1 }));
+  return true;
+}
+
+/**
+ * The NEB payload a create would route to `create_neb_job`: a pending payload AND a `!` line that
+ * still carries NEB — so a stale payload after the buffer was replaced by a non-NEB input is no NEB.
+ * One function for the create route and the picker's context, so the two cannot disagree.
+ */
+export function nebRouteOf(d: Pick<DraftWork, "pendingNeb" | "content">): NebPayload | null {
+  return d.pendingNeb != null && hasNebKeyword(d.content) ? d.pendingNeb : null;
+}
+
+/**
+ * Which row of ADR-030's default table the draft is in: a NEB create, an iteration, or the blank
+ * tiers (molecule and conformer seeds resolve exactly like a blank draft — last-used — so they need
+ * no context of their own here).
+ */
+export function draftDestinationContext(
+  d: Pick<DraftWork, "pendingNeb" | "content" | "iterSource">,
+): DestinationContext {
+  if (nebRouteOf(d) !== null) return "neb";
+  if (d.iterSource !== null) return "iteration";
+  return "blank";
+}
+
+/** The inputs of the draft's default destination, short of the group list. */
+export function draftDefaultInput(
+  d: Pick<DraftWork, "pendingNeb" | "content" | "iterSource">,
+  recent: string[],
+): Omit<DefaultDestinationInput, "groups"> {
+  return {
+    context: draftDestinationContext(d),
+    iterationGroupId: d.iterSource?.group_id ?? null,
+    nebReactantGroupId: d.pendingNeb?.reactantGroupId ?? null,
+    recent,
+    activeProjectRootId: null, // projects become switchable in ADR-030 U2
+  };
+}
+
 // ── Seeds (items 6, 7) ─────────────────────────────────────────────────────────
 
 /** What a navigation into New Job can bring. */
 export type DraftSeed =
   | { kind: "molecule"; molecule: Molecule }
   | { kind: "iteration"; job: Job }
-  | { kind: "conformer-scene"; scene: Scene; label: string };
+  | {
+      kind: "conformer-scene";
+      scene: Scene;
+      label: string;
+      /** The group of the job whose conformer this is (the GOAT job; the re-opt child for the DFT
+       *  carry) — the destination picker's suggestion #1. Absent/null: no suggestion. */
+      sourceGroupId?: string | null;
+    };
 
 let lastSeedId = 0;
 
@@ -295,6 +397,7 @@ function markConsumed(seedId: number): void {
  */
 function writeSeed(seed: DraftSeed): void {
   const scenes = useSceneStore.getState();
+  releaseGroupPickForSeed();
   switch (seed.kind) {
     case "molecule": {
       const m = seed.molecule;
@@ -319,6 +422,7 @@ function writeSeed(seed: DraftSeed): void {
         title: `${job.title} (iteration)`,
         content: job.input_content,
         iterSource: job,
+        sourceGroupId: job.group_id,
         iterFrameSeed: "pending",
         snapshotRejected: restored.snapshotRejected,
         logRejected: restored.logRejected,
@@ -327,6 +431,7 @@ function writeSeed(seed: DraftSeed): void {
     }
     case "conformer-scene":
       scenes.seedScene(seed.scene, "new-iteration");
+      useNewJobDraft.setState({ sourceGroupId: seed.sourceGroupId ?? null });
       return;
   }
 }
@@ -380,6 +485,7 @@ export function handOffConformer(
   provenance: FragmentGeometryVia,
   multiplicity: number,
   label: string,
+  sourceGroupId: string | null = null,
 ): { ok: true; seed: DraftSeed | null } | { ok: false; reason: string } {
   switch (plan.action) {
     case "refuse":
@@ -394,6 +500,7 @@ export function handOffConformer(
           kind: "conformer-scene",
           scene: { fragments: [plan.fragment], multiplicity, nextAtomId: plan.nextAtomId },
           label,
+          sourceGroupId,
         },
       };
   }
@@ -549,6 +656,10 @@ export interface CreateStart {
   runTarget: string | null;
   groupTouched: boolean;
   pickedGroupId: string | null;
+  /** The pick revision at the start: `releaseGroupPickAfterCreate` compares it. */
+  groupPickRev: number;
+  /** The draft was an iteration (its untouched default is a rule, not a choice to remember). */
+  iterating: boolean;
 }
 
 export function captureCreateStart(): CreateStart {
@@ -564,6 +675,8 @@ export function captureCreateStart(): CreateStart {
     runTarget: d.runTarget,
     groupTouched: d.groupTouched,
     pickedGroupId: d.pickedGroupId,
+    groupPickRev: d.groupPickRev,
+    iterating: d.iterSource !== null,
   };
 }
 
@@ -634,21 +747,25 @@ export function revalidateRunTarget(
 
 /**
  * Re-validate a **touched** group pick once the group list has loaded. A group deleted while New
- * Job was away (`move_job` would refuse it) → the pick is untouched again and follows the active
- * sidebar group, with a notice. "(ungrouped)" (null) is always valid. A failed list changes nothing.
+ * Job was away (`move_job` would refuse it) → the pick is untouched again and holds ADR-030's
+ * default (`resolveDefaultDestination` over `defaults` — the last-used list, the iterated job's
+ * group — checked against the loaded list), with a notice. "No group" (null) is always valid. A
+ * failed list changes nothing.
  */
 export function revalidateGroup(
   prefs: Pick<DraftPreferences, "pickedGroupId" | "groupTouched">,
   groups: ListResult<Group>,
-  activeGroupId: string | null,
+  defaults: Omit<DefaultDestinationInput, "groups">,
 ): Revalidation<Pick<DraftPreferences, "pickedGroupId" | "groupTouched">> {
   if (!groups.ok || !prefs.groupTouched || prefs.pickedGroupId === null) return { changed: false };
   if (groups.items.some((g) => g.id === prefs.pickedGroupId)) return { changed: false };
   return {
     changed: true,
-    patch: { pickedGroupId: activeGroupId, groupTouched: false },
-    notice:
-      "The group chosen for the new job was deleted; the destination follows the active group in the Jobs sidebar again.",
+    patch: {
+      pickedGroupId: resolveDefaultDestination({ ...defaults, groups: [...groups.items] }),
+      groupTouched: false,
+    },
+    notice: "The group chosen for the new job was deleted; the destination is back to its default.",
   };
 }
 

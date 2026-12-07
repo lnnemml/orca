@@ -58,8 +58,8 @@ The ensemble panel carries a **"Re-optimize top-k at DFT"** form: `k` (default 4
 D1 cumulative-% at k shown beside it so the user SEES how much xTB population those k cover —
 Fork 3), method (default `r2SCAN-3c`), a **mode toggle** (Opt+Freq default = the ΔG path /
 Opt-only = an explicit quick screen), a three-way **solvation `<select>`** ({None (gas phase), CPCM,
-SMD} — default None) with a solvent field (disabled while None), a **destination-group `<GroupSelect>`**
-(unit 2b — via `useGroupPicker`, seeded from **this GOAT job's own group** `job.group_id`, NOT the
+SMD} — default None) with a solvent field (disabled while None), a **destination-group `<GroupPicker>`**
+(ADR-030 §2 — via `useGroupPicker`, defaulting to **this GOAT job's own group** `job.group_id`, NOT the
 active sidebar group; one picker moves **all k** fan-out children via `assignPicked(child.id)`), and an
 honest "creates k jobs" note. **Mode lives in the child input** (`! … Opt` vs `! … Opt Freq`); D2b
 auto-detects it from the input rather than a stored flag.

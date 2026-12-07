@@ -311,10 +311,11 @@ only estimates from geometry.
 
 ## New Job header — the group picker (unit 2a)
 
-Beside the Job-title field the form carries an explicit **Group** picker (`<GroupSelect>`) that sets
-the created job's destination group — default = the active sidebar group, overridable to any group or
-ungrouped. It composes `move_job` (no editor/scene coupling); the mechanism lives in
-[`modules/groups-ui.md`](groups-ui.md).
+Beside the Job-title field the form carries the **Group** destination picker (`<GroupPicker>`, the
+group's full path) that sets the created job's destination group — untouched, ADR-030's default (an
+iteration → its job's group, otherwise the last-used destination); the sidebar group is only a
+suggestion. A line under the row says "Will be created in: ‹path›". It composes `move_job` (no
+editor/scene coupling); the mechanism lives in [`modules/groups-ui.md`](groups-ui.md).
 
 ## New iteration — the geometry-frame picker (`debugging/022`)
 

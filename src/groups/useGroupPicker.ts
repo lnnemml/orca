@@ -2,7 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { Group, Job } from "../types";
-import { resolveGroupAssignment } from "./GroupSelect";
+import { resolveGroupAssignment, shouldRecordRecent } from "./destination";
+import { loadRecentDestinations, rememberDestination } from "./recent-destinations";
+
+/** Create a group under `parentId` (the picker's "New sub-group in «…»…"); the caller adds the
+ *  returned group to its list. */
+export function createSubgroup(parentId: string, name: string): Promise<Group> {
+  return invoke<Group>("create_group", { name, parentId });
+}
 
 /**
  * Fetch a source job's current `group_id` — the **seed** for a derived-child destination
@@ -34,38 +41,47 @@ export function useJobGroupId(jobId: string | null): string | null {
   return groupId;
 }
 
-export interface GroupPicker {
+export interface GroupPickerState {
   groups: Group[];
   pickedGroupId: string | null;
-  /** Wire straight into `<GroupSelect onChange>`. Marks the picker touched. */
+  /** The source job's group: the default, and the picker's suggestion #1. */
+  sourceGroupId: string | null;
+  /** The last-used destinations (the picker's other suggestions). */
+  recent: string[];
+  /** Wire straight into `<GroupPicker onChange>`. Marks the picker touched. */
   onChange: (groupId: string | null) => void;
+  /** Wire into `<GroupPicker onCreateSubgroup>`: `create_group`, added to `groups`. */
+  onCreateSubgroup: (parentId: string, name: string) => Promise<string>;
   /** After a child is created, move it into the picked group per `resolveGroupAssignment`:
    *  a no-op when untouched + the seed is ungrouped (leaves Unit-1's Rust source-group
-   *  default); the picked value otherwise, including an explicit "(ungrouped)" (null). Safe to
-   *  call for EACH child of a multi-child action (Connectivity's forward+backward, the reopt
-   *  fan-out) — one picker state, applied to all. */
+   *  default); the picked value otherwise, including an explicit "No group" (null). Once the
+   *  move succeeded, a TOUCHED pick is remembered as last-used (`shouldRecordRecent`, site
+   *  "derived": the untouched source group is a rule, not a choice). Safe to call for EACH child
+   *  of a multi-child action (Connectivity's forward+backward, the reopt fan-out) — one picker
+   *  state, applied to all; recording the same id twice changes nothing. */
   assignPicked: (jobId: string) => Promise<void>;
 }
 
 /**
- * The derived-child destination-group picker (Phase 4.7 unit 2b), mirroring the New Job
- * picker (2a) but **seeded from THIS panel's SOURCE job's group** — NOT the active sidebar
- * group. Composes the *proven* pure {@link resolveGroupAssignment} + `move_job`; the hook
- * itself is thin glue (like `useContainerWidth`) — the verifiable invariant it reuses is the
- * one already bite-tested in 2a.
+ * The derived-child destination-group picker (ADR-030 §2), **defaulting to THIS panel's SOURCE
+ * job's group** — never the sidebar group. Composes the pure {@link resolveGroupAssignment} +
+ * `move_job` and {@link shouldRecordRecent}; the hook itself is thin glue (like
+ * `useContainerWidth`).
  *
  * `seedGroupId` = the source's `group_id` (the default). The picker **FOLLOWS the seed until
  * the user touches it** (so a seed that arrives after an async {@link useJobGroupId} fetch
  * still lands), then an explicit pick **WINS** — including "(ungrouped)".
  */
-export function useGroupPicker(seedGroupId: string | null): GroupPicker {
+export function useGroupPicker(seedGroupId: string | null): GroupPickerState {
   const [groups, setGroups] = useState<Group[]>([]);
+  const [recent, setRecent] = useState<string[]>([]);
   const [pickedGroupId, setPickedGroupId] = useState<string | null>(seedGroupId);
   const [groupTouched, setGroupTouched] = useState(false);
   useEffect(() => {
     invoke<Group[]>("list_groups")
-      .then(setGroups)
+      .then((list) => setGroups(Array.isArray(list) ? list : []))
       .catch(() => setGroups([]));
+    void loadRecentDestinations().then(setRecent);
   }, []);
   useEffect(() => {
     if (!groupTouched) setPickedGroupId(seedGroupId);
@@ -74,14 +90,30 @@ export function useGroupPicker(seedGroupId: string | null): GroupPicker {
     setGroupTouched(true);
     setPickedGroupId(groupId);
   }, []);
+  const onCreateSubgroup = useCallback(async (parentId: string, name: string) => {
+    const g = await createSubgroup(parentId, name);
+    setGroups((prev) => [...prev, g]);
+    return g.id;
+  }, []);
   const assignPicked = useCallback(
     async (jobId: string) => {
       const decision = resolveGroupAssignment(groupTouched, pickedGroupId);
-      if (decision.assign) {
-        await invoke("move_job", { jobId, groupId: decision.groupId });
+      if (!decision.assign) return;
+      await invoke("move_job", { jobId, groupId: decision.groupId });
+      const groupId = decision.groupId;
+      if (groupId !== null && shouldRecordRecent({ site: "derived", touched: groupTouched, groupId })) {
+        setRecent(await rememberDestination(groupId));
       }
     },
     [groupTouched, pickedGroupId],
   );
-  return { groups, pickedGroupId, onChange, assignPicked };
+  return {
+    groups,
+    pickedGroupId,
+    sourceGroupId: seedGroupId,
+    recent,
+    onChange,
+    onCreateSubgroup,
+    assignPicked,
+  };
 }

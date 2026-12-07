@@ -4,12 +4,12 @@ import { confirm, message } from "@tauri-apps/plugin-dialog";
 
 import type { Group } from "../types";
 import { exportGroup, type CopyMode } from "../export/save";
-import { ROOT_OPTION } from "./GroupSelect";
+import { GroupPicker } from "./GroupPicker";
 import {
   buildGroupTree,
   collapsibleGroupIds,
+  descendantGroupIds,
   filterGroupTree,
-  moveTargetsFor,
   type GroupNode,
   type GroupSelection,
 } from "./tree";
@@ -29,8 +29,9 @@ interface GroupSidebarProps {
  * special roots ("All jobs", "Ungrouped") plus `buildGroupTree(groups)` with
  * expand/collapse. All mutations compose the existing 4.7.2 commands
  * (`create_group` / `rename_group` / `move_group` / `delete_group`); there is **no
- * drag-and-drop** — moving a group uses an explicit picker whose targets exclude the
- * group's own self + descendants (`moveTargetsFor`), so it can never offer a cycle.
+ * drag-and-drop** — moving a group uses the destination picker (ADR-030 §2) with the group's own
+ * self + descendants excluded (`descendantGroupIds`, the set `moveTargetsFor` removes), so it can
+ * never offer a cycle.
  */
 export function GroupSidebar({
   groups,
@@ -132,12 +133,9 @@ export function GroupSidebar({
     }
   };
 
-  const submitMove = async (id: string, target: string) => {
+  const submitMove = async (id: string, newParentId: string | null) => {
     try {
-      await invoke("move_group", {
-        id,
-        newParentId: target === ROOT_OPTION ? null : target,
-      });
+      await invoke("move_group", { id, newParentId });
       setMovingId(null);
       await onChanged();
     } catch (e) {
@@ -252,21 +250,20 @@ export function GroupSidebar({
         {movingId === group.id ? (
           <div className="group-move" style={{ paddingLeft: 8 + depth * 14 + 20 }}>
             <span className="muted">Move to:</span>
-            <select
-              className="select group-move-select"
-              defaultValue=""
-              onChange={(e) => e.currentTarget.value && submitMove(group.id, e.currentTarget.value)}
-            >
-              <option value="" disabled>
-                choose…
-              </option>
-              <option value={ROOT_OPTION}>(root)</option>
-              {moveTargetsFor(groups, group.id).map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+            {/* The current location is the value; the root is "(new project)" (ADR-030 §1). A
+                parent is a normal target for a group, so no sub-group warning. */}
+            <GroupPicker
+              compact
+              autoOpen
+              groups={groups}
+              value={group.parent_id}
+              aria-label={`Move “${group.name}” to`}
+              excludeIds={[...descendantGroupIds(groups, group.id)]}
+              rootOptionLabel="(new project)"
+              warnOnSubgroups={false}
+              onChange={(target) => submitMove(group.id, target)}
+              onDismiss={() => setMovingId(null)}
+            />
             <button className="icon-btn" title="Cancel" onClick={() => setMovingId(null)}>
               ✕
             </button>

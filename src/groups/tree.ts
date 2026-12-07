@@ -23,8 +23,9 @@ export type GroupSelection =
   | { kind: "group"; id: string };
 
 /** Deterministic sort: by name (locale-aware), then created_at, then id (a total
- * order so the render is stable regardless of input order). */
-function compareGroups(a: Group, b: Group): number {
+ * order so the render is stable regardless of input order). Exported so the destination
+ * picker (`destination.ts`) orders path segments by the very same comparator. */
+export function compareGroups(a: Group, b: Group): number {
   return (
     a.name.localeCompare(b.name) ||
     a.created_at.localeCompare(b.created_at) ||

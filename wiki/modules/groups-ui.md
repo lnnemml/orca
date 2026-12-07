@@ -1,39 +1,40 @@
 # Module: job groups UI (the Jobs-view sidebar)
 
-**Status:** built (Phase 4.7.3–4.7.4, closing Phase 4.7). The tree sidebar + deep filter +
-Move-to picker + assign-on-create, plus a search/status filter, over the Jobs view. Unit 2a adds a
-reusable `<GroupSelect>` + an **explicit destination-group picker on New Job**; unit 2b mounts that
-picker at the **four result-derived spawn sites** (Scan / NEB / Connectivity / re-opt), seeded from
-the **source** job's group — the explicit group picker is now **COMPLETE**.
+**Status:** built (Phase 4.7.3–4.7.4; the destination picker is ADR-030 U1). The tree sidebar + deep
+filter + a search/status filter over the Jobs view, and **one searchable path picker, `<GroupPicker>`, at
+the eight places a job or a group is filed**: New Job, the five derived-spawn sites, Jobs "Move…" and the
+sidebar's group "Move to" ([ADR-030](../architecture/adr-030-organization-workspace.md) §2).
 **Files:** `src/groups/tree.ts` (pure group logic), `src/groups/tree.test.ts`,
 `src/groups/search.ts` (pure search/status logic), `src/groups/search.test.ts`,
-`src/groups/GroupSelect.tsx` (+`.test.tsx`, the reusable picker + pure helpers),
-`src/groups/useGroupPicker.ts` (the shared derived-spawn hook + `useJobGroupId` seed fetch),
-`src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/jobs/CopyId.tsx` (+`.test.tsx`), `src/jobs/job-id.ts`,
-`src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`),
-`src/App.tsx` (lifted selection), `src/screens/NewJobScreen.tsx` (the New Job picker),
-the four spawn sites (`scan/ScanProfilePanel.tsx`, `reactions/NebBandPanel.tsx`,
-`spectrum/ConnectivityPanel.tsx`, `screens/JobDetailScreen.tsx`),
-group + filter styles in `src/styles/app.css`.
+`src/groups/destination.ts` (+`.test.ts`, the destination-picker cores),
+`src/groups/GroupPicker.tsx` (+`.test.tsx`, the picker), `src/groups/recent-destinations.ts` (+`.test.ts`,
+the last-used I/O), `src/groups/useGroupPicker.ts` (+`.test.tsx`, the derived-spawn hook, `useJobGroupId`,
+`createSubgroup`), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/jobs/CopyId.tsx` (+`.test.tsx`),
+`src/jobs/job-id.ts`, `src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`,
+`JobsScreen.move.test.tsx`), `src/App.tsx` (lifted selection), `src/screens/NewJobScreen.tsx` +
+`src/screens/new-job-draft.ts` (the New Job picker), the five spawn sites (`scan/ScanProfilePanel.tsx`,
+`scan/ScanSurface2dPanel.tsx`, `reactions/NebBandPanel.tsx`, `spectrum/ConnectivityPanel.tsx`,
+`screens/JobDetailScreen.tsx`), group, picker and filter styles in `src/styles/app.css`.
 **Data layer:** [groups.md](groups.md) (schema v16 + the CRUD commands this UI composes).
-**Decision record:** [ADR-019](../architecture/adr-019-job-organization.md) (Decision 3 +
-the "New-job creation should become group-aware" consequence).
+**Decision record:** [ADR-019](../architecture/adr-019-job-organization.md) (Decision 3);
+[ADR-030](../architecture/adr-030-organization-workspace.md) §2 (the picker, its defaults, last-used,
+sticky picks) — built in U1 (`wiki/log.md`, 2026-12-07, "ADR-030 U1 Part B").
 
 ## The single source of truth
 
 The active selection is **one `GroupSelection` state lifted to `App`** —
 `{ kind: "all" } | { kind: "ungrouped" } | { kind: "group"; id }`. It is React-only
 (**not persisted** across restarts) and lives in `App` because it must survive a tab
-switch to "New Job" (assign-on-create reads it there). That one selection drives **three**
+switch to "New Job" (the destination picker offers it there). That one selection drives **three**
 things, so they can never disagree:
 
 1. **The deep jobs filter** — `JobsScreen` renders `filterJobsByGroup(jobs, selection, groups)`.
-2. **The New Job destination picker's default** — `App` derives `activeGroupId = selection.kind ===
-   "group" ? selection.id : null` and passes it to `NewJobScreen`, where it is the **default** of the
-   explicit `<GroupSelect>` (overridable — see "Explicit destination-group picker" below). *(To be
-   replaced by [ADR-030](../architecture/adr-030-organization-workspace.md) §2 in its unit U1 — a path
-   picker with a last-used default; this page describes the code until U1 lands.)*
-3. **The Move-to exclusion** — a group's move picker offers `moveTargetsFor(groups, id)`.
+2. **A destination suggestion** — `App` derives `activeGroupId = selection.kind === "group" ?
+   selection.id : null` and passes it to `NewJobScreen`, whose picker lists it as "open in the
+   sidebar". It is **never the default**: the sidebar is a viewing state, and defaulting to it misfiled
+   jobs into parent folders (ADR-030 Context). The default is ADR-030's table (below).
+3. **The Move-to exclusion** — a group's move picker excludes `descendantGroupIds(groups, id)` (the group
+   and its subtree — exactly what `moveTargetsFor` removes).
 
 Filter (1) and exclusion (3) both derive from the **same** pure `descendantGroupIds` (one subtree
 walk, reused — not two hand-rolled walks).
@@ -48,9 +49,9 @@ walk, reused — not two hand-rolled walks).
 - `filterJobsByGroup(jobs, sel, groups)` — `"all"` → all; `"ungrouped"` → `group_id == null`;
   `"group"` → **DEEP**: `group_id ∈ descendantGroupIds(sel.id)` (the group OR any descendant, a
   ratified decision — NOT a shallow `group_id === sel.id`).
-- `moveTargetsFor(groups, movingGroupId)` — all groups EXCEPT `movingGroupId` and its descendants,
-  so the picker can never offer a target that would create a cycle. (Moving to root is offered
-  separately by the UI as "(root)".)
+- `moveTargetsFor(groups, movingGroupId)` — all groups EXCEPT `movingGroupId` and its descendants (a
+  target that would create a cycle). The sidebar's move picker passes the complement, the same
+  `descendantGroupIds` set, as `<GroupPicker excludeIds>`; the root is its "(new project)" choice.
 
 - `filterGroupTree(groups, query)` — the sidebar name filter (W1-U). `null` for an empty query ("no
   filter": the user's own collapse state stands). Otherwise `{ visible, expand }`: `visible` = every
@@ -59,6 +60,50 @@ walk, reused — not two hand-rolled walks).
   its children show only if they match too). A query nothing matches gives empty sets (not `null`).
   Orphan- and cycle-safe along `parent_id`.
 - `collapsibleGroupIds(groups)` — the groups that have a child: what "collapse all" collapses.
+
+## Destination cores (`src/groups/destination.ts`)
+
+The pure cores of the [ADR-030](../architecture/adr-030-organization-workspace.md) §2 destination picker
+(tests in `destination.test.ts`), used by `<GroupPicker>`, the New Job draft and `useGroupPicker`. No React,
+no `invoke`, no store, no settings I/O; the orphan / cycle defenses are `tree.ts`'s, and segments are
+ordered by `tree.ts`'s `compareGroups` (exported for this).
+
+- **Paths.** `groupPath(groups, id)` is root → … → the group (orphan parent = root, cycle-safe, unknown id
+  `[]`); `formatGroupPath` joins the names with ` › ` — the full path, never the leaf alone, because a leaf
+  name repeats (`b SP r2SCAN-3c (переранжування)` 16 times). `projectRootOf` = the first segment's id (the
+  project, ADR-030 §1); `childCount` = direct sub-groups (the "has sub-groups" warning and the result order).
+- **Search.** `matchesPathQuery(segments, query)`: whitespace tokens, each a substring of a segment,
+  segment indices non-decreasing, greedy left to right (`2 03 sol` matches `…Крок 2…/03 TS C–C/a
+  SOLVATOR…`; `sol 03` does not). Both sides are compared in NFKC + lower case (Anton, 2026-12-07): `k+`
+  finds `K⁺`, `dmf)n` finds `(DMF)ₙ`, NFD and NFC `й` match; the shown names are unchanged. `searchGroupsByPath(groups, query, { projectRootId })` keeps groups under
+  that root (`null` = all), lists childless groups before groups with children, then by path segment by
+  segment; each result carries `{ group, path, childCount }`.
+- **Recents.** Settings key `recent_group_destinations` (`RECENT_DESTINATIONS_KEY`), a JSON array of ids,
+  newest first, capped at 50. `parseRecent` never throws (bad JSON, a non-array → `[]`; non-strings
+  dropped); `recordRecent` prepends and de-duplicates; `liveRecent` drops ids no longer in the groups;
+  `recentInProject(list, groups, rootId | null)` filters by root (`null` = every live recent);
+  `serializeRecent`.
+- **Defaults.** `resolveDefaultDestination({ context, iterationGroupId, nebReactantGroupId, recent, groups,
+  activeProjectRootId })`: `iteration` → the iterated job's group, then (and for blank / molecule /
+  conformer) the first live recent in the active project → the active project root → the first live recent
+  anywhere → `null`. **Every tier is checked against `groups`** and falls through when its group no longer
+  exists (an active project root that is missing skips straight to the global recent) — **except `neb`,
+  which never falls through**: it is exactly what Rust will stamp, the reactant's group if it is in `groups`,
+  else `null` (Rust copies the reactant's current `group_id`, already NULL for an ungrouped reactant or a
+  deleted group). `activeProjectRootId` is always `null` until U2.
+- **Suggestions.** `suggestDestinations` = the source job's group, then up to 5 live recents (only those
+  under the active project when it is non-null), then the sidebar group; a group listed twice keeps its
+  first reason (`source` | `recent` | `sidebar`), a missing id is dropped. The source is removed from the
+  recents before the cap of 5, so it never uses up a recent slot. The project filter applies to the
+  recents only: the source and sidebar groups are kept even when they sit in another project.
+- **Recording.** `shouldRecordRecent({ site, context, touched, groupId })`: no group → never; a derived
+  spawn → only when touched; a New Job create → always, except an untouched `iteration` or `neb` (a by-rule
+  default is not a choice to remember).
+- **Assignment.** `resolveGroupAssignment(groupTouched, pickedGroupId, opts?)`: untouched + no group →
+  no-op (a create-path default such as Rust's source-group stamp stands); untouched + a group → assign the
+  displayed default; a pick wins, "No group" (`null`) included; with `{ neb: true }` an untouched picker is
+  a no-op **whatever it displays**, so Rust's reactant-group stamp stands, while a touched NEB pick still
+  wins.
 
 ## The sidebar (`GroupSidebar.tsx`)
 
@@ -70,9 +115,10 @@ an explicit picker is the ratified choice, DnD over WebKitGTK deferred):
 - **New subgroup** (`＋`) / top-level **"＋ New group"** — an inline name input →
   `create_group(name, parentId | null)`.
 - **Rename** (`✎`) — an inline input (Enter/blur commits, Escape cancels) → `rename_group(id, name)`.
-- **Move to…** (`⇄`) — a native `<select>` of `moveTargetsFor(groups, id)` **plus "(root)"** →
-  `move_group(id, target | null)`. The `<select>` is auto-themed by the element-level WebKitGTK fix
-  (`debugging/003`) — no per-control styling needed.
+- **Move to…** (`⇄`) — a `<GroupPicker>` opened at once on the group's current parent, with the group and
+  its descendants excluded, the root choice named **"(new project)"** (a root group is a project,
+  ADR-030 §1) and no sub-group warning (a parent is a normal target for a group) → `move_group(id, target |
+  null)`. Esc, a click outside or ✕ cancels.
 - **Delete** (`🗑`) — a `confirm` (`@tauri-apps/plugin-dialog`, warning; copy: "sub-groups and jobs
   move up to the parent — no job is deleted") → `delete_group(id)`. If the deleted group was
   selected, the selection falls back to "All jobs".
@@ -111,8 +157,10 @@ rewritten.
 `JobsScreen` owns the `groups` list (`list_groups`) and the jobs list (`list_jobs`), and lays the
 sidebar beside the table. Each row's title cell is an `<InlineRename>` (→ `rename_job` then `load()`
 to reload); the row keeps its existing click (open detail) + Cancel / Run / Delete,
-and gains a **"Move…"** action → a native `<select>` of all groups **plus "(ungrouped)"** →
-`move_job(job.id, group | null)` (a job has no cycle concern, so every group is a valid target). A
+and gains a **"Move…"** action → a `<GroupPicker>` opened at once on the job's current group (its path, the
+sub-group warning, "No group", the sidebar group as a suggestion, "New sub-group in «…»…") →
+`move_job(job.id, group | null)` (a job has no cycle concern, so every group is a valid target); the picker
+sits in a `stopPropagation` wrapper so a pick never opens the job. A
 guard effect resets the selection to "All jobs" if the selected group vanished (deleted elsewhere),
 so the filter never points at a non-existent group.
 
@@ -201,81 +249,101 @@ UI pieces:
   exactly (folder-open → `invoke("export_selection", { jobIds, destParent, copyMode })`). The selection is left
   intact after a successful export.
 
-## The reusable picker (`GroupSelect.tsx`)
+## The destination picker (`GroupPicker.tsx`)
 
-`<GroupSelect groups value onChange>` is a **purely presentational** controlled `<select>` of the
-existing groups plus an "(ungrouped)" choice — no `invoke` / store / `move_job`; the consumer decides
-what to do with the emitted value. Two invariants, both pure-tested:
+`<GroupPicker groups value onChange …>` is a **controlled, presentational** picker — no `invoke`, no store;
+the host decides what a pick means and owns the group list. It replaces the flat `<select>`s
+(ADR-030 §2):
 
-- **The sentinel never escapes.** A `<select>` value can't be `null`, so the ungrouped option needs a
-  sentinel (`ROOT_OPTION = "__root__"`) — but `onChange` emits a **clean `string | null`** via
-  `groupIdFromOptionValue` (`"__root__"` → `null`, else the id); `value` is shown via
-  `optionValueFromGroupId` (`null` → `"__root__"`). `ROOT_OPTION` lives **here** and is imported by
-  `JobsScreen` and `GroupSidebar` (the two duplicate local copies were consolidated onto this export).
-- **The New-Job assign decision is a pure function** — `resolveGroupAssignment(groupTouched,
-  pickedGroupId)` (see below).
+- **Closed**: a button showing the chosen group's **full path** (ancestors muted, the leaf emphasised; the
+  text is exactly `formatGroupPath`), or "No group" / `rootOptionLabel` for `null`. A value missing from
+  the list shows as itself — "‹id› — group list not loaded" while the list is loading or failed
+  (`listLoaded={false}`, ADR-026 item 9), "‹id› — group not found" otherwise.
+- **The sub-group warning** (`warnOnSubgroups`, default on): under the field, "This group has N sub-groups —
+  the job will sit beside them, not in them." Off for the sidebar's group move.
+- **Open**: a panel portalled into `document.body` and positioned `fixed` from the trigger's rectangle
+  (below it, above it when there is less room below; at least 380 px wide, clamped to the viewport;
+  re-placed on a resize and on a scroll of any ancestor), so the narrow sidebar (`overflow-y: auto`) and
+  the Jobs table cannot clip it; a click outside both the field and the panel closes it. It has a search field. An
+  empty query lists the explicit null choice (when `allowUngrouped`), then the **Suggested** rows from
+  `suggestDestinations` (`sourceGroupId`, `recent`, `sidebarGroupId`), each labelled "source job's group" /
+  "recently used" / "open in the sidebar", then **All groups**; a query lists `searchGroupsByPath` matches,
+  then the null choice. Each row shows its path and its number of sub-groups. `excludeIds` are never
+  offered; `projectRootId` scopes search and recents (always `null` until U2).
+- **Keyboard**: typing filters, ↑/↓ move the highlight (the current value is highlighted on open), Enter
+  picks the highlighted row, Esc closes (`onDismiss`); a click outside closes too.
+- **New sub-group in «leaf»…** (`onCreateSubgroup(parentId, name) => Promise<id>`): a name field under the
+  list; the host calls `create_group` (`createSubgroup` in `useGroupPicker.ts`) and adds the group to its
+  list, and the new id becomes the value. A failed create is shown in the panel and picks nothing.
+- `autoOpen` opens it on mount (the two Move pickers); `compact` is the small size of the spawn panels and
+  the Move pickers.
 
-## Explicit destination-group picker on New Job (`NewJobScreen.tsx`, unit 2a)
+Tests: `GroupPicker.test.tsx` (jsdom). Its WebKitGTK behaviour — the panel's position and clipping, focus,
+keyboard, scrolling — is Anton's live gate.
 
-The New Job form mounts a `<GroupSelect>` (a "Group" field beside the title) so the user **explicitly
-chooses** where the job lands. It supersedes the 4.7.3 implicit active-group assign:
+## Last-used destinations (`recent-destinations.ts`)
 
-- **Default follows the active group until touched** *(current code; ADR-030 §2 replaces it in U1)*.
-  `pickedGroupId` initializes to `activeGroupId`,
-  and an effect keeps it in sync **while `groupTouched` is false** — so switching the sidebar group
-  before creating updates the default (a `groupTouched` flag, NOT a naive `useState(activeGroupId)`
-  init that would freeze on the first render). The first explicit pick sets `groupTouched` and freezes
-  the default.
-- **`groups` is loaded locally** (`list_groups` on mount), mirroring how `JobsScreen` loads its own —
-  `App` holds only the `GroupSelection`, not the list.
-- **The pick and `groupTouched` live in the New Job draft** (ADR-026): they survive a tab switch and a
-  cleared draft, are re-validated against a successful `list_groups` (a deleted group → untouched again,
-  with a notice), and a kept pick missing from a list that is loading or failed is shown through
-  `GroupSelect`'s `unlisted` prop. See `modules/frontend.md` §New Job draft store.
-- **The assign is `resolveGroupAssignment(groupTouched, pickedGroupId)`**, then `move_job` when it says
-  assign — the **same `null`-for-ungrouped semantics** as `JobsScreen.moveJob`, applied to **all three**
-  create paths (`create_job` normal + GOAT "Find conformers" + the builder `create_neb_job`). The rule:
-  - **untouched + no active group** (`null`) → **NO-OP**: exactly today's behavior, and — load-bearing
-    — it does **not** clobber a create-path default, e.g. a NEB-TS's **reactant-inherited group**
-    (Unit 1, stamped in Rust);
-  - **untouched + an active group** → assign it (the 4.7.3 assign-on-create);
-  - **an explicit pick** → the picker **WINS**, including "(ungrouped)" (`null`), overriding any default.
+`loadRecentDestinations()` reads settings key `recent_group_destinations` through `get_settings` and
+`parseRecent` (a failed read → `[]`); `rememberDestination(id)` re-reads the stored list, `recordRecent`s
+the id (newest first, de-duplicated, cap 50) and writes it with `set_setting` (a failed write is logged,
+never thrown — it cannot block a create), resolving to the new list. When that re-read fails nothing is
+written, so a history it could not see is never overwritten with `[id]`. Which creates are recorded is
+`shouldRecordRecent`'s (above); every caller records **after** the job's group assignment succeeded.
 
-  Bite-verified in `GroupSelect.test.tsx`: the four `resolveGroupAssignment` cases (the touched-`null`
-  override is a distinct bite — it must NOT fall into the untouched no-op), plus the sentinel-leak and
-  render bites. Pure composition of `move_job`, **no Rust change**.
+## The New Job destination (`NewJobScreen.tsx`, `new-job-draft.ts`)
 
-## The derived-spawn picker (unit 2b)
+The "Group" field beside the title is a `<GroupPicker>`, and a line under the row says "Will be created
+in: ‹path›".
 
-The same `<GroupSelect>` is mounted at the **four result-derived spawn sites**, so a refined/re-opt
-child's destination is overridable at the moment it is spawned — the mirror of the New Job picker, with
-**one crucial difference in the seed**:
+- **The untouched default** is `resolveDefaultDestination(draftDefaultInput(draft, recent) + groups)`:
+  an iteration → the iterated job's group; a NEB route (`nebRouteOf`: a payload and a NEB keyword) →
+  exactly what Rust will stamp: the reactant's group (`NebPayload.reactantGroupId`, display only), or "No
+  group" when the reactant is ungrouped or its group is gone — never last-used; otherwise the first live
+  last-used destination, else no group. An effect writes it into the draft's `pickedGroupId` while the
+  picker is untouched, once both `list_groups` and the recents have loaded. Caveat: `reactantGroupId` is
+  captured at Generate, so a reactant moved afterwards makes the display stale (Rust stamps its group at create).
+- **Suggestions**: the draft's `sourceGroupId` (an iteration's job; a conformer seed's GOAT job or re-opt
+  child — a molecule seed has none), the recents, the sidebar group.
+- **A pick** is `pickGroup(id)` (touched). **A seed releases it** (untouched, no group until the default
+  resolves), and so does **a successful create that clears the draft** (Create / Create & Run, after its
+  assignment), when the pick is unchanged since the create started (`groupPickRev`). "Find conformers"
+  keeps the draft and so keeps the pick; "New draft" keeps it too. A touched pick whose group was deleted goes
+  back to the default with a notice (`revalidateGroup`). See `modules/frontend.md` §New Job draft store.
+- **Filing** (`fileCreatedJob`, for Create, Create & Run and "Find conformers" alike): from the state
+  captured at the click (`captureCreateStart`), `resolveGroupAssignment(touched, picked, { neb })` →
+  `move_job` when it says assign; then `shouldRecordRecent({ site: "new-job", context, … })` →
+  `rememberDestination`; then, for Create / Create & Run only, `releaseGroupPickAfterCreate`. A failed
+  `move_job` records and releases nothing; its error names the job. Accepted quirk: "Find conformers"
+  from an untouched NEB draft files the GOAT job into the reactant's group (the displayed default — the
+  GOAT create is not a NEB) and records it as last-used.
 
-> **New Job seeds the picker from the ACTIVE sidebar group; a derived child seeds it from its SOURCE
-> job's group.** (This is the same "defaults-backwards" invariant as the Rust Unit-1 inherit — a refined
-> child belongs with the job it came from, not with whatever folder is selected in the sidebar.)
+Tests: `NewJobScreen.draft.test.tsx` "the destination: ADR-030's default, last-used recording, sticky
+picks" and the create tests; `new-job-draft.test.ts` for the pure parts.
 
-The wiring is factored into a thin hook `useGroupPicker(seedGroupId)` (`src/groups/useGroupPicker.ts`) —
-impure glue (like `useContainerWidth`) composing the *proven* pure `resolveGroupAssignment` + `move_job`;
-`groups` via `list_groups`, `pickedGroupId` + `groupTouched` + the follow-until-touched sync, and an
-`assignPicked(jobId)` the site calls after each child create. A companion `useJobGroupId(jobId)` fetches
-the source's `group_id` (the seed) for the three sites that hold only the source id. The seed **FOLLOWS**
-until touched, so a seed that arrives after the async fetch still lands.
+## The derived-spawn picker (`useGroupPicker`)
 
-The four sites (each already fetched its source Job at the action — the picker only adds the seed read
-and the `assignPicked` call; **no Rust/command/param change**, override = the existing `move_job`):
+The same `<GroupPicker>` (compact) sits at the **five result-derived spawn sites**, defaulting to the
+**source** job's group — a refined or re-opt child belongs with the job it came from, the same rule as
+Rust's source-group stamp.
 
-| Site | Source (seed) | Children moved |
+`useGroupPicker(seedGroupId)` is thin glue: `groups` via `list_groups`, the recents via
+`loadRecentDestinations`, `pickedGroupId` + `groupTouched` with the follow-the-seed-until-touched sync (a
+seed that arrives after an async `useJobGroupId` fetch still lands), `onCreateSubgroup`, and
+`assignPicked(jobId)`, which the site calls after each child's create: `resolveGroupAssignment` → `move_job`,
+then — only after the move succeeded and only for a **touched** pick — `rememberDestination`
+(`shouldRecordRecent({ site: "derived" })`; the untouched source group is a rule, not a choice). The source
+group is the picker's suggestion #1.
+
+| Site | Source (default) | Children moved |
 |---|---|---|
 | `scan/ScanProfilePanel.tsx` — Refine with OptTS | `useJobGroupId(jobId)` | the OptTS child |
+| `scan/ScanSurface2dPanel.tsx` — refine a 2D-surface node | `useJobGroupId(jobId)` | the OptTS child |
 | `reactions/NebBandPanel.tsx` — Refine TS with OptTS | `useJobGroupId(jobId)` | the OptTS child |
 | `spectrum/ConnectivityPanel.tsx` — Verify connectivity | `useJobGroupId(tsJobId)` | **both** forward + backward |
 | `screens/JobDetailScreen.tsx` — Re-optimize top-k | `job.group_id` (in hand) | **all k** fan-out children |
 
-The `resolveGroupAssignment` no-op rule is what makes the redundant `move_job` on an untouched grouped
-source harmless and, crucially, keeps an untouched picker from clobbering the Rust Unit-1 default on an
-**ungrouped** source (no-op → the child keeps the source's group); an explicit "(ungrouped)" pick
-force-moves it out. No equality-gating of the `move_job` (frontend authoritative, Rust the fallback).
+An untouched picker over an **ungrouped** source is a no-op, so the child keeps Rust's stamp; an explicit
+"No group" pick moves it out. Tests: `useGroupPicker.test.tsx`.
 
 ## The one Rust touch
 

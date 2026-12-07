@@ -13,6 +13,8 @@ import {
   captureCreateStart,
   captureGeneration,
   clearAfterCreate,
+  draftDefaultInput,
+  draftDestinationContext,
   handOffConformer,
   initialPreferences,
   initialWork,
@@ -20,6 +22,9 @@ import {
   isDraftEmpty,
   iterFrameSeedTask,
   mintSeedId,
+  nebRouteOf,
+  pickGroup,
+  releaseGroupPickAfterCreate,
   resetDraft,
   resolveIterFrameSeed,
   resolveSeedPrompt,
@@ -39,6 +44,7 @@ beforeEach(() => {
     ...initialPreferences(),
     generation: 0,
     consumedSeedId: 0,
+    groupPickRev: 0,
   });
   useSceneStore.setState({ log: emptyLog(), scene: null });
 });
@@ -133,7 +139,7 @@ function fillDraft(): void {
   useNewJobDraft.setState({
     title: "My TS",
     content: "! B3LYP\n* xyz 0 1\nO 0 0 0\n*\n",
-    pendingNeb: { productXyz: "1\n\nH 0 0 0\n", reactantJobId: "r", productJobId: "p" },
+    pendingNeb: { productXyz: "1\n\nH 0 0 0\n", reactantJobId: "r", productJobId: "p", reactantGroupId: null },
     carryRefusal: "an old refusal",
     iterFrameSeed: "refused",
     constraintCompWarn: true,
@@ -326,7 +332,7 @@ describe("applySeed — consumed once, asks on a non-empty draft", () => {
   it("an empty draft is reset first: no stale iteration context, refusal or NEB payload survives", () => {
     // Empty by the predicate (no title, text or scene) but carrying a previous seed's leftovers.
     useNewJobDraft.setState({
-      pendingNeb: { productXyz: "x", reactantJobId: "r", productJobId: "p" },
+      pendingNeb: { productXyz: "x", reactantJobId: "r", productJobId: "p", reactantGroupId: null },
       carryRefusal: "stale refusal",
       snapshotRejected: true,
       iterSource: job(),
@@ -350,7 +356,7 @@ describe("applySeed — consumed once, asks on a non-empty draft", () => {
     expect(applySeed(moleculeSeed, id)).toBe("ignored");
   });
 
-  it("Replace resets the work, writes the seed, keeps the preferences", () => {
+  it("Replace resets the work, writes the seed, keeps the preferences — the group pick is released (ADR-030)", () => {
     useNewJobDraft.setState(TOUCHED_PREFS);
     fillDraft();
     const id = mintSeedId();
@@ -359,7 +365,7 @@ describe("applySeed — consumed once, asks on a non-empty draft", () => {
     expect(draft().title).toBe("Water");
     expect(draft().pendingNeb).toBeNull();
     expect(draft().runTarget).toBe("srv-a");
-    expect(draft().groupTouched).toBe(true);
+    expect(draft().groupTouched).toBe(false); // ADR-030 "Sticky picks": a seed releases the pick
     expect(scenes().scene?.fragments[0].source).toBe("library");
     expect(resolveSeedPrompt(moleculeSeed, id, "replace")).toBe("ignored"); // a second click
   });
@@ -689,24 +695,154 @@ describe("revalidateRunTarget — a gone or disabled touched target falls back, 
   });
 });
 
-describe("revalidateGroup — a gone touched group follows the active group again, with a notice", () => {
+describe("revalidateGroup — a gone touched group goes back to ADR-030's default, with a notice", () => {
   const touched = { pickedGroupId: "grp-a", groupTouched: true };
+  const blank = { context: "blank" as const, recent: ["gone", "grp-b"], activeProjectRootId: null };
 
-  it("a deleted group → untouched, the active group, a notice", () => {
-    const r = revalidateGroup(touched, { ok: true, items: [group("grp-b")] }, "grp-b");
+  it("a deleted group → untouched, the default (the first LIVE last-used), a notice", () => {
+    const r = revalidateGroup(touched, { ok: true, items: [group("grp-b")] }, blank);
     expect(r).toMatchObject({ changed: true, patch: { pickedGroupId: "grp-b", groupTouched: false } });
-    if (r.changed) expect(r.notice).toMatch(/deleted/);
+    if (r.changed) expect(r.notice).toMatch(/deleted.*back to its default/);
+  });
+
+  it("an iteration draft goes back to the iterated job's group", () => {
+    const items = [group("grp-b"), group("grp-it")];
+    const r = revalidateGroup(touched, { ok: true, items }, { ...blank, context: "iteration", iterationGroupId: "grp-it" });
+    expect(r).toMatchObject({ changed: true, patch: { pickedGroupId: "grp-it", groupTouched: false } });
+  });
+
+  it("nothing to fall back to → no group", () => {
+    const r = revalidateGroup(touched, { ok: true, items: [group("grp-b")] }, { ...blank, recent: [] });
+    expect(r).toMatchObject({ changed: true, patch: { pickedGroupId: null, groupTouched: false } });
   });
 
   it("a failed list changes nothing", () => {
-    expect(revalidateGroup(touched, { ok: false, error: "db locked" }, null)).toEqual({ changed: false });
+    expect(revalidateGroup(touched, { ok: false, error: "db locked" }, blank)).toEqual({ changed: false });
   });
 
   it("a still-present group, an explicit (ungrouped), or an untouched pick is left alone", () => {
     const list = { ok: true as const, items: [group("grp-a")] };
-    expect(revalidateGroup(touched, list, null).changed).toBe(false);
-    expect(revalidateGroup({ pickedGroupId: null, groupTouched: true }, list, null).changed).toBe(false);
-    expect(revalidateGroup({ pickedGroupId: "gone", groupTouched: false }, list, null).changed).toBe(false);
+    expect(revalidateGroup(touched, list, blank).changed).toBe(false);
+    expect(revalidateGroup({ pickedGroupId: null, groupTouched: true }, list, blank).changed).toBe(false);
+    expect(revalidateGroup({ pickedGroupId: "gone", groupTouched: false }, list, blank).changed).toBe(false);
+  });
+});
+
+// ── The destination group: sticky until the next seed or create (ADR-030 §2) ────
+
+const moleculeSeed: DraftSeed = { kind: "molecule", molecule: molecule() };
+
+describe("a seed releases the group pick (ADR-030 Sticky picks)", () => {
+  const touch = () => pickGroup("grp-a");
+
+  it("pickGroup holds the pick, touched", () => {
+    touch();
+    expect(draft()).toMatchObject({ pickedGroupId: "grp-a", groupTouched: true });
+  });
+
+  it("a molecule seed releases it, with no group until the default resolves, and no source", () => {
+    touch();
+    expect(applySeed(moleculeSeed, mintSeedId())).toBe("applied");
+    expect(draft()).toMatchObject({ groupTouched: false, pickedGroupId: null, sourceGroupId: null });
+  });
+
+  it("an iteration seed releases it; the iterated job's group is the source suggestion", () => {
+    touch();
+    expect(applySeed({ kind: "iteration", job: job({ group_id: "grp-it" }) }, mintSeedId())).toBe("applied");
+    expect(draft()).toMatchObject({ groupTouched: false, sourceGroupId: "grp-it" });
+  });
+
+  it("a conformer seed releases it; its GOAT job's group is the source suggestion", () => {
+    touch();
+    const scene = { fragments: [], multiplicity: 1, nextAtomId: 0 };
+    const seed: DraftSeed = { kind: "conformer-scene", scene, label: "c", sourceGroupId: "grp-goat" };
+    expect(applySeed(seed, mintSeedId())).toBe("applied");
+    expect(draft()).toMatchObject({ groupTouched: false, sourceGroupId: "grp-goat" });
+  });
+
+  it("Keep draft touches nothing — the pick stays", () => {
+    touch();
+    fillDraft();
+    const id = mintSeedId();
+    expect(applySeed(moleculeSeed, id)).toBe("ask");
+    resolveSeedPrompt(moleculeSeed, id, "keep");
+    expect(draft()).toMatchObject({ pickedGroupId: "grp-a", groupTouched: true });
+  });
+
+  it("New draft (resetDraft) keeps the pick — only a seed or a create releases it", () => {
+    touch();
+    resetDraft();
+    expect(draft()).toMatchObject({ pickedGroupId: "grp-a", groupTouched: true });
+  });
+
+  it("handOffConformer's new branch carries the source group into the seed", () => {
+    fillDraft();
+    const fragment = { ...scenes().scene!.fragments[0], id: "goat-frag" };
+    const h = handOffConformer(
+      { action: "new", fragment, nextAtomId: 1 },
+      { via: "conformer", conformerIndex: 0, deltaEKcal: null },
+      1,
+      "c",
+      "grp-goat",
+    );
+    expect(h).toMatchObject({ ok: true, seed: { kind: "conformer-scene", sourceGroupId: "grp-goat" } });
+  });
+});
+
+describe("releaseGroupPickAfterCreate — releases only the pick the create started with", () => {
+  it("unchanged since the start → released; the value stays (it is the newest last-used)", () => {
+    pickGroup("grp-a");
+    const start = captureCreateStart();
+    expect(releaseGroupPickAfterCreate(start)).toBe(true);
+    expect(draft()).toMatchObject({ pickedGroupId: "grp-a", groupTouched: false });
+  });
+
+  it("a pick made while the create was awaited is newer → kept, touched", () => {
+    pickGroup("grp-a");
+    const start = captureCreateStart();
+    pickGroup("grp-b");
+    expect(releaseGroupPickAfterCreate(start)).toBe(false);
+    expect(draft()).toMatchObject({ pickedGroupId: "grp-b", groupTouched: true });
+  });
+
+  it("a pick made after a seed applied during the create is kept too", () => {
+    pickGroup("grp-a");
+    const start = captureCreateStart();
+    applySeed(moleculeSeed, mintSeedId()); // the draft was empty: applied, pick released
+    pickGroup("grp-a"); // the same id again — still a newer choice
+    expect(releaseGroupPickAfterCreate(start)).toBe(false);
+    expect(draft().groupTouched).toBe(true);
+  });
+});
+
+describe("the draft's destination context (one NEB route for create and picker)", () => {
+  const nebPayload = { productXyz: "x", reactantJobId: "r", productJobId: "p", reactantGroupId: "grp-r" };
+
+  it("a NEB payload with a NEB keyword → neb; a stale payload → not neb", () => {
+    expect(nebRouteOf({ pendingNeb: nebPayload, content: "! XTB NEB-TS\n" })).toBe(nebPayload);
+    expect(nebRouteOf({ pendingNeb: nebPayload, content: "! XTB Opt\n" })).toBeNull();
+    expect(draftDestinationContext({ pendingNeb: nebPayload, content: "! XTB NEB-TS\n", iterSource: null })).toBe("neb");
+    expect(draftDestinationContext({ pendingNeb: nebPayload, content: "! XTB Opt\n", iterSource: null })).toBe("blank");
+  });
+
+  it("an iteration → iteration, with the iterated job's group; otherwise blank", () => {
+    const d = { pendingNeb: null, content: "", iterSource: job({ group_id: "grp-it" }) };
+    expect(draftDefaultInput(d, ["r1"])).toEqual({
+      context: "iteration",
+      iterationGroupId: "grp-it",
+      nebReactantGroupId: null,
+      recent: ["r1"],
+      activeProjectRootId: null,
+    });
+    expect(draftDestinationContext({ pendingNeb: null, content: "", iterSource: null })).toBe("blank");
+  });
+
+  it("captureCreateStart records whether the draft was an iteration, and the pick revision", () => {
+    useNewJobDraft.setState({ iterSource: job() });
+    pickGroup("grp-a");
+    const start = captureCreateStart();
+    expect(start.iterating).toBe(true);
+    expect(start.groupPickRev).toBe(draft().groupPickRev);
   });
 });
 
