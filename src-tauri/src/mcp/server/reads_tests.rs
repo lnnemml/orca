@@ -29,9 +29,10 @@ fn tools(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
 // ----- the table -----
 
 /// Control PARITY (item 8: "the read/write table diverging from the tool list"): every tool the
-/// service lists is classified, and the table names no tool the service lacks. Decision 7's kinds:
-/// twelve reads (the eleven read tools, `get_grant` among them, plus `wait_for_jobs`) and three
-/// writes.
+/// service lists is classified, and the table names no tool the service lacks. Decision 7's kinds
+/// and the W1-M amendment's: sixteen reads (the fifteen read tools, `get_grant` among them, plus
+/// `wait_for_jobs`) and three writes. NEGATIVE CONTROL (`ctl:tool_kinds_missing`): `get_mode` left out
+/// of `TOOL_KINDS` → red.
 #[test]
 fn the_read_write_table_is_the_services_tool_list() {
     let scratch = Scratch::new("reads-parity");
@@ -49,7 +50,10 @@ fn the_read_write_table_is_the_services_tool_list() {
 
     let reads: Vec<&str> = TOOL_KINDS.iter().filter(|(_, k)| *k == ToolKind::Read).map(|(n, _)| *n).collect();
     let writes: Vec<&str> = TOOL_KINDS.iter().filter(|(_, k)| *k == ToolKind::Write).map(|(n, _)| *n).collect();
-    assert_eq!(reads.len(), READ_TOOL_COUNT, "PARITY: twelve reads");
+    assert_eq!((reads.len(), READ_TOOL_COUNT), (16, 16), "PARITY: sixteen reads");
+    for w1m in ["compare_geometry", "get_mode", "list_molecules", "get_goat_ensemble"] {
+        assert!(reads.contains(&w1m), "PARITY: {w1m} is a read");
+    }
     assert_eq!(reads, TOOL_KINDS[..READ_TOOL_COUNT].iter().map(|(n, _)| *n).collect::<Vec<_>>(), "PARITY: the reads come first");
     assert_eq!(writes, ["create_job", "cancel_job", "create_group"], "PARITY: decision 7's three writes");
     assert!(reads.contains(&"get_grant") && reads.contains(&"wait_for_jobs"), "PARITY: {reads:?}");

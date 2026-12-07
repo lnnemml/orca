@@ -14988,3 +14988,164 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
 - Final-round negative controls (red, restored with `cmp`): unknown element blocking again (Save gate only, and
   gate + checkbox: 1 red each); the helper's input checks after the element check (2 red: `import-charge.test.ts` `an unknown element never masks a charge or multiplicity that is not a whole number` and `MoleculesScreen.import.test.tsx` `an unknown element does not excuse a multiplicity that is not a whole number`); the re-import line
   deleted (1); `CopyId` without `focus()` (2) and without `select()` (2).
+
+## [2026-12-06] probe | GOAT ensemble comment energies are Eh (28 stored xTB-level dirs)
+- **Question (rule #11, for the W1-M `get_goat_ensemble` read):** the unit of the energy on each `input.finalensemble.xyz` comment line, by a numeric cross-check, not convention.
+- **Measured** on all 28 stored GOAT dirs (9 `! XTB GOAT`, 19 `! XTB GOAT ALPB(DMF)`; no DFT-level GOAT stored): E₀ equals `output.out`'s `Lowest energy conformer : <E> Eh` within 4.6e-7 Eh (ratio 1.0000000); ΔE from the comments × 627.5094740631 reproduces the "Final ensemble info" kcal/mol column for every row within 0.0005 kcal/mol (the print rounding). Members ascending; frame k = ORCA's conformer k; file count = table-row count ≠ the "below 3 kcal/mol" summary.
+- Recorded in `wiki/orca/goat.md` with the block's regexes. DFT-level GOAT stays UNDETERMINED. Read-only probe; no ORCA run.
+
+## [2026-12-06] probe | GOAT `% total` is ORCA's Boltzmann population at 298.15 K
+- Measured read-only by the W1-M DESIGN verifier over the 28 stored xTB-level GOAT dirs (793 rows): weights from the comment energies (627.5094740631 kcal/mol per Eh, R = 1.987204259e-3 kcal/(mol·K), 298.15 K) equal the "Final ensemble info" `% total` within 0.00498 percentage points (print rounding 0.005). Every degeneracy was 1; ORCA's handling of degeneracy > 1 is UNDETERMINED. Recorded in `wiki/orca/goat.md`; used as the external post-condition of `get_goat_ensemble`'s weights (tolerance 0.01 pp).
+
+## [2026-12-06] decision | ADR-027 W1-M amendment accepted — read tools from the research run
+- Anton accepted the W1-M amendment (end of `architecture/adr-027-mcp-orchestration-server.md`): new reads `compare_geometry` (Kabsch RMSD, max |Δd|, bonds and s-block contacts formed/broken), `get_mode` (frequency, per-atom/group shares, optional vector, |cos| against another job's mode after superposition), `list_molecules`, `get_goat_ensemble` (E, ΔE, electronic Boltzmann weights, a per-call unit check against "Final ensemble info"); changed rows for `get_results` (`imaginary_mode_indices`), `read_output` (search window past the 500th match), `get_grant` (RFC 3339, `expires_in_s`), `list_groups` (`name_contains` / `name_equals`), `create_job.target` (a unique profile name resolved to its id).
+- Forks (Anton): F1 raw Cartesian cosine; F2 s-block contacts in their own lists; F3 a Rust port of the ensemble weighting with parity (the single-implementation rule qualified); F4 refuse when the GOAT unit check cannot run. F5 (orchestrator): a separate perception radius table; SOLVATOR check 4 unchanged.
+- DESIGN: round 1 PASS WITH FINDINGS (2 HIGH, 7 MED, 8 LOW, 5 INFO), round 2 (5 MED, 7 LOW, 1 INFO), round 3 narrow (2 MED, 1 LOW), final re-check PASS; all applied. B10 moves to the A7 unit (a read that opens ssh; uni is down). No write, no new source-reference form; the ADR-027 invariants stand.
+
+## [2026-12-06] feat | W1-M Part A — superposition, compare, mode, GOAT ensemble, search skip, target resolver (cores)
+- **What (ADR-027 W1-M amendment, items 2, 3, 5, 6, 7; the pure cores, no tool registered, `TOOL_KINDS` unchanged):**
+  `mcp/tools/superpose.rs` (Horn's unweighted quaternion superposition, cyclic Jacobi; post-conditions RᵀR = I and
+  det R = +1 within 1e-9, the applied-transform RMSD = the closed form within 1e-8 Å plus the closed form's round-off
+  floor `√(64 ε Σ|x|² / n)`; `rotation_determined` false for < 3 / collinear / a degenerate top eigenvalue);
+  `compare.rs` (`compare_atoms`: the element-sequence and `atoms` rules, max |Δd| with `pair_indices`, perception at
+  1.2 (r_i + r_j) with the new `parse::elements::perception_radius_angstrom`, s-block pairs in `cation_contacts_*`
+  via the new `CATION_ELEMENTS`, `unperceived_pair_count`, four lists ≤ 50 with `_count`, distances through
+  `measure_atoms`); `mode.rs` (`mode_view`, `compare_modes`, `imaginary_mode_indices`); `goat.rs`
+  (`goat_ensemble_at`: comment energies through `XyzFile::frame_comments`, the "Final ensemble info" block streamed
+  and the scan stopped at its terminator, the unit check, the Rust port of `deltaEKcal` / `boltzmannWeights`, whole-
+  ensemble weights then pages of ≤ 200, ORCA's `% total` cross-check); `output_search::SearchOptions.skip`
+  (`#[serde(default)]`, the UI unchanged) and `read_output`'s core passing its offset (the window starts at the page,
+  `next_offset` iff a match follows); `targets::resolve_target`; `grant::rfc3339_of_utc_text`, `expires_in_s`.
+  `parse::units::HARTREE_TO_KCAL_MOL`; `results::input_is_goat` now `pub(crate)`; `_kcal_mol` in `UNIT_SUFFIXES`.
+  `covalent_radius_angstrom` and SOLVATOR check 4 are untouched (`rust_radii_equal_the_frontend_table` green,
+  unchanged).
+- **Fixtures:** `tests/fixtures/goat/{c6a2c1b4,26716472,2606c259}/` (2, 108 and 1 members; `input.inp` and the
+  ensemble copied whole, `output.out` a trimmed window around the block) and `boltzmann_parity.json`, written by the
+  TS functions on the 108-member ensemble and asserted by both `goat_tests.rs` and the new
+  `src/scene/ensemble.parity.test.ts`. The `ensemble.ts` doc comment and `conformer-reoptimization.md` now say two
+  implementations, held equal by that parity test.
+- **numpy reference:** `sidecar/probes/hess_frame_kabsch.py::kabsch` on GOAT members 107 → 0 of `26716472`, member
+  107 rotated by Rz(0.3)·Ry(−1.1)·Rx(2.0) and moved: R and t within 1e-9, RMSD 1.953234961625 Å.
+- **Follow-up (not fixed here):** `sidecar/probes/hess_frame_kabsch.py` prints its RMSD with `Qc @ R.T − Pc` (Rᵀ):
+  4.336 Å against the correct 1.953 Å on that rotated pair. Right only for R ≈ I, which is all its unit-3.12 gate had,
+  so that verdict (a pure translation) stands.
+- **One-off run (not committed):** `goat_ensemble_at` over all 28 stored GOAT dirs served all 28 (793 members, the
+  240-member one included), every one `matched_orca_percent_total`.
+- **Rework after the F1 re-decision (amendment rev. 1, same day, before verification).** Part A's finding (raw
+  Cartesian modes are not orthogonal: saddle 6/7 |cos| 0.239) made Anton re-decide F1: `compare_modes` is
+  **mass-weighted** — each component times √m, the masses from each job's `.hess` `$atoms` through the new
+  `HessFile::masses_for(elements)` (the reader keeps the mass column as `HessAtom::mass_amu`; one per atom, finite,
+  > 0, elements equal to the stored `frequencies.elements`); `ModeSide.masses: None` (no `.hess`) refuses by name.
+  New post-condition per job, `check_mass_weighted_orthogonality`: the mode against every other non-zero-frequency
+  mode below 1e-6 (measured worst over the saddle's 51 vibrational modes < 1e-10); fewer than two vibrational modes →
+  refused. `share_on_atoms` mass-weighted (V3); `mode_view`'s shares stay Cartesian. `outside_hess_frame(input)`
+  (any NEB variant via `input_has_neb`, now `pub(crate)`; `UseSym` as a whole token on `!` lines or in a `%` block,
+  `#` ignored). The RMSD post-condition moved into `checked_rmsd` (centred coordinates of both structures, as
+  before) with a direct 0.01 rad test. `compare_atoms` documented and tested as capping compared atoms only (a 700-atom
+  source compares through `atoms`). The target refusals name the conflicting profile id and say to rename it.
+- **Tests:** 47 new Rust (`superpose_tests` 7, `compare_tests` 10, `mode_tests` 12, `goat_tests` 11, `output_search`
+  1, `output_tests` 1, `grant_tests` 2, `targets_tests` 2, `parse::hess::tests` 1) and 2 vitest. `cargo test`: lib
+  1645 passed, 32 ignored; `mcp_relay_bin` 3 passed. `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2` in the main
+  checkout: 127 files, 1744 passed — in the verifier's worktree 126 files passed + 1 skipped, 1742 passed + 2
+  skipped (a corpus test skips without the local manual data; the verifier's Part A LOW-3).
+- **Negative controls (each red, source restored and compared):**
+  - `ctl:superpose_translation` — no centring (raw coordinates as `p`, `q`) → `a_rotated_and_translated_copy_superposes_to_zero` red: "RMSD 7.918e0 Å".
+  - `ctl:superpose_reflection` — `R → −R` after the eigenvector (Horn has no det sign correction to drop; this is its improper counterpart) → `a_mirror_image_is_not_superposed` red: `PostCondition("det R = -1.0000000000000009, not +1 (an improper rotation)")`.
+  - `ctl:perception_parity` — the `"Xe"` row deleted → `perception_radii_equal_every_frontend_entry` red on Xe.
+  - `ctl:cation_parity` — `"Ba"` dropped from `CATION_ELEMENTS` → `cation_elements_equal_the_frontend_set` red.
+  - `ctl:cation_lists` — every pair routed as covalent → `a_k_o_contact_goes_to_the_cation_list_not_the_bond_list` red: the K···O pair (1, 6; 5.0 → 2.8 Å, threshold 3.228) in `bonds_formed`.
+  - `ctl:mode_index` — column `mode_index + 6` → `mode_6_is_the_imaginary_mode_and_column_6_of_the_matrix` red: atom 0 is not the file's column 6 (0.10246, 0.060051, −0.116563).
+  - `ctl:mode_rotation` — the second vector not rotated (`fit.rotate(u2[i])` → `u2[i]`) → `a_mode_matches_itself_on_a_rotated_copy` red: "|cos| = 0.6435564864765171" (0.6470640594712486 before the rework, raw metric).
+  - `ctl:mode_mass_weighting` (rework) — the √m weighting dropped from the cosine → the same test red: "modes 6/7: 0.2389615321775773 (rotated), 0.23896153217757735".
+  - `ctl:mode_orthogonality` (rework) — both `check_mass_weighted_orthogonality` calls removed → `unit_or_permuted_masses_fail_the_orthogonality_post_condition` red: unit masses served, "expected a refusal, got Ok(ModeComparison { … abs_cos: Some(1.0) … })".
+  - `ctl:superpose_margin` (rework) — R turned 0.01 rad about z inside `superpose`, before the post-condition → `a_real_pair_matches_numpy` red: `PostCondition("the RMSD of the applied transform … is not the closed form's …")`; the direct test `a_rotation_off_by_0_01_rad_fails_the_rmsd_post_condition` asserts the same refusal on the real pair and on an exact copy.
+  - `ctl:hess_masses_elements` (rework) — `masses_for` checks only the count → `masses_are_the_atoms_mass_column_checked_against_the_elements` red (swapped elements accepted).
+  - `ctl:usesym_block` (rework) — UseSym looked for on `!` lines only → `neb_and_usesym_inputs_are_named` red on `%sym UseSym true end`.
+  - `ctl:compare_source_cap` (rework) — `compare_atoms` also refusing a source above 600 atoms → `a_source_over_600_atoms_compares_through_atoms` red: `Refused("600 atoms compared, above compare_geometry's cap of 600 …")`.
+  - `ctl:target_rename_text` (rework) — the `local` refusal's "rename profile {1}" text reverted → `the_target_refuses_ambiguous_or_unknown_text` red: "… also named \"local\"; rename that profile".
+  - `ctl:boltzmann_parity` — R = 1.987e-3 → `the_weights_equal_the_typescript_functions` red: "weight[0]: 0.022365582764116983 vs 0.022364082674022928"; TS side: `rt × 1.0001` in `boltzmannWeights` → `ensemble.parity.test.ts` "gives the golden ΔE and weights" red.
+  - `ctl:kcal_parity` — `HARTREE_TO_KCAL_MOL` = 627.5095 → `the_kcal_factor_equals_the_frontend_constant` red.
+  - `ctl:goat_unit` — the E₀ and ΔE checks disabled → `a_mis_scaled_comment_energy_is_a_named_unit_failure` red (the population post-condition then refuses, "member 0's weight is 99.0954 % against ORCA's 2.24 % total", but not as a named unit failure).
+  - `ctl:goat_page_weights` — each page normalised on its own → `pages_carry_the_whole_ensembles_weights_and_fit` red at member 200.
+  - `ctl:goat_stream` — `continue` past the terminator → `the_block_scan_stops_at_its_terminator` red: "read past the block".
+  - `ctl:search_skip` — `skip` ignored in `search_output` → `skip_reaches_a_match_past_the_500th` red.
+  - `ctl:read_output_skip` — `skip: 0` in `read_output`'s core → `a_search_page_past_the_500th_match_is_reachable` red (no "HIT 641").
+  - `ctl:expires_in_active` — the status gate dropped → `expires_in_s_counts_only_an_active_grant` red on `Expired`.
+  - `ctl:expires_in_leap` — the leap term dropped from `days_from_civil` → the same test red (2024-02-28 → 03-01 a day short).
+  - `ctl:target_many`, `ctl:target_local_name`, `ctl:target_id_name` — the first of two same-named profiles taken / `local` resolved although a profile is named `local` / an id resolved although another profile is named with it → `the_target_refuses_ambiguous_or_unknown_text` red each (`Ok(Server { profile_id: "id-1" })`, `Ok(Local)`, `Ok(Server { profile_id: "id-1" })`).
+- **Next:** Part B — the tools registered (`TOOL_KINDS`, `READ_TOOL_COUNT` 16, the stale "twelve"/"ten" counts),
+  `list_molecules`, the argument-bounds rows, each tool's cap test, the `get_results` / `list_groups` / `get_grant` /
+  `create_job.target` / `memory_estimate.target` wiring, `get_mode` reading the `.hess` masses at call time outside
+  the lock and refusing `compare_to` through `outside_hess_frame`.
+
+## [2026-12-06] probe | `.hess` normal modes are orthogonal only mass-weighted
+- Measured by the W1-M DESIGN verifier on the two `.hess` fixtures (saddle 19 atoms / 51 vibrational modes; ethane 8 / 18): columns have Cartesian norm 1.000000; raw max |cos| between different modes 0.618 / 0.729 (saddle 6/7: 0.239); multiplied by √m (masses from `$atoms`) 1.2e-11 / 8.0e-12; with permuted masses 0.87; trans/rot columns all zeros. Recorded in `wiki/orca/parse-sources.md`.
+
+## [2026-12-06] decision | ADR-027 W1-M revision 1 — the mode cosine is mass-weighted
+- Anton re-decided F1 on the fact above (found while implementing Part A): `get_mode`'s `compare_to` cosine is mass-weighted (√m per component, masses from each job's `.hess` `$atoms`), with a per-job orthogonality post-condition (|cos| < 1e-6 against every other vibrational mode); `share_on_atoms` uses the same metric (V3, Anton); per-atom and group shares stay Cartesian. The earlier "F1 raw Cartesian cosine" in the acceptance entry above is superseded.
+- Revision 1 also records Part A's precisions: the RMSD round-off floor on centred coordinates (plus a 0.01 rad control), Horn's proper rotation, the 600 cap on compared atoms (sources read without `get_geometry`'s cap), NEB/UseSym refused by input tokens, the `target` resolver's ambiguity refusal. DESIGN (narrow) on it: PASS WITH FINDINGS (2 MED, 6 LOW), all applied.
+
+## [2026-12-06] feat | W1-M Part B — the four reads registered, five rows changed
+- **What (ADR-027 W1-M amendment, rev. 1):** `compare_geometry`, `get_mode`, `list_molecules` and `get_goat_ensemble`
+  registered in `server/read_tools.rs` (descriptions name units, caps and refusals; `deny_unknown_fields` argument
+  structs with schema bounds); `TOOL_KINDS` 19, `READ_TOOL_COUNT` 16, the new reads in read slots; the stale counts in
+  `reads.rs`, `reads_tests.rs`, `server/mod.rs`, `service.rs`, `read_tools.rs`, `read_tools_tests.rs`,
+  `m3b_tools_tests.rs` and `mcp-server.md` corrected. Cores: `compare::compare_geometry` (the resolver's sources
+  without `get_geometry`'s whole-source cap; `read_source` now `pub(super)`); `mode::mode_job_conn` (under the lock) +
+  `hess_masses` (`<job_dir>/input.hess`, `HessFile::from_path` + `masses_for`, after the lock; `masses_for`'s
+  `allow(dead_code)` dropped) + `get_mode_of`; `goat::goat_job_conn` (terminal success, a directory) then
+  `goat_ensemble_at` without the lock; new `tools/molecules.rs` (`list_molecules`, reagents included, Hill formula and
+  atom count from the stored xyz, `LIKE` with `\`/`%`/`_` escaped, 50/80). Changed rows: `get_results` gains
+  `imaginary_mode_indices` (zipped with the frequencies, through `mode::imaginary_mode_indices`); `list_groups` gains
+  `name_contains` / `name_equals` (before paging; cap 100 unchanged); `get_grant` serves
+  `commands::mcp::current_grant_for_mcp_conn` (RFC 3339 `…Z` times, `expires_in_s` from the same `now`, null unless
+  active; the UI's `GrantView` unchanged); `create_job.target` resolved once in `decide` (`targets::resolve_target_conn`
+  under a brief lock) — `mcp_target` stores the id, `CreateJobResult.target` names it, the audit keeps the raw argument,
+  a refusal is a tool error before anything is written; `memory_estimate.target` through the same resolver.
+- **The verifier's Part A findings:** LOW-1 — `outside_hess_frame` no longer parses `%` blocks: `usesym` as a whole
+  token on any line outside `#` comments (over-flags, never misses), with the nested-`end` test. LOW-2 — the `get_mode`
+  end-to-end test walks a result with `include_vector: true`, `displacement` allowlisted. LOW-3 — the Part A entry's
+  vitest counts corrected above. INFO — every W1-M tool's cap fit re-checked end to end with 36-byte ids and the
+  response wrapper (`largest_w1m`: four full compare lists at 600 atoms, a 150-atom mode with vector, 20 groups and
+  `compare_to`, 80 escape-heavy molecules, a 200-member page of a 240-member ensemble with a 120-byte-cut method
+  level); the double blank line in `elements.rs` removed.
+- **One existing guard changed:** `every_tool_answers_through_respond` compared the served text's length with its own
+  re-serialisation; `get_mode`'s unrounded shares re-print one ulp longer through `serde_json`'s default float parser,
+  so it now checks for whitespace outside string literals (`whitespace_outside_strings`, with its own small test);
+  `ctl:respond` (pretty JSON) still goes red. `create_job_tests`'s largest-result literal gains `target`.
+- **Tests:** 12 new Rust (`molecules_tests` 4; `read_tools_tests` 6 — `get_results_lists_the_imaginary_mode_indices`,
+  `get_mode_reads_the_hess_masses_and_refuses_by_name`, `compare_geometry_reports_changed_bonds_and_compares_a_large_source_through_atoms`,
+  `get_goat_ensemble_serves_the_checked_ensemble_with_the_resolvers_indices` (members 0, 54, 107 equal the frames
+  `job:<id>/goat:<k>` resolves), `list_molecules_includes_reagents_and_list_groups_filters_by_name`,
+  `the_compactness_check_reads_strings`; `create_job_tests::a_target_given_by_name_stores_the_profile_id`;
+  `memory_tests::memory_estimate_takes_a_unique_profile_name`), and the existing end-to-end tests extended to the four
+  tools (registration, descriptions, schema bounds, unknown arguments, blocking pool, busy, respond, largest result)
+  and the `get_grant` serve test (RFC 3339, `expires_in_s`, revoked → null). `cargo test`: lib 1657 passed, 32
+  ignored; `mcp_relay_bin` 3 passed. `npx tsc --noEmit` clean; `npx vitest run --maxWorkers=2`: in the main checkout 127
+  files, 1744 passed — in the verifier's worktree 126 files passed + 1 skipped, 1742 passed + 2 skipped (1744; the
+  corpus test that skips without the local manual data).
+- **Negative controls (each red, sources restored and compared):**
+  - `ctl:results_mode_indices` — the field removed → `get_results_lists_the_imaginary_mode_indices` red (`left: Null`).
+  - `ctl:get_mode_hess` — `hess_masses` always `Ok(None)` → `get_mode_reads_the_hess_masses_and_refuses_by_name` red: "the first job has no .hess masses…".
+  - `ctl:compare_tool_source_cap` — a 600-atom whole-source cap in `compare_geometry` → `compare_geometry_reports_…` red: "above get_geometry's cap of 600".
+  - `ctl:goat_terminal` — the terminal-success check dropped → `get_goat_ensemble_serves_…` red: the `running` job served (108 members).
+  - `ctl:molecules_reagents` — `is_reagent = 0` in both queries → the core test (`["bad", "w"]`) and the end-to-end test (no reagent row) red.
+  - `ctl:molecules_like_escape` — no escaping → `name_contains_escapes_like_wildcards` red (`50%` matched `500 mg`: `["b", "a"]`).
+  - `ctl:molecules_cap` — page max 100 → `the_largest_list_molecules_page_fits` red: `TooLarge { bytes: 44625, cap: 40000 }`.
+  - `ctl:groups_name_equals` — `name_equals` as a substring → `list_molecules_includes_reagents_and_list_groups_filters_by_name` red (3 matches for "study").
+  - `ctl:groups_cap` — the page clamp lifted to 1,000 → `the_largest_list_groups_page_fits_under_the_cap` red: `TooLarge { bytes: 86612, cap: 40000 }`.
+  - `ctl:grant_rfc3339` — the stored text served → `the_first_bind_and_serve_runs_on_tauris_runtime_and_get_grant_answers` red (`"2099-01-01 00:00:00"`).
+  - `ctl:target_name_stored` — `Target::Server { profile_id: args.target }` instead of the resolver → `a_target_given_by_name_stores_the_profile_id` red (the name reaches the preflight: "server profile uni cluster does not exist").
+  - `ctl:tool_kinds_missing` — `get_mode` left out of `TOOL_KINDS` → `the_read_write_table_is_the_services_tool_list` red ("the table diverges").
+  - `ctl:usesym_nested_end` — the Part A block-scoped scan → `neb_and_usesym_inputs_are_named` red.
+  - `ctl:respond` — `list_groups` replying with pretty JSON → `every_tool_answers_through_respond` red.
+- **Verified PASS WITH FINDINGS (0e201d5c); tidy round:** stale "Part B" / "not yet registered" doc comments in
+  `mcp/tools/mod.rs` (the tool table gains the four reads and the changed rows), `compare.rs`, `mode.rs`, `goat.rs`;
+  `tauri-core.md`'s "the ten read tools" → nineteen tools (`get_grant`, the fourteen read tools and `wait_for_jobs` —
+  the sixteen reads of `TOOL_KINDS` — and the three writes); the vitest line above states both counts;
+  `a_target_given_by_name_stores_the_profile_id` asserts a refused target writes no audit row (consistent with the M3
+  amendment, item 3, which the ADR's item 7 now cites) — NEGATIVE CONTROL `ctl:target_refusal_unaudited`: an audit row
+  appended on the resolver's refusal → red ("a refused target writes no audit row", `left: 5`, `right: 2`); and
+  `McpService::mode` quotes the source through `echo` in its frame refusal, as `get_mode_of` does. No behaviour
+  change.
+- **Next:** Anton's live gate from a research Claude session; ROADMAP's W1-M note says so.

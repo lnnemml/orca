@@ -560,3 +560,19 @@ Every ❌/✅ above rests on a probe run in §1–§5, not on expectation.
 `sidecar/probes/parse_sources.py` takes `--sp/--optfreq/--saddle/--goat/--scan <job_dir>` and
 re-emits every number above. Run it after any ORCA or cclib upgrade; if cclib starts parsing
 6.x cleanly, the crash rows here flip and the summary table is regenerated from evidence.
+
+## Normal modes are orthogonal only mass-weighted (measured 2026-12-06)
+
+Measured on `src-tauri/tests/fixtures/hess_saddle.hess` (19 atoms, 51 vibrational modes) and
+`hess_optfreq_ethane.hess` (8 atoms, 18), with the `$atoms` masses (`SYM mass x y z`, e.g.
+`C 12.01100`, `H 1.00800`):
+- every stored `$normal_modes` column has Cartesian norm 1.000000;
+- raw Cartesian, different vibrational modes of the same job are **not** orthogonal: max |cos| 0.618
+  (saddle) and 0.729 (ethane); saddle modes 6/7: 0.239;
+- multiplied by √m per component they are: max |cos| 1.2e-11 and 8.0e-12 (6/7: 4.3e-12);
+- with the masses permuted the mass-weighted max |cos| is 0.87;
+- the 6 trans/rot columns are all zeros in both.
+So a column is x_k ∝ M^-½ l_k (each normalised); comparing modes needs the mass-weighted metric
+(ADR-027 W1-M amendment, item 3). The cosine is invariant under a common scale of the masses, so no
+mass unit is involved.
+

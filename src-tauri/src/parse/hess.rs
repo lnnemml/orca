@@ -156,6 +156,33 @@ impl HessFile {
         Ok(Self::parse(&text))
     }
 
+    /// The `$atoms` masses for the mass-weighted mode cosine (ADR-027 W1-M amendment, item 3,
+    /// rev. 1), read at call time from the size-capped file ([`Self::from_path`]). A witness read
+    /// on the unverified handle, with its own post-conditions (rule #9): one mass per atom, each
+    /// finite and > 0, and the `$atoms` element sequence equal to `elements` — the stored,
+    /// already-verified `frequencies.elements` — so the masses belong to the modes they weight.
+    pub fn masses_for(&self, elements: &[String]) -> Result<Vec<f64>, ParseError> {
+        let atoms = self.atoms()?;
+        let found: Vec<&str> = atoms.iter().map(|a| a.element.as_str()).collect();
+        if found.len() != elements.len() || found.iter().zip(elements).any(|(a, b)| *a != b.as_str()) {
+            return Err(ParseError::Malformed {
+                field: "$atoms".into(),
+                detail: format!(
+                    "{} atoms in the file, {} stored; the element sequences differ, so these masses are not the stored modes' atoms",
+                    found.len(),
+                    elements.len()
+                ),
+            });
+        }
+        if let Some((i, a)) = atoms.iter().enumerate().find(|(_, a)| !(a.mass_amu.is_finite() && a.mass_amu > 0.0)) {
+            return Err(ParseError::Malformed {
+                field: "$atoms mass".into(),
+                detail: format!("atom {i} ({}) has mass {}, not a finite positive number", a.element, a.mass_amu),
+            });
+        }
+        Ok(atoms.iter().map(|a| a.mass_amu).collect())
+    }
+
     /// The generic tokenizer: split into `$section` blocks. Knows the grammar
     /// (sections + their raw lines), not any section's meaning.
     pub fn parse(text: &str) -> Self {
@@ -217,8 +244,13 @@ impl HessFile {
 
     // ---- interpreted sections (private; exposed via Verified) -------------- //
 
-    /// `$atoms`: `SYM mass x y z` per atom. Coords Bohr → Å; mass is skipped (an
-    /// unneeded, unverified-unit column). Elements are the file's order source.
+    /// `$atoms`: `SYM mass x y z` per atom. Coords Bohr → Å; the mass column is kept as
+    /// written (`mass_amu`, `NaN` when it does not parse — the row is not dropped, so the
+    /// atom count stays the file's). Its values equal the IUPAC standard atomic weights in
+    /// amu (C 12.011, H 1.008, O 15.999; measured on the dexketoprofen run,
+    /// `probes/mode_amplitude.py`, the table `src/spectrum/mode.ts` carries); its only use,
+    /// the mass-weighted mode cosine, needs ratios alone, which a common scale leaves
+    /// unchanged. Elements are the file's order source.
     fn atoms(&self) -> Result<Vec<HessAtom>, ParseError> {
         let s = self
             .section("atoms")
@@ -239,6 +271,7 @@ impl HessFile {
             out.push(HessAtom {
                 element: sym,
                 z,
+                mass_amu: toks[1].parse::<f64>().unwrap_or(f64::NAN),
                 // rule #11: Bohr → Å at the boundary.
                 xyz: [Angstrom::from_bohr(x), Angstrom::from_bohr(y), Angstrom::from_bohr(zc)],
             });
@@ -492,6 +525,8 @@ impl Verified {
 pub struct HessAtom {
     pub element: String,
     pub z: u8,
+    /// The `$atoms` mass column (see `HessFile::atoms`); `NaN` when it does not parse.
+    pub mass_amu: f64,
     pub xyz: [Angstrom; 3],
 }
 

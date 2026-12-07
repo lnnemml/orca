@@ -1,5 +1,8 @@
-//! `list_groups` (ADR-027 decision 7): the job groups (ADR-019), paged. The tree is built from
-//! `parent_id`; `None` is a root-level group.
+//! `list_groups` (ADR-027 decision 7; W1-M amendment, item 7): the job groups (ADR-019), paged. The
+//! tree is built from `parent_id`; `None` is a root-level group. Two filters, both applied before
+//! paging (so `total_count` counts the matches): `name_contains`, an ASCII case-insensitive substring
+//! (as `list_molecules`' `LIKE`), and `name_equals`, a byte-exact name — the duplicate check in one
+//! call. The page stays at [`GROUPS_MAX`].
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -10,6 +13,8 @@ use crate::commands::groups::list_groups_conn;
 pub const GROUPS_DEFAULT: usize = 50;
 pub const GROUPS_MAX: usize = 100;
 pub const GROUP_NAME_MAX_BYTES: usize = 120;
+/// A name filter longer than this is refused.
+pub const GROUP_NAME_FILTER_MAX_CHARS: usize = 200;
 
 /// One group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,8 +38,25 @@ pub struct GroupsPage {
 }
 
 /// `list_groups`: one page, in `list_groups_conn`'s order (`created_at, id`).
-pub fn list_groups(conn: &Connection, offset: Option<usize>, limit: Option<usize>) -> Result<GroupsPage, ToolError> {
-    let all = list_groups_conn(conn).map_err(ToolError::App)?;
+pub fn list_groups(
+    conn: &Connection,
+    name_contains: Option<&str>,
+    name_equals: Option<&str>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<GroupsPage, ToolError> {
+    for (arg, value) in [("name_contains", name_contains), ("name_equals", name_equals)] {
+        if value.is_some_and(|v| v.chars().count() > GROUP_NAME_FILTER_MAX_CHARS) {
+            return Err(ToolError::refused(format!("{arg} is longer than {GROUP_NAME_FILTER_MAX_CHARS} characters")));
+        }
+    }
+    let needle = name_contains.map(str::to_ascii_lowercase);
+    let all: Vec<_> = list_groups_conn(conn)
+        .map_err(ToolError::App)?
+        .into_iter()
+        .filter(|g| needle.as_ref().is_none_or(|n| g.name.to_ascii_lowercase().contains(n.as_str())))
+        .filter(|g| name_equals.is_none_or(|e| g.name == e))
+        .collect();
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(GROUPS_DEFAULT).clamp(1, GROUPS_MAX);
     let total_count = all.len();

@@ -78,6 +78,22 @@ fn the_first_bind_and_serve_runs_on_tauris_runtime_and_get_grant_answers() {
     let grant: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(grant["grant"]["state"], "active");
     assert_eq!(grant["grant"]["max_jobs"], 3);
+    // W1-M amendment, item 7: RFC 3339 UTC times and `expires_in_s` (null unless active). NEGATIVE
+    // CONTROL (`ctl:grant_rfc3339`): serve the stored `YYYY-MM-DD HH:MM:SS` text → red.
+    let g = &grant["grant"];
+    assert_eq!(g["expires_at"], "2099-01-01T00:00:00Z", "[ctl:grant_rfc3339] {g}");
+    assert!(g["created_at"].as_str().unwrap().ends_with('Z') && g["created_at"].as_str().unwrap().contains('T'), "[ctl:grant_rfc3339] {g}");
+    assert!(g["expires_in_s"].as_i64().unwrap() > 0, "{g}");
+    {
+        let conn = s.db.lock().unwrap();
+        let id = g["id"].as_str().unwrap().to_string();
+        crate::commands::mcp::revoke_grant_core(&conn, &id).unwrap();
+    }
+    c.call_get_grant(4);
+    let (text, _) = tool_text(&c.response(4).unwrap());
+    let g: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((g["grant"]["state"].clone(), g["grant"]["expires_in_s"].clone()), (json!("revoked"), json!(null)), "{g}");
+    assert!(g["grant"]["revoked_at"].as_str().unwrap().ends_with('Z'), "{g}");
 }
 
 /// Control (M0 amendment item 9 / M2 amendment item 1): an unknown method closing the connection

@@ -32,6 +32,9 @@ pub struct FrequencySummary {
     pub imaginary_count: usize,
     /// The imaginary (negative) frequencies, cm⁻¹, the most negative first, at most [`IMAGINARY_MAX`].
     pub imaginary_freqs_cm1: Vec<f64>,
+    /// Each imaginary frequency's mode index, in the same order: the `mode_index` `get_mode` takes
+    /// (it counts the trans/rot zero modes; W1-M amendment, item 3).
+    pub imaginary_mode_indices: Vec<usize>,
     /// IR intensity of each frequency above, km/mol, in the same order; `None` where the file has none.
     pub imaginary_ir_km_mol: Vec<Option<f64>>,
     pub imaginary_truncated: bool,
@@ -124,20 +127,16 @@ pub struct ResultsSummary {
 
 fn frequencies_of(r: &ParsedResults) -> Option<FrequencySummary> {
     let f = r.frequencies.as_ref()?;
-    let mut imaginary: Vec<(f64, Option<f64>)> = f
-        .frequencies_cm
-        .iter()
-        .enumerate()
-        .filter(|(_, v)| **v < 0.0)
-        .map(|(i, v)| (*v, f.ir_intensity_km_mol.get(i).copied()))
-        .collect();
-    imaginary.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let truncated = imaginary.len() > IMAGINARY_MAX;
-    imaginary.truncate(IMAGINARY_MAX);
+    // The most negative first, ties in index order (`imaginary_mode_indices`, the order `get_mode`
+    // documents), so the three lists zip.
+    let mut indices = super::mode::imaginary_mode_indices(f);
+    let truncated = indices.len() > IMAGINARY_MAX;
+    indices.truncate(IMAGINARY_MAX);
     Some(FrequencySummary {
         imaginary_count: f.imaginary_count,
-        imaginary_freqs_cm1: imaginary.iter().map(|p| p.0).collect(),
-        imaginary_ir_km_mol: imaginary.iter().map(|p| p.1).collect(),
+        imaginary_freqs_cm1: indices.iter().map(|&i| f.frequencies_cm[i]).collect(),
+        imaginary_ir_km_mol: indices.iter().map(|&i| f.ir_intensity_km_mol.get(i).copied()).collect(),
+        imaginary_mode_indices: indices,
         imaginary_truncated: truncated,
         mode_count: f.n_modes,
     })

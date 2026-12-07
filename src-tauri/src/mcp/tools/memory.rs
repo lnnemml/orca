@@ -5,7 +5,8 @@
 //! P4 input ([`verdict_of`]).
 //!
 //! **Locking.** `mcp_maxcore` and `memory_estimate_with` lock `DbState` themselves, so this core
-//! takes `&DbState` and holds no lock of its own; it must not be called under one.
+//! takes `&DbState`; it locks it once, briefly, to resolve `target` (the `create_job` resolver), and
+//! releases it before those calls. It must not be called under the lock.
 
 use std::path::Path;
 
@@ -15,7 +16,7 @@ use super::{within_cap, ToolError, RESULT_CAP_BYTES};
 use crate::commands::memory::memory_estimate_with;
 use crate::commands::settings::DbState;
 use crate::mcp::classify::{MemoryVerdict, Target};
-use crate::mcp::grant::{target_of, target_text};
+use crate::mcp::grant::target_text;
 use crate::mcp::preflight::{mcp_maxcore, verdict_of, McpMaxcore};
 use crate::memory::{apply_maxcore, read_maxcore, MemoryCheck};
 
@@ -35,7 +36,8 @@ pub struct MemoryEstimateView {
     pub verdict: MemoryVerdict,
 }
 
-/// `memory_estimate` for `header` on `target` (`"local"` or a profile id). Takes no lock of its own.
+/// `memory_estimate` for `header` on `target` (`"local"`, a profile id or a unique profile name,
+/// resolved as `create_job` resolves it). Locks `DbState` only briefly, for the resolution.
 pub fn memory_estimate(db: &DbState, meminfo: &Path, data_dir: &Path, header: &str, target: &str) -> Result<MemoryEstimateView, ToolError> {
     if header.chars().count() > HEADER_MAX_CHARS {
         return Err(ToolError::refused(format!("the header is longer than {HEADER_MAX_CHARS} characters")));
@@ -45,7 +47,11 @@ pub fn memory_estimate(db: &DbState, meminfo: &Path, data_dir: &Path, header: &s
         Ok(Some(_)) => return Err(ToolError::refused("the app sets %maxcore; leave it out of the header")),
         Err(why) => return Err(ToolError::refused(format!("the header's %maxcore line does not read: {why}"))),
     }
-    let target = target_of(target.to_string());
+    // The same resolver as `create_job.target` (W1-M amendment, item 7), under a brief lock of its own.
+    let target = {
+        let conn = db.lock().map_err(ToolError::from_app)?;
+        super::targets::resolve_target_conn(&conn, target)?
+    };
     let app_maxcore = mcp_maxcore(db, meminfo, data_dir, &target).map_err(ToolError::from_app)?;
     let input = apply_maxcore(header, app_maxcore.mib).map_err(ToolError::refused)?;
     let profile = match &target {

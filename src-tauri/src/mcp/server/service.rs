@@ -17,7 +17,7 @@
 //!   open: `rmcp` does this itself (re-measured here: `server_tests::an_unknown_method_*`).
 //! - **The recovery sentence** ([`RECOVERY_SENTENCE`]) is in the server's instructions and in every
 //!   tool description, from one constant.
-//! - **The tools** are `get_grant` (here), the ten read tools ([`super::read_tools`]),
+//! - **The tools** are `get_grant` (here), the fourteen read tools ([`super::read_tools`]),
 //!   `create_job` ([`super::create_job_tool`]) and `cancel_job`, `create_group` and `wait_for_jobs`
 //!   ([`super::m3b_tools`]), one router.
 //!   A tool error's text is bounded on its way out ([`bound_errors`]): `rmcp`'s own argument error
@@ -40,7 +40,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use super::create_job_task::WriteWiring;
 use super::reads::ReadCounts;
 use super::{DbSource, REQUESTS_PER_CONNECTION};
-use crate::commands::mcp::current_grant_core;
+use crate::commands::mcp::current_grant_for_mcp_conn;
 use crate::mcp::tools::{clip, ECHO_MAX_BYTES, REFUSAL_MAX_BYTES};
 
 /// The recovery after an app restart (M0 amendment, item 3), measured: the client does not
@@ -86,7 +86,8 @@ pub const ARGUMENT_ERROR_PREFIX: &str = "failed to deserialize parameters:";
 const GET_GRANT_DESCRIPTION: &str = concat!(
     "The current compute grant, as Settings → MCP shows it: its state (active, expired or revoked), ",
     "targets, granted method levels, the job and in-flight limits, and the jobs charged so far. ",
-    "Returns {\"grant\": null} before any grant has been made. ",
+    "Times are RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ); expires_in_s is the seconds to expiry, null ",
+    "unless active. Returns {\"grant\": null} before any grant has been made. ",
     recovery_sentence!()
 );
 
@@ -194,7 +195,7 @@ impl McpService {
         // `.await` (decision 1; M2 amendment, item 5).
         let read = tauri::async_runtime::spawn_blocking(move || {
             let conn = db.db().lock()?;
-            current_grant_core(&conn)
+            current_grant_for_mcp_conn(&conn)
         })
         .await;
         Ok(match read {

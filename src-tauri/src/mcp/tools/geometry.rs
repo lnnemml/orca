@@ -246,7 +246,7 @@ fn charge_mult_source(src: &ResolvedSource, r: &SourceRef) -> String {
 pub const SOURCE_MAX_BYTES: usize = super::ECHO_MAX_BYTES;
 
 /// A database source with its atoms, or why the read tools cannot read it.
-fn read_source(conn: &Connection, reference: &str) -> Result<(SourceRef, ResolvedSource), ToolError> {
+pub(super) fn read_source(conn: &Connection, reference: &str) -> Result<(SourceRef, ResolvedSource), ToolError> {
     if reference.len() > SOURCE_MAX_BYTES {
         return Err(ToolError::refused(format!("the source reference is longer than {SOURCE_MAX_BYTES} bytes")));
     }

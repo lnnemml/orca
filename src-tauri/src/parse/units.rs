@@ -17,6 +17,11 @@
 
 use serde::Serialize;
 
+/// 1 Eh in kcal/mol (CODATA): the one Rust definition, parity-tested against `HARTREE_TO_KCAL` of
+/// `src/units.ts` (`mcp/tools/goat_tests.rs::the_kcal_factor_equals_the_frontend_constant`). Energies
+/// stay Eh at every parser boundary (rule #11); this converts a difference for display only.
+pub const HARTREE_TO_KCAL_MOL: f64 = 627.5094740631;
+
 /// A length in the app's canonical unit, Ångström. The inner value is private on
 /// purpose — see the module docs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

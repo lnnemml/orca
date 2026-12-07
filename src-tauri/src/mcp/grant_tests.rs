@@ -2,8 +2,8 @@
 
 use super::classify::{GrantStatus, Target};
 use super::grant::{
-    active_grant_conn, check_utc_text, create_grant_conn, get_grant_conn, grant_snapshot_conn, in_flight_conn,
-    revoke_grant_conn, NewGrant,
+    active_grant_conn, check_utc_text, create_grant_conn, epoch_seconds_of_utc_text, expires_in_s, get_grant_conn,
+    grant_snapshot_conn, in_flight_conn, revoke_grant_conn, rfc3339_of_utc_text, NewGrant,
 };
 use super::signature::MethodSignature;
 use super::test_db::{grant, new_grant, TestDb, EXPIRES, LATER, LEVEL, NOW};
@@ -148,4 +148,33 @@ fn utc_text_is_the_datetime_now_form_only() {
     for bad in ["2026-11-19T12:00:00", "2026-11-19 12:00", "2026-13-01 00:00:00", "2026-11-19 24:00:00", "２026-11-19 12:00:00", ""] {
         assert!(check_utc_text(bad).is_err(), "{bad}");
     }
+}
+
+/// `get_grant`'s times are RFC 3339 with the zone (W1-M amendment, item 7); a malformed stored time
+/// is an error, never reformatted.
+#[test]
+fn stored_times_format_as_rfc3339_utc() {
+    assert_eq!(rfc3339_of_utc_text("2026-12-06 14:03:09").unwrap(), "2026-12-06T14:03:09Z");
+    assert!(rfc3339_of_utc_text("2026-12-06T14:03:09").is_err());
+    assert!(rfc3339_of_utc_text("2026-13-06 14:03:09").is_err());
+}
+
+/// `expires_in_s` counts across a leap day and a year end, and is `None` unless the grant is active.
+/// NEGATIVE CONTROLS: drop the status gate (`ctl:expires_in_active`) → an expired grant gets a
+/// countdown, red; treat every February as 28 days (`ctl:expires_in_leap`) → 2024's span is a day
+/// short, red.
+#[test]
+fn expires_in_s_counts_only_an_active_grant() {
+    assert_eq!(epoch_seconds_of_utc_text("1970-01-01 00:00:00").unwrap(), 0);
+    assert_eq!(epoch_seconds_of_utc_text("2026-12-06 00:00:00").unwrap(), 1_796_515_200);
+    assert_eq!(
+        expires_in_s("2024-03-01 01:00:00", "2024-02-28 23:00:00", GrantStatus::Active).unwrap(),
+        Some(26 * 3600),
+        "[ctl:expires_in_leap] 2024 has a 29 February"
+    );
+    assert_eq!(expires_in_s("2027-01-01 00:00:05", "2026-12-31 23:59:55", GrantStatus::Active).unwrap(), Some(10));
+    for status in [GrantStatus::Expired, GrantStatus::Revoked] {
+        assert_eq!(expires_in_s("2027-01-01 00:00:00", "2026-12-31 00:00:00", status).unwrap(), None, "[ctl:expires_in_active] {status:?}");
+    }
+    assert!(expires_in_s("never", "2026-12-31 00:00:00", GrantStatus::Active).is_err());
 }

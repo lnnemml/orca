@@ -1,4 +1,5 @@
-//! The MCP read tools' cores (ADR-027 decision 7; M2 amendment, items 1, 7 and 8; unit M2b).
+//! The MCP read tools' cores (ADR-027 decision 7; M2 amendment, items 1, 7 and 8; unit M2b; the W1-M
+//! amendment's four reads and changed rows).
 //! Each core takes a `&Connection` (or `&DbState`, for the memory estimate, which locks itself) or
 //! plain inputs, and returns a serialisable result. `server::read_tools` registers each in the
 //! `rmcp` service, with its description, its arguments and its lock.
@@ -16,9 +17,18 @@
 //! | `memory_estimate` | [`memory::memory_estimate`] | `mcp_maxcore`, `memory_estimate_with` |
 //! | `list_groups` | [`groups::list_groups`] | `list_groups_conn`, paged |
 //! | `wait_for_jobs` | [`wait::wait_for_jobs`] (async; M3b, registered by `server::m3b_tools`) | a DB re-read per tick ([`wait::read_statuses_conn`]) |
+//! | `compare_geometry` | [`compare::compare_geometry`] | `resolve_db_conn` (no whole-source cap), [`superpose`], `measure_atoms`, `perception_radius_angstrom` |
+//! | `get_mode` | [`mode::mode_job_conn`], [`mode::hess_masses`], [`mode::get_mode_of`] | `read_job_results`, `HessFile::masses_for`, [`superpose`] |
+//! | `list_molecules` | [`molecules::list_molecules`] | the `molecules` table, `XyzFile` (atom count, Hill formula) |
+//! | `get_goat_ensemble` | [`goat::goat_job_conn`], [`goat::goat_ensemble_at`] | `read_ensemble_text`, `XyzFile::frame_comments`, the streamed `output.out` |
+//!
+//! The changed rows (W1-M): `get_results` lists [`mode::imaginary_mode_indices`]; `list_groups` filters by
+//! name; `read_output`'s search window starts at its offset; `create_job.target` and
+//! `memory_estimate.target` go through [`targets::resolve_target_conn`]; `get_grant`'s RFC 3339 view is
+//! `commands::mcp::current_grant_for_mcp_conn` over the time helpers in `mcp::grant`.
 //!
 //! **Units (rule #11).** Every number a tool returns names its unit in its field name: `_eh`,
-//! `_ang`, `_deg`, `_cm1`, `_km_mol`, `_k`, `_s`, `_mib`, `_kib`, `_bytes`. A count ends in
+//! `_ang`, `_deg`, `_cm1`, `_km_mol`, `_kcal_mol`, `_k`, `_s`, `_mib`, `_kib`, `_bytes`. A count ends in
 //! `_count`; an index is named so. Times stored by SQLite's `datetime('now')` are UTC on the
 //! laptop's clock and end in `_utc`.
 //!
@@ -42,14 +52,19 @@ use thiserror::Error;
 
 use crate::error::AppError;
 
+pub mod compare;
 pub mod geometry;
+pub mod goat;
 pub mod groups;
 pub mod header_view;
 pub mod jobs;
 pub mod manual;
 pub mod memory;
+pub mod mode;
+pub mod molecules;
 pub mod output;
 pub mod results;
+pub mod superpose;
 pub mod targets;
 #[cfg(unix)]
 pub mod wait;
@@ -57,7 +72,11 @@ pub mod wait;
 #[cfg(test)]
 mod budget_tests;
 #[cfg(test)]
+pub(crate) mod compare_tests;
+#[cfg(test)]
 mod geometry_tests;
+#[cfg(test)]
+pub(crate) mod goat_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
@@ -69,9 +88,15 @@ mod manual_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
+pub(crate) mod mode_tests;
+#[cfg(test)]
+mod molecules_tests;
+#[cfg(test)]
 mod output_tests;
 #[cfg(test)]
 mod results_tests;
+#[cfg(test)]
+mod superpose_tests;
 #[cfg(test)]
 mod targets_tests;
 #[cfg(all(test, unix))]

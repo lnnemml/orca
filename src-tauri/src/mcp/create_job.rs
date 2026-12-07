@@ -41,13 +41,14 @@ use serde::{Deserialize, Serialize};
 use super::assemble::{assemble, Assembled, AssemblyError};
 use super::audit::bounded_reasons;
 use super::classify::{MemoryVerdict, ResolvedSource, Target};
-use super::grant::target_of;
+use super::grant::target_text;
 use super::header::parse_header;
 use super::preflight::{mcp_maxcore, memory_verdict_for, MaxcoreSource, McpMaxcore};
 use super::resolve::{resolve_source, SmilesTo3d};
 use super::server::service::HostPaths;
 use super::server::DbSource;
 use super::steps::{decide_conn, finish_submit_audited_conn, Decided, McpReason, StepAInput, StepC};
+use super::tools::targets::resolve_target_conn;
 use super::tools::{clip, within_cap, ToolError, RESULT_CAP_BYTES};
 use crate::commands::settings::DbState;
 use crate::error::AppError;
@@ -201,6 +202,10 @@ pub struct CreateJobResult {
     pub reasons_count: usize,
     pub set_by_app: Option<SetByApp>,
     pub submit: Option<SubmitReport>,
+    /// The resolved target: `"local"` or the profile id `target` named (a unique profile name is
+    /// resolved to its id; W1-M amendment, item 7). `None` only on a path that never resolved it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// A charged job between step A and step B.
@@ -309,6 +314,7 @@ fn result(disposition: Outcome, job_id: Option<String>, reasons: &[McpReason], s
         reasons_count: reasons.len(),
         set_by_app,
         submit: None,
+        target: None,
     }
 }
 
@@ -316,7 +322,12 @@ fn result(disposition: Outcome, job_id: Option<String>, reasons: &[McpReason], s
 /// and the `job:status` emit for a job step A created.
 pub fn decide(env: &CreateJobEnv, args: CreateJobArgs) -> Result<Decision, ToolError> {
     check_args(&args)?;
-    let target = target_of(args.target.clone());
+    // Resolved once, here: `"local"`, an exact profile id, or a unique profile name (W1-M amendment,
+    // item 7). Nothing downstream sees the name; the audit keeps the raw argument.
+    let target = {
+        let conn = env.db.db().lock().map_err(ToolError::from_app)?;
+        resolve_target_conn(&conn, &args.target)?
+    };
     let audit = audit_args(&args);
     let title = match &args.title {
         Some(t) => t.clone(),
@@ -352,11 +363,15 @@ pub fn decide(env: &CreateJobEnv, args: CreateJobArgs) -> Result<Decision, ToolE
 
     // Step A has committed: from here on nothing may stop a charged job from reaching steps B and C.
     let set_by_app = set_by_app(&assembled);
+    let named = |mut r: CreateJobResult| {
+        r.target = Some(target_text(&target).to_string());
+        r
+    };
     Ok(match decided {
-        Decided::Refused { reasons } => Decision::Done(result(Outcome::Refused, None, &reasons, None)),
+        Decided::Refused { reasons } => Decision::Done(named(result(Outcome::Refused, None, &reasons, None))),
         Decided::Proposed { job, reasons } => {
             emit(env, &job.id, job.status);
-            Decision::Done(result(Outcome::Proposed, Some(job.id), &reasons, set_by_app))
+            Decision::Done(named(result(Outcome::Proposed, Some(job.id), &reasons, set_by_app)))
         }
         Decided::Charged { job, grant_id } => {
             emit(env, &job.id, job.status);
@@ -418,6 +433,7 @@ pub(crate) fn submit_charged_with(
     };
     let mut out = result(disposition, Some(charged.job_id), &reasons, charged.set_by_app);
     out.submit = Some(report);
+    out.target = Some(target_text(&charged.target).to_string());
     out
 }
 

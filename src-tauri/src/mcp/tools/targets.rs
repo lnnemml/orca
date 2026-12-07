@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use super::{clip, within_cap, ToolError, RESULT_CAP_BYTES};
 use crate::commands::server_profiles::{list_server_profiles_conn, RunTargetStatus};
+use crate::mcp::classify::Target;
 use crate::models::server_profile::validate_window;
 
 /// At most this many server profiles are listed (newest first), beside this machine.
@@ -141,4 +142,64 @@ pub fn list_run_targets_at(conn: &Connection, local_time: String, now_min: u32) 
 pub fn list_run_targets(conn: &Connection) -> Result<RunTargets, ToolError> {
     let (local_time, now_min) = local_now(conn)?;
     list_run_targets_at(conn, local_time, now_min)
+}
+
+/// A server profile as the `target` resolver sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileName<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+}
+
+/// Why a `target` argument names no single run target. Each message quotes the argument through
+/// [`super::echo`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TargetRefusal {
+    #[error("target `{0}` is ambiguous: \"local\" is this machine, and server profile {1} is also named \"local\"; rename profile {1} to use the local target")]
+    LocalIsAlsoAName(String, String),
+    #[error("target `{0}` is ambiguous: it is a profile id, and server profile {1} is also named so; rename profile {1}")]
+    IdIsAlsoAName(String, String),
+    #[error("target `{0}` is not \"local\", a server profile id or a profile name; list_run_targets gives them")]
+    NoMatch(String),
+    #[error("target `{0}` is the name of {1} server profiles ({2}); give the profile id instead")]
+    ManyNames(String, usize, String),
+}
+
+/// `create_job.target` and `memory_estimate.target` (ADR-027 W1-M amendment, item 7): the argument
+/// resolved once into a [`Target`], in this order — `"local"`; an exact profile id; then a byte-exact
+/// name matching exactly one profile. A text that is both `"local"` or an id **and** some other
+/// profile's name is refused as ambiguous (never resolved by precedence alone), and so is a name
+/// matching no profile or several. Downstream code sees only the resolved `Target` (its
+/// `target_text` is the id). Pure over the profile list.
+pub fn resolve_target(text: &str, profiles: &[ProfileName<'_>]) -> Result<Target, TargetRefusal> {
+    let quoted = super::echo(text);
+    let named: Vec<&ProfileName<'_>> = profiles.iter().filter(|p| p.name == text).collect();
+    if text == crate::mcp::grant::LOCAL_TARGET {
+        return match named.first() {
+            Some(p) => Err(TargetRefusal::LocalIsAlsoAName(quoted, super::echo(p.id))),
+            None => Ok(Target::Local),
+        };
+    }
+    if let Some(p) = profiles.iter().find(|p| p.id == text) {
+        return match named.iter().find(|n| n.id != p.id) {
+            Some(other) => Err(TargetRefusal::IdIsAlsoAName(quoted, super::echo(other.id))),
+            None => Ok(Target::Server { profile_id: p.id.to_string() }),
+        };
+    }
+    match named.as_slice() {
+        [] => Err(TargetRefusal::NoMatch(quoted)),
+        [one] => Ok(Target::Server { profile_id: one.id.to_string() }),
+        many => {
+            let ids: Vec<String> = many.iter().take(5).map(|p| super::echo(p.id)).collect();
+            Err(TargetRefusal::ManyNames(quoted, many.len(), ids.join(", ")))
+        }
+    }
+}
+
+/// [`resolve_target`] over the stored profiles (the caller holds the lock), its refusal a tool
+/// refusal: `create_job.target` and `memory_estimate.target` both resolve through here.
+pub fn resolve_target_conn(conn: &Connection, text: &str) -> Result<Target, ToolError> {
+    let profiles = list_server_profiles_conn(conn).map_err(ToolError::App)?;
+    let names: Vec<ProfileName<'_>> = profiles.iter().map(|p| ProfileName { id: &p.id, name: &p.name }).collect();
+    resolve_target(text, &names).map_err(|e| ToolError::refused(e.to_string()))
 }

@@ -103,3 +103,19 @@ fn the_estimate_takes_no_lock_of_its_own() {
     });
     assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(true), "[ctl:memory_no_lock] the estimate returns");
 }
+
+/// `memory_estimate.target` resolves a unique profile name as `create_job` does (W1-M amendment, item
+/// 7): the answer names the id; an ambiguous name is refused.
+#[test]
+fn memory_estimate_takes_a_unique_profile_name() {
+    let w = world();
+    let conn = |sql: &str| w.state.0.lock().unwrap().execute(sql, []).unwrap();
+    conn("UPDATE server_profiles SET name = 'uni cluster' WHERE id = 'uni'");
+    let by_name = memory_estimate(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, "uni cluster").unwrap();
+    let by_id = memory_estimate(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, "uni").unwrap();
+    assert_eq!(by_name, by_id);
+    assert_eq!(by_name.target, "uni");
+    conn("UPDATE server_profiles SET name = 'uni cluster' WHERE id = 'dark'");
+    let twice = memory_estimate(&w.state, &w.dir.join("meminfo"), &w.dir, HEADER, "uni cluster");
+    assert!(matches!(&twice, Err(ToolError::Refused(m)) if m.contains("2 server profiles")), "{twice:?}");
+}

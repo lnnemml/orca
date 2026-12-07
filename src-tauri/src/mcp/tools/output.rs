@@ -5,8 +5,9 @@
 //!   [`LINE_MAX_BYTES`], and stops at [`OUTPUT_TEXT_BYTES`] bytes of serialised line text. The result
 //!   gives the file's size and where the window began, and `truncated` with the reason when fewer
 //!   lines came back than were asked for.
-//! - **Search** streams the file line by line ([`search_output`], which keeps at most 500 matches
-//!   and counts all of them). One page holds at most [`SEARCH_MAX_MATCHES`] matches with at most
+//! - **Search** streams the file line by line ([`search_output`], which counts every match and keeps
+//!   a window of at most 500 starting at the page's `offset`, so every match is reachable). One page
+//!   holds at most [`SEARCH_MAX_MATCHES`] matches with at most
 //!   [`SEARCH_MAX_CONTEXT`] context lines each side, lines cut to [`LINE_MAX_BYTES`], and stops
 //!   before the matches pass [`OUTPUT_TEXT_BYTES`]; `next_offset` continues.
 //!
@@ -89,11 +90,12 @@ pub enum OutputView {
         query: String,
         /// Every match in the file.
         total_match_count: usize,
-        /// The matches kept for paging (`search_output` keeps the first 500).
+        /// The matches the scan kept from `offset` on (`search_output` keeps a window of at most 500,
+        /// starting at the page's offset), of which the page shows the first.
         kept_match_count: usize,
         offset: usize,
         matches: Vec<MatchView>,
-        /// The next page's offset; `None` when no kept match follows.
+        /// The next page's offset; present iff a match follows the page (`end < total_match_count`).
         next_offset: Option<usize>,
         lines_scanned_count: usize,
     },
@@ -188,6 +190,7 @@ fn search(job_id: &str, path: &Path, req: &OutputRequest) -> Result<OutputView, 
         regex: *regex,
         case_sensitive: *case_sensitive,
         context_lines: context_lines.unwrap_or(0).min(SEARCH_MAX_CONTEXT),
+        skip: offset.unwrap_or(0),
     };
     let SearchResult { matches, total, lines_scanned, .. } = search_output(path, &opts).map_err(|e| match e {
         crate::error::AppError::Backend(why) => ToolError::refused(why),
@@ -199,7 +202,8 @@ fn search(job_id: &str, path: &Path, req: &OutputRequest) -> Result<OutputView, 
 
     let mut page: Vec<MatchView> = Vec::new();
     let mut used = 0usize;
-    for m in matches.iter().skip(offset).take(limit) {
+    // The scan kept matches `offset ..`: the page is the start of that window.
+    for m in matches.iter().take(limit) {
         let view = MatchView {
             line_no: m.line_no,
             line: clip_line(&m.line),
@@ -220,7 +224,7 @@ fn search(job_id: &str, path: &Path, req: &OutputRequest) -> Result<OutputView, 
         total_match_count: total,
         kept_match_count: matches.len(),
         offset,
-        next_offset: (end < matches.len()).then_some(end),
+        next_offset: (!page.is_empty() && end < total).then_some(end),
         matches: page,
         lines_scanned_count: lines_scanned,
     };

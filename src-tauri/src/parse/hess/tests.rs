@@ -309,3 +309,31 @@ fn six_zeros_for_a_diatomic_is_malformed() {
         other => panic!("expected Malformed for 6 zeros at N = 2, got {other:?}"),
     }
 }
+
+/// The `$atoms` mass column, read for the mass-weighted mode cosine: ORCA's standard atomic weights,
+/// in the file's order, checked against the stored element sequence (ADR-027 W1-M rev. 1).
+#[test]
+fn masses_are_the_atoms_mass_column_checked_against_the_elements() {
+    let r = reference(SADDLE_XYZ);
+    let elements: Vec<String> = HessFile::parse(SADDLE_HESS)
+        .verify(&r, &map_of(&r))
+        .unwrap()
+        .atoms()
+        .unwrap()
+        .iter()
+        .map(|a| a.element.clone())
+        .collect();
+    let m = HessFile::parse(SADDLE_HESS).masses_for(&elements).unwrap();
+    assert_eq!(m.len(), 19);
+    for (e, mass) in elements.iter().zip(&m) {
+        let want = match e.as_str() { "C" => 12.011, "H" => 1.008, "O" => 15.999, "S" => 32.06, "N" => 14.007, other => panic!("{other}") };
+        assert_eq!(*mass, want, "{e}");
+    }
+    let mut swapped = elements.clone();
+    swapped.swap(0, 18);
+    assert!(matches!(HessFile::parse(SADDLE_HESS).masses_for(&swapped), Err(ParseError::Malformed { .. })));
+    assert!(HessFile::parse(SADDLE_HESS).masses_for(&elements[..18]).is_err());
+    let zero = SADDLE_HESS.replacen("12.01100", "0.00000", 1);
+    let err = HessFile::parse(&zero).masses_for(&elements).unwrap_err().to_string();
+    assert!(err.contains("not a finite positive number"), "{err}");
+}

@@ -93,7 +93,13 @@ LEFT JOIN `results` — so a child that hasn't parsed yet still appears (with `N
 never dropped). Per child it returns raw facts only: status, DFT electronic energy
 (`results.final_energy_eh`), Gibbs G (`results.free_energy_g_eh`, `None` unless Freq ran),
 `imaginary_count`, whether the input requested Freq, and an `element_mismatch` flag. **No
-weighting in Rust** — one Boltzmann implementation lives in `ensemble.ts`.
+weighting in this command.** The Boltzmann weighting has **two implementations held equal by a
+parity test**: `ensemble.ts` (`deltaEKcal` / `boltzmannWeights`, the panel and this view) and its
+Rust port in `mcp/tools/goat.rs` (`delta_e_kcal` / `boltzmann_weights`, the MCP
+`get_goat_ensemble` read). Both assert against one golden file written by the TS functions on a real
+108-member ensemble (`src-tauri/tests/fixtures/goat/boltzmann_parity.json`;
+`src/scene/ensemble.parity.test.ts`, `goat_tests.rs`), and the Hartree→kcal factor, R and 298.15 K
+are parity-tested against `src/units.ts` / `ensemble.ts` (ADR-027 W1-M amendment, item 5, F3).
 
 **Mode auto-detect (derived, not stored).** A child "intended ΔG" iff its input requested
 `Freq` (`input_requested_freq`, scanning `!` lines). The set is ΔG-mode iff *every* child

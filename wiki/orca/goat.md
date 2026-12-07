@@ -41,6 +41,25 @@ C   1.939391853645...  0.077374061521...  0.243041820526...
 
 - The comment is **`<energy> converged=<bool>`**. Energy is the **leading
   whitespace token**, in **Hartree (Eh)**. **No structure index** in the comment.
+- **The Eh unit is measured (probe 2026-12-06, rule #11):** in all 28 stored xTB-level GOAT dirs
+  (9 `! XTB GOAT`, 19 `! XTB GOAT ALPB(DMF)`), E₀ equals the `output.out` literal
+  `Lowest energy conformer    : <E> Eh` (6 decimals) within 4.6e-7 Eh (ratio 1.0000000), and
+  ΔE = (E_k − E₀) × 627.5094740631 reproduces the "Final ensemble info" table's
+  `Energy (kcal/mol)` column (3 decimals) for every row, max |difference| 0.0005 kcal/mol (the print
+  rounding). Example `c6a2c1b4…`: (−7.5832080456 − −7.5871830108) × 627.5094740631 = 2.4943 against
+  ORCA's 2.494. Members are sorted ascending (lowest first); xyz frame k is ORCA's conformer k (same
+  count, indices 0…n−1). Cross-checks must use the print precision as their tolerance (the comment
+  has 10 decimals). **DFT-level GOAT: UNDETERMINED** (none stored).
+- **The block to stream for a per-call check** (never read `output.out` whole, rule #5): header
+  `^\s*#\s*Final ensemble info\s*#\s*$`; rows (tab-indented)
+  `^\s+(\d+)\s+(-?\d+\.\d+)\s+(\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s*$` = k, ΔE (kcal/mol), degeneracy,
+  % total, % cumulative; terminator and Eh literal `^\s*Lowest energy conformer\s*:\s*(-?\d+\.\d+)\s*Eh`.
+  The per-candidate `FINAL SINGLE POINT ENERGY` lines belong to the iteration optimizations, not
+  to the ensemble.
+- **ORCA's `% total` column is its own Boltzmann population at 298.15 K** (measured 2026-12-06 over
+  the same 28 dirs, 793 rows): weights from the comment energies (627.5094740631 kcal/mol per Eh,
+  R = 1.987204259e-3 kcal/(mol·K), 298.15 K) match it within 0.00498 percentage points (print
+  rounding 0.005). Every `Degen.` value was 1, so how ORCA folds degeneracy in is UNDETERMINED.
 - **Global minimum** (`globalminimum.xyz`) uses a *different* comment: just the
   **energy, no `converged=` flag**. (Its geometry == the ensemble's first frame.)
 
@@ -52,7 +71,8 @@ leaves it `NaN` if it isn't a finite number — it never invents one.
 - n-butane → **5 structures in `finalensemble.xyz`**, **sorted ascending by
   energy** (global minimum first): −13.66513, −13.66418, −13.66104, −13.66041,
   −13.65725 Eh.
-- **The file count ≠ the summary count.** The output log says *"Conformers below
+- **The file count = the table-row count ≠ the summary count** (measured on 28 dirs, e.g. `04aeca22…`: 29 frames, 29 rows, "below 3 kcal/mol: 19").
+  **The file count ≠ the summary count.** The output log says *"Conformers below
   3 kcal/mol: 4"* — but the file holds **5** (the 5th sits at ~4.9 kcal/mol, above
   the 3 kcal/mol window). So trust the file, not the log summary, for how many
   structures you actually get. (Butane has 3 physical conformers — anti + two

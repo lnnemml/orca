@@ -1,4 +1,4 @@
-//! The ten read tools end to end (ADR-027 M2b Part B): registered in the `rmcp` service, served on
+//! The fourteen read tools end to end (ADR-027 M2b Part B; the W1-M amendment's four): registered in the `rmcp` service, served on
 //! `tauri::async_runtime` over the real socket, and read by a raw NDJSON client, so every assertion
 //! is on what the model would receive. The database is a scratch one seeded with the Part A
 //! fixtures (`tools::test_support`); the service reaches it through a recording `DbSource`.
@@ -22,14 +22,20 @@ use crate::mcp::test_db::TestDb;
 use crate::mcp::tools::output::OutputRequest;
 use crate::mcp::tools::test_support::{
     grid_molecule, index_manual, largest_get_job, largest_groups, largest_list_jobs, largest_manual, largest_profiles,
-    largest_search_lines, largest_tail_lines, molecule, output_job, results_json, store_results, JobRow, WATER_COORDS, WATER_INPUT,
+    largest_search_lines, largest_tail_lines, molecule, output_job, results_json, store_results, unitless_numeric_keys, JobRow,
+    WATER_COORDS, WATER_INPUT,
 };
+use crate::mcp::tools::compare_tests::six_hundred_atoms;
+use crate::mcp::tools::goat_tests::{dir as goat_dir, read as goat_read, synthetic as goat_synthetic};
+use crate::mcp::tools::test_support::id36;
+use crate::mcp::tools::mode_tests::{saddle_frequencies, saddle_geometry, SADDLE_HESS};
 use crate::mcp::tools::{ToolError, ECHO_MAX_BYTES, REFUSAL_MAX_BYTES, RESULT_CAP_BYTES};
 
 const SOON: Duration = Duration::from_secs(5);
 
-/// The ten read tools of decision 7.
-const READ_TOOLS: [&str; 10] = [
+/// The fourteen read tools of decision 7 and the W1-M amendment (with `get_grant` and
+/// `wait_for_jobs`, the sixteen reads of `TOOL_KINDS`).
+const READ_TOOLS: [&str; 14] = [
     "list_jobs",
     "get_job",
     "get_results",
@@ -40,6 +46,10 @@ const READ_TOOLS: [&str; 10] = [
     "list_run_targets",
     "memory_estimate",
     "list_groups",
+    "compare_geometry",
+    "get_mode",
+    "list_molecules",
+    "get_goat_ensemble",
 ];
 
 const MEMINFO: &str = "MemTotal:       15988408 kB\nMemFree:         2683044 kB\nMemAvailable:    9000000 kB\n";
@@ -104,6 +114,34 @@ fn small_world(db: &TestDb) {
     output_job(&db.conn, &db.dir, "o", (0..5).map(|i| format!("line {i}")));
     index_manual(&db.conn, &[("contents/RI".into(), "RIJCOSX".into(), vec!["Essential".into()], "The RIJCOSX approximation.".into())]);
     db.conn.execute("INSERT INTO groups (id, name) VALUES ('g', 'study')", []).unwrap();
+    store_saddle(db, "m", SADDLE_INPUT);
+    goat_fixture_job(db, "goat", "c6a2c1b4");
+}
+
+/// An input whose `!` line is a plain OptTS + Freq (inside the measured `.hess` frame).
+const SADDLE_INPUT: &str = "! r2SCAN-3c OptTS Freq\n* xyz 0 1\nH 0 0 0\n*\n";
+
+/// Job `id`: the real saddle (19 atoms, mode 6 imaginary) as `parse_and_store` stores it — the
+/// verified `.hess` frequencies and the final geometry — with `input.hess` in its directory.
+fn store_saddle(db: &TestDb, id: &str, input: &str) {
+    let dir = db.dir.join("jobs").join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("input.hess"), SADDLE_HESS).unwrap();
+    JobRow { input, job_dir: dir.to_str(), ..JobRow::new(id) }.insert(&db.conn);
+    let mut v = results_json(0, 0, 0, 0, "Å");
+    v["frequencies"] = serde_json::to_value(saddle_frequencies()).unwrap();
+    v["final_geometry"] = serde_json::to_value(saddle_geometry()).unwrap();
+    v["scan"] = Value::Null;
+    v["neb"] = Value::Null;
+    store_results(&db.conn, id, &v);
+}
+
+/// Job `id`: a finished GOAT job whose directory is the real fixture `tests/fixtures/goat/<id8>/`
+/// (read only).
+fn goat_fixture_job(db: &TestDb, id: &str, id8: &str) {
+    let dir = goat_dir(id8);
+    let input = goat_read(id8, "input.inp");
+    JobRow { input: &input, status: "completed", job_dir: dir.to_str(), ..JobRow::new(id) }.insert(&db.conn);
 }
 
 /// One valid call of each tool on [`small_world`].
@@ -119,11 +157,42 @@ fn small_calls() -> Vec<(&'static str, Value)> {
         ("list_run_targets", json!({})),
         ("memory_estimate", json!({ "header": "! wB97X-3c Opt\n", "target": "local" })),
         ("list_groups", json!({})),
+        ("compare_geometry", json!({ "a": "molecule:water", "b": "molecule:water" })),
+        ("get_mode", json!({ "source": "job:m", "mode_index": 6 })),
+        ("list_molecules", json!({})),
+        ("get_goat_ensemble", json!({ "job_id": "goat" })),
     ]
 }
 
 fn json_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))
+}
+
+/// Whether JSON `text` has whitespace outside its string literals (escapes inside strings honoured).
+fn whitespace_outside_strings(text: &str) -> bool {
+    let (mut in_string, mut escaped) = (false, false);
+    for ch in text.chars() {
+        if in_string {
+            match (escaped, ch) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+        } else if ch == '"' {
+            in_string = true;
+        } else if ch.is_whitespace() {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn the_compactness_check_reads_strings() {
+    assert!(!whitespace_outside_strings(r#"{"a":"x y\" z","b":[1,2]}"#));
+    assert!(whitespace_outside_strings("{\"a\": 1}"));
+    assert!(whitespace_outside_strings("{\n\"a\":1}"));
 }
 
 /// The longest run of `c` in `text`.
@@ -133,12 +202,12 @@ fn longest_run(text: &str, c: char) -> usize {
 
 // ----- registration -----
 
-/// `tools/list` lists `get_grant` and exactly the ten read tools; each description carries the
+/// `tools/list` lists `get_grant` and exactly the fourteen read tools; each description carries the
 /// recovery sentence, and the descriptions state what the brief requires. NEGATIVE CONTROLS: a tool
 /// left out of the registration (`ctl:registered`) or a description without the sentence
 /// (`ctl:recovery`) → red.
 #[test]
-fn the_ten_read_tools_are_listed_with_the_recovery_sentence() {
+fn the_read_tools_are_listed_with_the_recovery_sentence() {
     let s = served("rt-list", |_| {});
     let mut c = s.client();
     c.request(2, "tools/list", json!({}));
@@ -164,6 +233,16 @@ fn the_ten_read_tools_are_listed_with_the_recovery_sentence() {
     assert!(get_job.contains("rebuilt from the parsed input") && get_job.contains("values outside the display allowlist are not shown"));
     assert!(description("read_output").contains("bounded tail or search"));
     assert!(description("measure").contains("(Å)") && description("get_results").contains("(Eh)"));
+    // The W1-M reads name their units, their caps and their refusals (ADR-027 W1-M amendment, item 8).
+    let compare = description("compare_geometry");
+    assert!(compare.contains("rmsd_ang") && compare.contains("Å") && compare.contains("at most 600") && compare.contains("0-based"));
+    let mode = description("get_mode");
+    assert!(mode.contains("frequency_cm1") && mode.contains("mass-weighted") && mode.contains("NEB or UseSym") && mode.contains("zero mode is refused"));
+    let goat = description("get_goat_ensemble");
+    assert!(goat.contains("energy_eh") && goat.contains("delta_e_kcal_mol") && goat.contains("298.15 K") && goat.contains("refused"));
+    assert!(description("list_molecules").contains("reagents included") && description("list_molecules").contains("at most 80"));
+    assert!(description("list_groups").contains("name_equals") && description("get_results").contains("imaginary_mode_indices"));
+    assert!(description("memory_estimate").contains("profile name"));
 }
 
 /// The sentence of `description` that defines `field` (from `field:` to the first `). ` after it).
@@ -239,6 +318,11 @@ fn the_schemas_bound_strings_and_integers() {
     assert_eq!(prop("search_manual", "query")["maxLength"], json!(500));
     assert_eq!(prop("memory_estimate", "header")["maxLength"], json!(20000));
     assert_eq!(prop("list_groups", "limit")["maximum"], json!(100));
+    assert_eq!(prop("list_groups", "name_equals")["maxLength"], json!(200));
+    assert_eq!(prop("compare_geometry", "atoms")["maxItems"], json!(600));
+    assert_eq!(prop("get_mode", "groups")["maxItems"], json!(20));
+    assert_eq!(prop("list_molecules", "limit")["maximum"], json!(80));
+    assert_eq!(prop("get_goat_ensemble", "limit")["maximum"], json!(200));
 }
 
 // ----- size, as the client receives it -----
@@ -260,6 +344,7 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
         largest_manual(&db.conn);
         largest_profiles(&db.conn);
         largest_groups(&db.conn);
+        largest_w1m(db);
     });
     let mut c = s.client();
     let calls: Vec<(&str, Value, &str)> = vec![
@@ -274,6 +359,16 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
         ("list_run_targets", json!({}), "/profiles_truncated"),
         ("memory_estimate", json!({ "header": "! wB97X-3c CPCM(DMF) Opt Freq\n%pal nprocs 8 end\n", "target": "local" }), ""),
         ("list_groups", json!({ "limit": 100 }), ""),
+        ("compare_geometry", json!({ "a": format!("molecule:{}", id36("cmp-a")), "b": format!("molecule:{}", id36("cmp-b")) }), ""),
+        (
+            "get_mode",
+            json!({ "source": format!("job:{}", id36("mode150")), "mode_index": 6, "include_vector": true,
+                    "groups": (0..20).map(|g| (g * 7..g * 7 + 7).collect::<Vec<usize>>()).collect::<Vec<_>>(),
+                    "compare_to": { "source": format!("job:{}", id36("mode150")), "mode_index": 6 } }),
+            "",
+        ),
+        ("list_molecules", json!({ "limit": 80 }), "/molecules/0/name_truncated"),
+        ("get_goat_ensemble", json!({ "job_id": id36("goat240") }), "/method_level_truncated"),
     ];
     let mut seen: Vec<&str> = Vec::new();
     for (i, (name, args, flag)) in calls.into_iter().enumerate() {
@@ -293,6 +388,85 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
     let (refused, is_error) = c.call_and_wait(41, "get_geometry", json!({ "source": "molecule:over" }));
     assert!(is_error && refused.contains("601 atoms") && refused.contains("measure"), "{refused}");
     assert!(refused.len() <= REFUSAL_MAX_BYTES);
+}
+
+/// The W1-M reads at their caps, with 36-character ids as the app mints them: the four compare lists
+/// full at 600 atoms, a 150-atom mode (the vector, 20 groups and a `compare_to`), 100 molecules with
+/// escape-heavy names (80 a page), and a 240-member ensemble (200 a page) with a long method level.
+fn largest_w1m(db: &TestDb) {
+    let xyz = |atoms: &[crate::mcp::classify::SourceAtom]| -> String {
+        let mut t = format!("{}\ncompare\n", atoms.len());
+        for a in atoms {
+            t.push_str(&format!("{} {:.8} {:.8} {:.8}\n", a.element, a.x_ang, a.y_ang, a.z_ang));
+        }
+        t
+    };
+    let (a, b) = six_hundred_atoms();
+    molecule(&db.conn, &id36("cmp-a"), &xyz(&a), 0, 1);
+    molecule(&db.conn, &id36("cmp-b"), &xyz(&b), 0, 1);
+
+    // A 150-atom job with two orthogonal vibrational modes, its `.hess` masses in its directory.
+    let atoms = 150;
+    let n = 3 * atoms;
+    let raw: Vec<f64> = (0..n).map(|r| if r % 2 == 0 { 1.0 } else { -1.0 } * (0.5 + ((r * 7919) % 1000) as f64 / 1000.0)).collect();
+    let norm = raw.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let u: Vec<f64> = raw.iter().map(|x| x / norm).collect();
+    let mut w: Vec<f64> = (0..n).map(|r| if r == 0 { 1.0 } else { 0.0 }).collect();
+    for r in 0..n {
+        w[r] -= u[0] * u[r];
+    }
+    let wn = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut modes = vec![0.0; n * n];
+    for r in 0..n {
+        modes[r * n + 6] = u[r];
+        modes[r * n + 7] = w[r] / wn;
+    }
+    let mut freqs = vec![0.0; n];
+    freqs[6] = -1234.567891;
+    freqs[7] = 345.678912;
+    let geometry: Vec<[f64; 3]> = (0..atoms).map(|i| [(i % 10) as f64 * 1.537, ((i / 10) % 5) as f64 * 1.541, (i / 50) as f64 * 1.529]).collect();
+    let id = id36("mode150");
+    let dir = db.dir.join("jobs").join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut hess = format!("$atoms\n{atoms}\n");
+    for p in &geometry {
+        hess.push_str(&format!(" C     12.01100     {:.6} {:.6} {:.6}\n", p[0] * 1.8897, p[1] * 1.8897, p[2] * 1.8897));
+    }
+    std::fs::write(dir.join("input.hess"), hess).unwrap();
+    JobRow { input: SADDLE_INPUT, job_dir: dir.to_str(), ..JobRow::new(&id) }.insert(&db.conn);
+    let mut v = results_json(0, 0, 0, 0, "Å");
+    v["frequencies"] = json!({
+        "elements": vec!["C"; atoms], "frequencies_cm": freqs, "imaginary_count": 1, "zero_count": 6, "is_linear": false,
+        "ir_intensity_km_mol": vec![0.0; n], "n_modes": n, "normal_modes": modes, "temperature_k": null, "scale_factor": null,
+        "unknown_sections": []
+    });
+    v["final_geometry"] = json!({ "elements": vec!["C"; atoms], "xyz_angstrom": geometry });
+    v["scan"] = Value::Null;
+    v["neb"] = Value::Null;
+    store_results(&db.conn, &id, &v);
+
+    let mut big = String::from("200\nbig\n");
+    let elements = ["C", "H", "N", "O", "F", "P", "S", "Cl", "Br", "Si", "B", "Se", "Na", "K", "Li", "Mg"];
+    for i in 0..200 {
+        big.push_str(&format!("{} {} 0 0\n", elements[i % elements.len()], i as f64 * 1.5));
+    }
+    for i in 0..100 {
+        db.conn
+            .execute(
+                "INSERT INTO molecules (id, name, xyz, is_reagent, created_at) VALUES (?1, ?2, ?3, 1, '2099-01-01 00:00:00')",
+                rusqlite::params![id36(&format!("mol{i}")), "\"\\\u{1}".repeat(400), big],
+            )
+            .unwrap();
+    }
+
+    let (ens, out) = goat_synthetic(240);
+    let id = id36("goat240");
+    let dir = db.dir.join("jobs").join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("input.finalensemble.xyz"), ens).unwrap();
+    std::fs::write(dir.join("output.out"), out).unwrap();
+    let input = format!("! XTB GOAT ALPB(DMF) {}\n* xyz 0 1\nC 0 0 0\n*\n", "TightOpt ".repeat(20));
+    JobRow { input: &input, status: "completed", job_dir: dir.to_str(), ..JobRow::new(&id) }.insert(&db.conn);
 }
 
 // ----- the coordinate guard, as the client receives it -----
@@ -462,10 +636,11 @@ fn database_work_runs_on_the_blocking_pool_never_an_async_worker() {
 
 /// Every tool's answer reaches the client as `respond` writes it: compact JSON. A tool that built its
 /// own reply (pretty JSON, no cap re-check) would skip the post-condition the size test relies on.
-/// The observable: the served text is as long as its own compact re-serialisation (`serde_json`
-/// without `preserve_order` sorts keys, which changes the order and not the length; indentation and
-/// newlines change the length). NEGATIVE CONTROL (`ctl:respond`): `list_groups` replies with pretty
-/// JSON instead of `respond` → red.
+/// The observable: the served text has no whitespace outside its string literals (compact JSON).
+/// Until W1-M this compared the text's length with its own re-serialisation; `get_mode`'s unrounded
+/// shares broke that, because `serde_json` without `float_roundtrip` may parse a float one ulp off and
+/// re-print it longer — a property of the parser, not of the reply. NEGATIVE CONTROL (`ctl:respond`):
+/// `list_groups` replies with pretty JSON instead of `respond` → red.
 #[test]
 fn every_tool_answers_through_respond() {
     let s = served("rt-respond", small_world);
@@ -476,8 +651,7 @@ fn every_tool_answers_through_respond() {
         assert!(!is_error, "{name}: {text}");
         let value = json_of(&text);
         assert!(value.as_object().is_some_and(|o| !o.is_empty()), "{name}: a non-empty object, so indentation would show: {text}");
-        let compact = serde_json::to_string(&value).unwrap();
-        assert_eq!(text.len(), compact.len(), "[ctl:respond] {name} is not served as compact JSON: {}", &text[..text.len().min(120)]);
+        assert!(!whitespace_outside_strings(&text), "[ctl:respond] {name} is not served as compact JSON: {}", &text[..text.len().min(120)]);
         seen.push(name);
     }
     assert_eq!(seen, READ_TOOLS, "every read tool was checked");
@@ -560,4 +734,164 @@ fn a_fifth_concurrent_call_of_any_tool_is_refused_busy() {
     let not_busy: Vec<&str> = refused.iter().filter(|(_, busy)| !busy).map(|(name, _)| *name).collect();
     assert!(not_busy.is_empty(), "[ctl:permit_skipped] a fifth call was not refused busy: {not_busy:?}");
     assert!(eventually(SOON, || conn.in_flight() == 0), "every permit returned");
+}
+
+// ----- the W1-M reads and changed rows, as the client receives them -----
+
+/// `get_results` lists the imaginary modes' indices, zipped with their frequencies (the most negative
+/// first), so `get_mode` is never given a guessed index. NEGATIVE CONTROL (`ctl:results_mode_indices`):
+/// drop `imaginary_mode_indices` from `FrequencySummary` → red.
+#[test]
+fn get_results_lists_the_imaginary_mode_indices() {
+    let s = served("rt-imag", |db| {
+        small_world(db);
+        JobRow::new("r3").insert(&db.conn);
+        store_results(&db.conn, "r3", &results_json(0, 0, 3, 0, "Å"));
+    });
+    let mut c = s.client();
+    let (text, is_error) = c.call_and_wait(2, "get_results", json!({ "job_id": "r3" }));
+    assert!(!is_error, "{text}");
+    let f = &json_of(&text)["frequencies"];
+    assert_eq!(f["imaginary_mode_indices"], json!([2, 1, 0]), "[ctl:results_mode_indices] {f}");
+    assert_eq!(f["imaginary_freqs_cm1"], json!([-102.0, -101.0, -100.0]));
+    let (text, _) = c.call_and_wait(3, "get_results", json!({ "job_id": "m" }));
+    assert_eq!(json_of(&text)["frequencies"]["imaginary_mode_indices"], json!([6]), "the saddle's imaginary mode");
+}
+
+/// `get_mode` end to end on the real saddle: the result walks clean with the vector (LOW-2: the
+/// `displacement` key allowlisted, ADR item 8); `compare_to` the same job gives mass-weighted |cos| 1,
+/// with the masses read from the job's `input.hess`; a job without `input.hess` and an NEB job are
+/// refused by name. NEGATIVE CONTROL (`ctl:get_mode_hess`): `hess_masses` returning `Ok(None)` (no
+/// `.hess` read) → the comparison is refused, red.
+#[test]
+fn get_mode_reads_the_hess_masses_and_refuses_by_name() {
+    let s = served("rt-mode", |db| {
+        small_world(db);
+        store_saddle(db, "neb", "! r2SCAN-3c NEB-TS Freq\n* xyz 0 1\nH 0 0 0\n*\n");
+        store_saddle(db, "nohess", SADDLE_INPUT);
+        std::fs::remove_file(db.dir.join("jobs").join("nohess").join("input.hess")).unwrap();
+        JobRow::new("nofreq").insert(&db.conn);
+        let mut v = results_json(0, 0, 0, 0, "Å");
+        v["frequencies"] = Value::Null;
+        store_results(&db.conn, "nofreq", &v);
+    });
+    let mut c = s.client();
+    let (text, is_error) = c.call_and_wait(2, "get_mode", json!({ "source": "job:m", "mode_index": 6, "include_vector": true, "groups": [[0, 1, 2]] }));
+    assert!(!is_error, "{text}");
+    let v = json_of(&text);
+    assert_eq!((v["source"].clone(), v["mode_index"].clone(), v["atom_count"].clone()), (json!("job:m"), json!(6), json!(19)));
+    assert_eq!(v["displacement"].as_array().unwrap().len(), 19);
+    assert_eq!(unitless_numeric_keys(&v, &["share", "omitted_share", "displacement"]), Vec::<String>::new(), "[LOW-2] {text}");
+
+    let (text, is_error) =
+        c.call_and_wait(3, "get_mode", json!({ "source": "job:m", "mode_index": 6, "compare_to": { "source": "job:m", "mode_index": 6 } }));
+    assert!(!is_error, "[ctl:get_mode_hess] {text}");
+    let v = json_of(&text);
+    let cos = v["compare_to"]["abs_cos"].as_f64().unwrap();
+    assert!((cos - 1.0).abs() < 1e-9, "{cos}");
+    assert_eq!(v["compare_to"]["source"], json!("job:m"));
+    assert_eq!(unitless_numeric_keys(&v, &["share", "omitted_share", "abs_cos", "share_on_atoms"]), Vec::<String>::new(), "{text}");
+    let (other, _) =
+        c.call_and_wait(4, "get_mode", json!({ "source": "job:m", "mode_index": 6, "compare_to": { "source": "job:m", "mode_index": 7 } }));
+    assert!(json_of(&other)["compare_to"]["abs_cos"].as_f64().unwrap() < 1e-6, "mass-weighted modes are orthogonal: {other}");
+
+    let refusals = [
+        (json!({ "source": "job:m", "mode_index": 6, "compare_to": { "source": "job:nohess", "mode_index": 6 } }), "second job has no .hess masses"),
+        (json!({ "source": "job:m", "mode_index": 6, "compare_to": { "source": "job:neb", "mode_index": 6 } }), "an NEB job"),
+        (json!({ "source": "job:m", "mode_index": 3 }), "frequency 0"),
+        (json!({ "source": "molecule:water", "mode_index": 6 }), "job:<id> source"),
+        (json!({ "source": "job:w", "mode_index": 6 }), "no parsed results"),
+        (json!({ "source": "job:nofreq", "mode_index": 6 }), "no normal modes"),
+        (json!({ "source": "job:r", "mode_index": 6 }), "do not check"),
+    ];
+    for (i, (args, why)) in refusals.into_iter().enumerate() {
+        let (text, is_error) = c.call_and_wait(10 + i as u64, "get_mode", args);
+        assert!(is_error && text.contains(why), "{why}: {text}");
+    }
+}
+
+/// `compare_geometry` end to end: a stretched O–H is a broken bond between two stored molecules, and a
+/// source above 600 atoms compares through `atoms` (the cap counts compared atoms, not the source).
+/// NEGATIVE CONTROL (`ctl:compare_tool_source_cap`): read the sources through `get_geometry` (its
+/// 600-atom whole-source cap) → the 601-atom source is refused, red.
+#[test]
+fn compare_geometry_reports_changed_bonds_and_compares_a_large_source_through_atoms() {
+    let s = served("rt-compare", |db| {
+        molecule(&db.conn, "water", WATER_XYZ, 0, 1);
+        molecule(&db.conn, "stretched", "3\nw\nO 0.0 0.0 0.117790\nH 0.0 1.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n", 0, 1);
+        grid_molecule(&db.conn, "over", 601);
+    });
+    let mut c = s.client();
+    let (text, is_error) = c.call_and_wait(2, "compare_geometry", json!({ "a": "molecule:water", "b": "molecule:stretched" }));
+    assert!(!is_error, "{text}");
+    let v = json_of(&text);
+    assert_eq!((v["a"].clone(), v["bonds_broken_count"].clone(), v["bonds_broken"][0]["atom_b_index"].clone()), (json!("molecule:water"), json!(1), json!(1)));
+    assert_eq!(unitless_numeric_keys(&v, &[]), Vec::<String>::new(), "{text}");
+    let first_600: Vec<usize> = (0..600).collect();
+    let (text, is_error) = c.call_and_wait(3, "compare_geometry", json!({ "a": "molecule:over", "b": "molecule:over", "atoms": first_600 }));
+    assert!(!is_error, "[ctl:compare_tool_source_cap] {text}");
+    assert_eq!(json_of(&text)["atom_count"], json!(600));
+    let (text, is_error) = c.call_and_wait(4, "compare_geometry", json!({ "a": "molecule:over", "b": "molecule:over" }));
+    assert!(is_error && text.contains("601 atoms compared"), "{text}");
+}
+
+/// `get_goat_ensemble` end to end on the real 108-member dir; member `k` is the frame
+/// `job:<id>/goat:<k>` resolves (the parity of item 5); an unfinished job and a non-GOAT job are
+/// refused. NEGATIVE CONTROL (`ctl:goat_terminal`): drop the terminal-success check in `goat_job_conn` →
+/// the running job is served, red.
+#[test]
+fn get_goat_ensemble_serves_the_checked_ensemble_with_the_resolvers_indices() {
+    let s = served("rt-goat", |db| {
+        goat_fixture_job(db, "g", "26716472");
+        let dir = goat_dir("26716472");
+        JobRow { input: "! XTB GOAT\n", status: "running", job_dir: dir.to_str(), ..JobRow::new("busy") }.insert(&db.conn);
+        JobRow { input: WATER_INPUT, status: "completed", job_dir: dir.to_str(), ..JobRow::new("opt") }.insert(&db.conn);
+    });
+    let mut c = s.client();
+    let (text, is_error) = c.call_and_wait(2, "get_goat_ensemble", json!({ "job_id": "g", "limit": 200 }));
+    assert!(!is_error, "{text}");
+    let v = json_of(&text);
+    assert_eq!((v["member_count"].clone(), v["population_check"].clone()), (json!(108), json!("matched_orca_percent_total")));
+    let members = v["members"].as_array().unwrap();
+    let frames = crate::parse::xyz::XyzFile::parse(&goat_read("26716472", "input.finalensemble.xyz")).unwrap().frames_witness();
+    for k in [0usize, 54, 107] {
+        assert_eq!(members[k]["member_index"], json!(k));
+        let (text, is_error) = c.call_and_wait(10 + k as u64, "get_geometry", json!({ "source": format!("job:g/goat:{k}") }));
+        assert!(!is_error, "{text}");
+        let xyz = json_of(&text)["xyz_ang"].as_str().unwrap().to_string();
+        let first = xyz.lines().nth(2).unwrap().split_whitespace().skip(1).map(|t| t.parse::<f64>().unwrap()).collect::<Vec<_>>();
+        assert!((0..3).all(|i| (first[i] - frames[k].1[0][i]).abs() < 1e-8), "member {k} is frame {k}: {first:?}");
+    }
+    assert_eq!(
+        unitless_numeric_keys(&v, &["boltzmann_weight_electronic", "offset", "limit", "next_offset"]),
+        Vec::<String>::new()
+    );
+    for (id, why) in [("busy", "not ended in success"), ("opt", "no GOAT keyword"), ("nope", "does not exist")] {
+        let (text, is_error) = c.call_and_wait(50, "get_goat_ensemble", json!({ "job_id": id }));
+        assert!(is_error && text.contains(why), "[ctl:goat_terminal] {id}: {text}");
+    }
+}
+
+/// `list_molecules` end to end lists the reagent beside the user's molecule, and `list_groups`
+/// filters by `name_equals` (exact) and `name_contains` (substring), counting the matches. NEGATIVE
+/// CONTROL (`ctl:groups_name_equals`): `name_equals` matched as a substring → `study 2` is counted
+/// as a duplicate of `study`, red.
+#[test]
+fn list_molecules_includes_reagents_and_list_groups_filters_by_name() {
+    let s = served("rt-names", |db| {
+        molecule(&db.conn, "water", WATER_XYZ, 0, 1);
+        db.conn.execute("INSERT INTO molecules (id, name, xyz, charge, is_reagent) VALUES ('k', 'KOtBu', '1\nK\nK 0 0 0\n', 1, 1)", []).unwrap();
+        db.conn.execute_batch("INSERT INTO groups (id, name) VALUES ('g1', 'study'), ('g2', 'study 2'), ('g3', 'Study'), ('g4', 'study');").unwrap();
+    });
+    let mut c = s.client();
+    let (text, is_error) = c.call_and_wait(2, "list_molecules", json!({}));
+    assert!(!is_error, "{text}");
+    let v = json_of(&text);
+    let reagent = v["molecules"].as_array().unwrap().iter().find(|m| m["id"] == "k").cloned();
+    assert_eq!(reagent.map(|m| (m["is_reagent"].clone(), m["formula"].clone())), Some((json!(true), json!("K"))), "[ctl:molecules_reagents] {text}");
+    let (text, _) = c.call_and_wait(3, "list_groups", json!({ "name_equals": "study" }));
+    let v = json_of(&text);
+    assert_eq!((v["total_count"].clone(), v["groups"].as_array().unwrap().len()), (json!(2), 2), "[ctl:groups_name_equals] {text}");
+    let (text, _) = c.call_and_wait(4, "list_groups", json!({ "name_contains": "STUDY" }));
+    assert_eq!(json_of(&text)["total_count"], json!(4), "{text}");
 }

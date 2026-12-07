@@ -156,3 +156,22 @@ fn the_console_window_bounds_the_bytes_read() {
     assert!(w.bytes_read <= TAIL_LINES_MAX_BYTES, "[ctl:output_bytes_read] {} bytes read", w.bytes_read);
     assert_eq!(w.lines.last().map(|l| &l[..6]), Some("149999"));
 }
+
+/// A page past the 500th match is reachable: with 700 matches, offset 640 gives matches 641–660 and
+/// `next_offset` 660; the last page has none. NEGATIVE CONTROL (`ctl:read_output_skip`): pass `skip: 0`
+/// to the scan (the old first-500 window) → offset 640 lies past the kept matches, the page is
+/// empty, red.
+#[test]
+fn a_search_page_past_the_500th_match_is_reachable() {
+    let db = TestDb::new("tools-output-search-skip");
+    job_with_output(&db, "s", (1..=700).map(|i| format!("HIT {i}")));
+    let OutputView::Search { matches, next_offset, total_match_count, kept_match_count, offset, .. } =
+        read(&db, "s", &search("HIT", 0, Some(640), Some(20))).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(matches.first().map(|m| m.line.as_str()), Some("HIT 641"), "[ctl:read_output_skip]");
+    assert_eq!((matches.len(), next_offset, total_match_count, kept_match_count, offset), (20, Some(660), 700, 60, 640));
+    let OutputView::Search { matches, next_offset, .. } = read(&db, "s", &search("HIT", 0, Some(690), Some(20))).unwrap() else { panic!() };
+    assert_eq!((matches.len(), matches[9].line.as_str(), next_offset), (10, "HIT 700", None));
+}

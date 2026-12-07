@@ -168,6 +168,14 @@ impl XyzFile {
         Some(self.frames.first()?.comment.as_str())
     }
 
+    /// Every frame's raw comment line in **file order** — a witness read like
+    /// [`Self::first_frame_comment`], for a reader with its own comment convention: GOAT's
+    /// `<energy> converged=<bool>` (`mcp/tools/goat.rs`, `wiki/orca/goat.md`). Frame `k` here is
+    /// frame `k` of [`Self::frames_witness`], the one `job:<id>/goat:<k>` resolves.
+    pub fn frame_comments(&self) -> Vec<&str> {
+        self.frames.iter().map(|f| f.comment.as_str()).collect()
+    }
+
     /// Every frame's `(elements, Å coords, comment energy)` in **file order** — the
     /// multi-frame witness sibling of [`Self::first_frame`] + [`Self::first_frame_energy`],
     /// read on the **unverified** handle on purpose. NEB MEP band images

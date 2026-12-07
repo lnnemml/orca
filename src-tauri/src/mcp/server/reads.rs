@@ -1,7 +1,7 @@
 //! The read count (ADR-027 M4 amendment, item 2): which tool calls are reads, each connection's
 //! counters, and the lifecycle-level ledger that keeps a total since app start.
 //!
-//! - **What counts.** A call `call_tool` admits — after its permit is taken — to one of the twelve
+//! - **What counts.** A call `call_tool` admits — after its permit is taken — to one of the sixteen
 //!   read tools of [`TOOL_KINDS`]. A call that then fails argument parsing still counts. A busy
 //!   refusal (no permit), an unknown tool and a write tool never count. One table classifies every
 //!   tool; `reads_tests` pins it equal to the service's tool list, so a new tool cannot go
@@ -38,9 +38,9 @@ pub enum ToolKind {
     Write,
 }
 
-/// Every tool the service lists, classified (decision 7). The read tools come first, in the order
-/// of [`ReadCounts`]'s per-tool counters.
-pub const TOOL_KINDS: [(&str, ToolKind); 15] = [
+/// Every tool the service lists, classified (decision 7; the W1-M amendment adds four reads). The read
+/// tools come first, in the order of [`ReadCounts`]'s per-tool counters.
+pub const TOOL_KINDS: [(&str, ToolKind); 19] = [
     ("get_grant", ToolKind::Read),
     ("list_jobs", ToolKind::Read),
     ("get_job", ToolKind::Read),
@@ -53,13 +53,18 @@ pub const TOOL_KINDS: [(&str, ToolKind); 15] = [
     ("memory_estimate", ToolKind::Read),
     ("list_groups", ToolKind::Read),
     ("wait_for_jobs", ToolKind::Read),
+    // ADR-027 W1-M amendment: four reads, in the read slots (sixteen reads, nineteen tools).
+    ("compare_geometry", ToolKind::Read),
+    ("get_mode", ToolKind::Read),
+    ("list_molecules", ToolKind::Read),
+    ("get_goat_ensemble", ToolKind::Read),
     ("create_job", ToolKind::Write),
     ("cancel_job", ToolKind::Write),
     ("create_group", ToolKind::Write),
 ];
 
 /// How many read tools [`TOOL_KINDS`] lists (its first entries).
-pub const READ_TOOL_COUNT: usize = 12;
+pub const READ_TOOL_COUNT: usize = 16;
 
 /// The kind of `tool`, or `None` for a tool the table does not know.
 pub fn kind_of(tool: &str) -> Option<ToolKind> {

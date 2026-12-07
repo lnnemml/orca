@@ -181,7 +181,13 @@ is `Malformed` and the error names N and the expected set; `is_linear` is true f
 a single atom** (3 zeros), matching ORCA's own `&isLinear true` in the K⁺ job's `.property.txt`
 (N ≥ 2 unchanged); `$normal_modes` is
 **Cartesian** (unit-3.6 gate — see `parse-sources.md`), consumed as-is with **no ÷√m**;
-`$ir_spectrum` intensity is column 2 (km/mol); `$hessian` and `$dipole_derivatives` have
+`$ir_spectrum` intensity is column 2 (km/mol); the `$atoms` **mass** column is kept on each
+`HessAtom` (`mass_amu`, `NaN` when it does not parse — the row is not dropped): it equals the IUPAC
+standard atomic weights (C 12.011, H 1.008, O 15.999; `probes/mode_amplitude.py`), and its one
+consumer, the MCP `get_mode` mass-weighted cosine, needs ratios only. `HessFile::masses_for(elements)`
+is a witness read on the unverified handle, from the size-capped file at call time, with its own
+post-conditions: one mass per atom, each finite and > 0, the `$atoms` element sequence equal to the
+stored, already-verified `frequencies.elements`. `$hessian` and `$dipole_derivatives` have
 UNDETERMINED units and are **recognized but not read**, so no value is shown with a unit taken on
 faith.
 
@@ -193,7 +199,11 @@ faith.
   on `.xyz`, so the frame energy is parsed to `Option<f64>`. Post-conditions: natom constant across
   frames, element order per **frame** == reference, ≥ 1 frame, first-frame geometry. Frames are opt
   cycles, **never** "scan points" (26 for a 6-point scan). `.allxyz` / `.relaxscan*.dat` are
-  Phase 4.5 and not fed here.
+  Phase 4.5 and not fed here. Witness reads on the unverified handle: `first_frame`,
+  `first_frame_energy`, `first_frame_comment`, `frames_witness` and `frame_comments` (every frame's
+  raw comment in file order, for a reader with its own comment convention — the MCP
+  `get_goat_ensemble` core reads GOAT's `<Eh> converged=<bool>` through it, so its member k is the
+  frame k `job:<id>/goat:<k>` resolves).
 - **`orca_2json`** splits into two things kept apart:
   - **The spawn** (`crate::orca_json`, a top-level module, *not* under `parse/`) — process
     orchestration, so Rust owns it (ADR-009). The ORCA path comes from **settings** (rule #7, not
@@ -330,7 +340,9 @@ post-condition against the input `* xyz` (N atoms, built by `results::input_refe
    ×10) is the named `SoluteScaleMismatch`;
 4. every solvent row's nearest neighbour (over the whole cluster) at a distance / (sum of the two
    Cordero covalent radii, `elements::covalent_radius_angstrom` — a main-group table equal to
-   `src/scene/covalent-radii.ts`, pinned by a parity test that reads the TS file) within [0.6, 1.3],
+   `src/scene/covalent-radii.ts`, pinned by a parity test that reads the TS file; bond perception for
+   the MCP `compare_geometry` uses a separate full-table `elements::perception_radius_angstrom`, so
+   this check's table and band are untouched) within [0.6, 1.3],
    else the named `SolventBondLengths`. Rows whose element, or whose neighbour's, is not in the table
    are skipped. Measured over the 12 local jobs: 0.857–1.036 correct, 1.620–1.958 with the conversion
    skipped, 0.454–0.548 for a spurious ×0.529. This is the unit guard for a solute too small for

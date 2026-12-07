@@ -15,11 +15,11 @@ fn groups_page_in_creation_order_with_their_parents() {
                 ('c', 'tss', 'a', '2026-11-20 10:00:02');",
         )
         .unwrap();
-    let p = list_groups(&db.conn, None, Some(2)).unwrap();
+    let p = list_groups(&db.conn, None, None, None, Some(2)).unwrap();
     assert_eq!(p.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     assert_eq!((p.total_count, p.next_offset), (3, Some(2)));
     assert_eq!(p.groups[1].parent_id.as_deref(), Some("a"));
-    let rest = list_groups(&db.conn, p.next_offset, Some(2)).unwrap();
+    let rest = list_groups(&db.conn, None, None, p.next_offset, Some(2)).unwrap();
     assert_eq!((rest.groups.len(), rest.groups[0].id.as_str(), rest.next_offset), (1, "c", None));
 }
 
@@ -29,7 +29,7 @@ fn groups_page_in_creation_order_with_their_parents() {
 fn the_largest_list_groups_page_fits_under_the_cap() {
     let db = TestDb::new("tools-groups-big");
     largest_groups(&db.conn);
-    let p = list_groups(&db.conn, None, Some(1_000)).expect("[ctl:groups_cap] the largest page is served");
+    let p = list_groups(&db.conn, None, None, None, Some(1_000)).expect("[ctl:groups_cap] the largest page is served");
     assert_fits(&p, "[ctl:groups_cap]");
     assert_eq!((p.groups.len(), p.limit), (GROUPS_MAX, GROUPS_MAX), "[ctl:groups_cap]");
     assert!(p.groups[1].name.len() <= GROUP_NAME_MAX_BYTES && p.groups[1].name_truncated);

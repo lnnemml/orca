@@ -12,7 +12,7 @@
 //! - [`listener`] accepts: the `SO_PEERCRED` check, the 4 connection slots, the per-start registry.
 //! - [`service`] is the `rmcp` service of one connection: the 4-permit request cap, the `closed`
 //!   flag, `get_grant`, the recovery sentence, and the bound on every tool error's text.
-//! - [`read_tools`] registers the ten read tools (M2b) in that service, over the cores in
+//! - [`read_tools`] registers the fourteen read tools (M2b; W1-M) in that service, over the cores in
 //!   [`crate::mcp::tools`].
 //! - [`create_job_tool`] registers `create_job` (M3a) in that service; [`create_job_task`] is its
 //!   handler's side: the permit, the gate, and the call as one tracked task.

@@ -24,8 +24,9 @@ use crate::commands::jobs::get_job_conn;
 use crate::commands::settings::DbState;
 use crate::error::AppError;
 
-/// Hard cap on returned matches (the `total` still counts every hit). A search
-/// that hits thousands of lines would otherwise flood the UI and the IPC.
+/// Hard cap on returned matches (the `total` still counts every hit): one window of
+/// at most this many, from `SearchOptions::skip` on. A search that hits thousands of
+/// lines would otherwise flood the UI and the IPC.
 const MAX_MATCHES: usize = 500;
 
 /// One match: the line, its file line number, the hit's column range (for the
@@ -76,6 +77,12 @@ pub struct SearchOptions {
     /// Lines of context to collect either side of each match. `0` collects none
     /// (the editor viewer navigates in-file and doesn't need excerpts).
     pub context_lines: usize,
+    /// Matches to pass over before keeping any: the kept window is matches
+    /// `skip .. skip + 500`, and `total` still counts every match. The UI sends none
+    /// (`0`, the first 500, unchanged); `read_output` passes its page offset so a match
+    /// past the 500th is reachable (ADR-027 W1-M amendment, item 6).
+    #[serde(default)]
+    pub skip: usize,
 }
 
 /// A compiled matcher; the case-insensitive literal lowercases its needle once
@@ -177,7 +184,7 @@ pub fn search_output(path: &Path, opts: &SearchOptions) -> Result<SearchResult, 
         // 3. Is this line itself a match? (context_after starts empty and fills
         //    on subsequent iterations — the match line never includes itself.)
         if let Some((col_start, col_end)) = matcher.find(&line) {
-            if total < MAX_MATCHES {
+            if total >= opts.skip && total - opts.skip < MAX_MATCHES {
                 pending.push(OutputMatch {
                     line_no,
                     line: line.clone(),
@@ -203,7 +210,7 @@ pub fn search_output(path: &Path, opts: &SearchOptions) -> Result<SearchResult, 
     // (still in line order, since `pending` is ordered by line_no).
     matches.append(&mut pending);
 
-    let truncated = total > matches.len();
+    let truncated = total > opts.skip + matches.len();
     Ok(SearchResult {
         matches,
         total,
@@ -383,6 +390,7 @@ mod tests {
             regex,
             case_sensitive,
             context_lines,
+            skip: 0,
         }
     }
 
@@ -470,6 +478,26 @@ mod tests {
         assert_eq!(r.matches.len(), MAX_MATCHES);
         assert_eq!(r.total, 600);
         assert!(r.truncated);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// `skip` moves the kept window: with 600 matches, skip 550 keeps matches 551–600 (with their
+    /// context) and still counts all 600. NEGATIVE CONTROL (`ctl:search_skip`): ignore `skip` (keep
+    /// `total < MAX_MATCHES` as before) → the 551st match is unreachable, red.
+    #[test]
+    fn skip_reaches_a_match_past_the_500th() {
+        let content: String = (1..=600).map(|i| format!("hit {i}\nctx {i}\n")).collect();
+        let path = temp_file(&content);
+        let r = search_output(&path, &SearchOptions { skip: 550, ..opts_ctx("hit", false, false, 1) }).unwrap();
+        assert_eq!(r.total, 600);
+        assert_eq!(r.matches.len(), 50);
+        assert_eq!(r.matches[0].line, "hit 551", "[ctl:search_skip]");
+        assert_eq!((r.matches[0].context_before.clone(), r.matches[0].context_after.clone()), (vec!["ctx 550".to_string()], vec!["ctx 551".to_string()]));
+        assert!(!r.truncated, "nothing after the window");
+        let r = search_output(&path, &SearchOptions { skip: 50, ..opts("hit", false, false) }).unwrap();
+        assert_eq!((r.matches.len(), r.matches[0].line.as_str(), r.truncated), (MAX_MATCHES, "hit 51", true));
+        let r = search_output(&path, &SearchOptions { skip: 700, ..opts("hit", false, false) }).unwrap();
+        assert_eq!((r.matches.len(), r.total, r.truncated), (0, 600, false));
         std::fs::remove_file(&path).ok();
     }
 

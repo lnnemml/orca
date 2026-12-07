@@ -1,7 +1,11 @@
 //! Tests for `list_run_targets` and the window (ADR-027 decision 7; M2 amendment, item 8;
 //! ADR-024 g, n item 3).
 
-use super::targets::{list_run_targets, list_run_targets_at, local_now, window_state, WindowState, PROFILES_MAX};
+use super::targets::{
+    list_run_targets, list_run_targets_at, local_now, resolve_target, window_state, ProfileName, TargetRefusal, WindowState,
+    PROFILES_MAX,
+};
+use crate::mcp::classify::Target;
 use super::test_support::{assert_fits, largest_profiles};
 use crate::mcp::test_db::TestDb;
 
@@ -79,4 +83,45 @@ fn the_largest_list_run_targets_fits_under_the_cap() {
     let t = list_run_targets_at(&db.conn, "2026-11-20 12:00:00".into(), at(12, 0)).expect("[ctl:targets_cap] the largest result is served");
     assert_fits(&t, "[ctl:targets_cap]");
     assert_eq!((t.targets.len(), t.profile_count, t.profiles_truncated), (PROFILES_MAX + 1, 150, true), "[ctl:targets_cap]");
+}
+
+fn p<'a>(id: &'a str, name: &'a str) -> ProfileName<'a> {
+    ProfileName { id, name }
+}
+
+/// `local`, an id, then a unique exact name; the resolved target is the id, never the name.
+#[test]
+fn the_target_resolves_local_then_id_then_a_unique_name() {
+    let profiles = [p("8f1c-uni", "uni cluster"), p("a2b3-lab", "lab box")];
+    assert_eq!(resolve_target("local", &profiles), Ok(Target::Local));
+    assert_eq!(resolve_target("a2b3-lab", &profiles), Ok(Target::Server { profile_id: "a2b3-lab".into() }));
+    assert_eq!(resolve_target("uni cluster", &profiles), Ok(Target::Server { profile_id: "8f1c-uni".into() }));
+    // Byte-exact: no trimming, no case folding.
+    assert!(matches!(resolve_target("Uni cluster", &profiles), Err(TargetRefusal::NoMatch(_))));
+    assert!(matches!(resolve_target("uni cluster ", &profiles), Err(TargetRefusal::NoMatch(_))));
+}
+
+/// Each refusal by name. NEGATIVE CONTROLS: take the first of several same-named profiles
+/// (`ctl:target_many`) → red; resolve `local` by precedence although a profile is named `local`
+/// (`ctl:target_local_name`) → red; resolve an id by precedence although another profile is named
+/// with it (`ctl:target_id_name`) → red.
+#[test]
+fn the_target_refuses_ambiguous_or_unknown_text() {
+    let twins = [p("id-1", "gpu"), p("id-2", "gpu")];
+    let many = resolve_target("gpu", &twins);
+    assert!(matches!(&many, Err(TargetRefusal::ManyNames(_, 2, ids)) if ids == "id-1, id-2"), "[ctl:target_many] {many:?}");
+    assert!(many.unwrap_err().to_string().contains("give the profile id"));
+    let local_named = resolve_target("local", &[p("id-9", "local")]);
+    let text = local_named.clone().unwrap_err().to_string();
+    assert!(text.contains("server profile id-9") && text.contains("rename profile id-9"), "{text}");
+    assert!(matches!(local_named, Err(TargetRefusal::LocalIsAlsoAName(_, ref id)) if id == "id-9"), "[ctl:target_local_name] {local_named:?}");
+    let id_named = resolve_target("id-1", &[p("id-1", "uni"), p("id-2", "id-1")]);
+    let text = id_named.clone().unwrap_err().to_string();
+    assert!(text.contains("server profile id-2") && text.contains("rename profile id-2"), "{text}");
+    assert!(matches!(id_named, Err(TargetRefusal::IdIsAlsoAName(_, ref id)) if id == "id-2"), "[ctl:target_id_name] {id_named:?}");
+    // A profile named with its own id is the same profile, not an ambiguity.
+    assert_eq!(resolve_target("id-1", &[p("id-1", "id-1")]), Ok(Target::Server { profile_id: "id-1".into() }));
+    assert!(matches!(resolve_target("nowhere", &twins), Err(TargetRefusal::NoMatch(_))));
+    let long = "x".repeat(1_000);
+    assert!(resolve_target(&long, &twins).unwrap_err().to_string().len() < 400, "the argument is quoted through echo");
 }

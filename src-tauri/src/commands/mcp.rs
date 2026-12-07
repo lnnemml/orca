@@ -31,8 +31,8 @@ use crate::mcp::audit_view::{audit_row_conn, list_audit_conn, AuditPage, AuditRo
 use crate::mcp::classify::GrantStatus;
 use crate::mcp::claude_jobs::{cancel_claude_jobs, claude_jobs_summary_conn, ClaudeCancelReport, ClaudeJobsSummary};
 use crate::mcp::grant::{
-    create_grant_conn, get_grant_conn, grant_snapshot_conn, in_flight_conn, now_utc_conn, revoke_grant_conn, target_of,
-    target_text, Grant, NewGrant,
+    create_grant_conn, expires_in_s, get_grant_conn, grant_snapshot_conn, in_flight_conn, now_utc_conn, revoke_grant_conn,
+    rfc3339_of_utc_text, target_of, target_text, Grant, NewGrant,
 };
 use crate::mcp::resolve::header_of_input;
 use crate::mcp::server::lifecycle::{McpLifecycle, McpStatus};
@@ -82,7 +82,7 @@ pub struct GrantView {
 
 /// The view of `grant` at `now` (its state from `Grant::status_at`, the rule step A's snapshot
 /// uses), with the live `in_flight` count.
-fn view_conn(conn: &Connection, grant: Grant, now: &str) -> Result<GrantView, AppError> {
+pub(crate) fn view_conn(conn: &Connection, grant: Grant, now: &str) -> Result<GrantView, AppError> {
     Ok(GrantView {
         state: grant.status_at(now).into(),
         targets: grant.targets.iter().map(|t| target_text(t).to_string()).collect(),
@@ -135,6 +135,53 @@ pub(crate) fn current_grant_core(conn: &Connection) -> Result<Option<GrantView>,
     let now = now_utc_conn(conn)?;
     let Some(current) = grant_snapshot_conn(conn, &now)? else { return Ok(None) };
     view_conn(conn, get_grant_conn(conn, &current.id)?, &now).map(Some)
+}
+
+/// The grant as the MCP `get_grant` tool serves it (ADR-027 W1-M amendment, item 7): the Settings view's
+/// fields, with every time as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`, unlike the other tools' `_utc`
+/// keys: this is the one time the research session compares with its own clock) and `expires_in_s`,
+/// the seconds to expiry from the same `now` the state was judged at — `None` unless active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpGrantView {
+    pub id: String,
+    pub state: GrantState,
+    pub created_at: String,
+    pub expires_at: String,
+    pub revoked_at: Option<String>,
+    pub expires_in_s: Option<i64>,
+    pub targets: Vec<String>,
+    pub levels: Vec<String>,
+    pub max_jobs: u32,
+    pub max_in_flight: u32,
+    pub charged_jobs: u32,
+    pub in_flight: u32,
+}
+
+/// The body of `get_grant`: [`current_grant_core`]'s grant, with its times as RFC 3339 and
+/// `expires_in_s`, all from one `now_utc_conn` read. A stored time that is not `YYYY-MM-DD HH:MM:SS`
+/// is an internal error, never reformatted by guess.
+pub(crate) fn current_grant_for_mcp_conn(conn: &Connection) -> Result<Option<McpGrantView>, AppError> {
+    let now = now_utc_conn(conn)?;
+    let Some(current) = grant_snapshot_conn(conn, &now)? else { return Ok(None) };
+    let grant = get_grant_conn(conn, &current.id)?;
+    let status = grant.status_at(&now);
+    let v = view_conn(conn, grant, &now)?;
+    let bad = |e: String| AppError::Internal(format!("grant {}: {e}", v.id));
+    let rfc = |t: &str| rfc3339_of_utc_text(t).map_err(bad);
+    Ok(Some(McpGrantView {
+        created_at: rfc(&v.created_at)?,
+        expires_at: rfc(&v.expires_at)?,
+        revoked_at: v.revoked_at.as_deref().map(rfc).transpose()?,
+        expires_in_s: expires_in_s(&v.expires_at, &now, status).map_err(bad)?,
+        id: v.id.clone(),
+        state: v.state,
+        targets: v.targets.clone(),
+        levels: v.levels.clone(),
+        max_jobs: v.max_jobs,
+        max_in_flight: v.max_in_flight,
+        charged_jobs: v.charged_jobs,
+        in_flight: v.in_flight,
+    }))
 }
 
 /// The body of [`mcp_level_from_job`]: the method level of job `job_id`'s input, as level text the

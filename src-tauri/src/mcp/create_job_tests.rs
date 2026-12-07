@@ -323,6 +323,8 @@ fn the_largest_result_stays_under_the_cap() {
             job_status: Some("cancelling".into()),
             step_c_error: Some(super::tools::clip(&wide, STEP_B_MESSAGE_MAX_BYTES).0),
         }),
+        // The resolved target: an id equal to the argument at its bound (W1-M amendment, item 7).
+        target: Some("t".repeat(TARGET_MAX_BYTES)),
     };
     let bytes = size_of_text(&result_text(&largest).unwrap());
     assert!(bytes <= RESULT_CAP_BYTES, "RESULT-CAP: the largest result is {bytes} bytes");
@@ -583,4 +585,36 @@ fn a_commit_waits_its_own_busy_timeout_under_the_rollback_journal() {
     reader.execute_batch("ROLLBACK").unwrap();
     let rows: i64 = db.conn.query_row("SELECT count(*) FROM commit_wait_probe", [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 0, "the failed COMMIT's row must be absent");
+}
+
+/// `create_job.target` by a profile's unique name (W1-M amendment, item 7): resolved once, at argument
+/// parsing, so `mcp_target` stores the id and the response names it, while the audit keeps the raw
+/// argument; an ambiguous or unknown name is refused before anything is written — no job, no audit row.
+/// NEGATIVE CONTROLS: `ctl:target_name_stored` — `Target::Server { profile_id: args.target }` instead of
+/// the resolver → red; `ctl:target_refusal_unaudited` — an audit row appended on the resolver's
+/// refusal → red.
+#[test]
+fn a_target_given_by_name_stores_the_profile_id() {
+    let w = World::new("cj-target-name", 3);
+    w.db.conn.execute("UPDATE server_profiles SET name = 'uni cluster' WHERE id = ?1", [PROFILE]).unwrap();
+    let over = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let r = run(&w, &over, CreateJobArgs { target: "uni cluster".into(), ..w.args() }).unwrap();
+    assert_eq!(r.disposition, Outcome::Submitted, "{r:?}");
+    assert_eq!(r.target.as_deref(), Some(PROFILE), "the response names the resolved id");
+    let (stored, _) = stored_maxcore(&w, r.job_id.as_deref().unwrap());
+    assert_eq!(stored.as_deref(), Some(PROFILE), "[ctl:target_name_stored] mcp_target");
+    let audit = w.audit();
+    assert!(audit.iter().any(|row| row.args.contains("\"target\":\"uni cluster\"")), "the audit keeps the raw argument");
+
+    w.db.conn.execute("UPDATE server_profiles SET name = 'uni cluster' WHERE id = 'dark'", []).unwrap();
+    let (before, audited) = (w.mcp_jobs().len(), w.audit().len());
+    for (target, why) in [("uni cluster", "name of 2 server profiles"), ("nowhere", "is not \"local\""), ("Uni Cluster", "is not \"local\"")] {
+        match run(&w, &over, CreateJobArgs { target: target.into(), ..w.args() }) {
+            Err(ToolError::Refused(m)) => assert!(m.contains(why), "{target}: {m}"),
+            other => panic!("{target}: {other:?}"),
+        }
+    }
+    assert_eq!(w.mcp_jobs().len(), before, "a refused target writes nothing");
+    // An argument refusal, like the bounds of `check_args` (M3 amendment, item 3): no audit row either.
+    assert_eq!(w.audit().len(), audited, "[ctl:target_refusal_unaudited] a refused target writes no audit row");
 }

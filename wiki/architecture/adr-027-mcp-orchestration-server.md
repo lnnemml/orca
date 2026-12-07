@@ -476,6 +476,10 @@ stands in for it.
 
 ### (7) The Stage-1 tool surface
 
+*(Qualified by the W1-M amendment, 2026-12-06: four new read tools — `compare_geometry`,
+`get_mode`, `list_molecules`, `get_goat_ensemble` — and changed rows for `get_results`,
+`read_output`, `get_grant`, `list_groups` and `create_job`.)*
+
 | tool | kind | reuses | notes |
 |---|---|---|---|
 | `list_jobs` | read | `list_jobs_conn` | filters: status, origin, group; paged |
@@ -1139,7 +1143,8 @@ The decision text above stands, except where an item below says it replaces or q
        its slot, and its drive thread could start the next queued ORCA job during the kill's grace;
        that job's ranks would outlive the app. It holds whether or not MCP was ever switched on.
 
-7. **Result caps (M0 amendment, item 7: "M2's controls pin the caps").** Each M2b tool has a
+7. **Result caps (M0 amendment, item 7: "M2's controls pin the caps").** *(Unchanged by the W1-M
+   amendment; every new tool is sized to it.)* Each M2b tool has a
    character cap below 50,000 on its serialised result, and paging or truncation that says so in
    the result. The reused readers are not bounded in characters:
    - `read_job_output` caps at 10,000 **lines** (`commands/jobs.rs:1205`);
@@ -1413,7 +1418,7 @@ The code anchors are at `91daa94`.
 2. **The read count (decided by Anton).** This carries out the M3 amendment's deferral (item 1) and
    adds a running total.
    - **What counts.** Every call `call_tool` admits, meaning after its permit is taken, to one of
-     decision 7's twelve `read` tools: the eleven read tools, `get_grant` among them, plus
+     decision 7's twelve `read` tools *(sixteen since the W1-M amendment)*: the eleven read tools, `get_grant` among them, plus
      `wait_for_jobs`. A call that then fails argument parsing still counts.
    - **What does not count.**
      - A call refused "busy" before admission.
@@ -1707,6 +1712,8 @@ Each of these carries a pointer here.
      profile id the preflight found. An unknown profile is already `NotFound` in the preflight,
      before step A. (`target_text(&target_of(x)) == x` for every accepted `x`, so the stored text
      equals Claude's argument byte for byte; what the rule adds is that the profile existed.)
+     *(Qualified by the W1-M amendment, item 7: a profile name is resolved to its id at argument
+     parsing, so the stored text is the resolved `Target`'s `target_text`.)*
    - **Who writes it.** Step A writes it, inside the `BEGIN IMMEDIATE` transaction that inserts the
      job (`decide_with`'s insert, for both PROPOSED and SUBMITTED), from the same `Target` value that
      `%maxcore` was fitted for.
@@ -1843,3 +1850,256 @@ Each of these carries a pointer here.
    - **The stored target pins a profile id, not the host facts.** Editing the profile, or changing
      the local CPU preset, leaves the fitted `%maxcore` stale, as it does for any draft today. A
      remote submit still prints its memory notice.
+
+## Amendment (2026-12-06) — W1-M: read tools the research run needed
+
+**Status:** Accepted (Anton, 2026-12-06).
+- Anton decided four forks on 2026-12-06: F1 a mass-weighted cosine (item 3; first decided as raw
+  Cartesian, re-decided the same day on a measured fact found in Part A), F2 s-block contacts in a
+  list of their own (item 2), F3 a Rust port of the ensemble weighting (item 5), F4 refuse when the
+  GOAT unit check cannot run (item 5). F5 (item 2's radii) is the orchestrator's: a separate
+  perception table, leaving the SOLVATOR post-condition's table as it is (round-2 R1, option a).
+- DESIGN round 1 was PASS WITH FINDINGS (2 HIGH, 7 MED, 8 LOW, 5 INFO), all applied.
+- DESIGN round 2 was PASS WITH FINDINGS (5 MED, 7 LOW, 1 INFO), all applied.
+- DESIGN round 3 (narrow) was PASS WITH FINDINGS (2 MED, 1 LOW, 1 cosmetic), all applied.
+- **Revision 1 (2026-12-06, after Part A):** F1 re-decided by Anton (mass-weighted), and four
+  precisions from implementing the cores (items 2, 3, 7, marked "rev. 1"). DESIGN (narrow) on it was
+  PASS WITH FINDINGS (2 MED, 6 LOW), all applied; V3 (`share_on_atoms` mass-weighted) decided by
+  Anton. **Revision 1 accepted by Anton, 2026-12-06.**
+
+The decision text above stands, except where an item below says it qualifies a sentence. The code
+anchors are at `998fe20`. **What this qualifies** (each carries a pointer here on acceptance):
+- **Decision 7's tool table:** four new read rows (`compare_geometry`, `get_mode`, `list_molecules`,
+  `get_goat_ensemble`) and five changed rows (`get_results`, `read_output`, `get_grant`,
+  `list_groups`, `create_job`).
+- **The M4 amendment, item 2** ("decision 7's twelve read tools"): there are now sixteen read tools,
+  nineteen tools in all; the new reads take the first `READ_TOOL_COUNT` slots of `TOOL_KINDS`
+  (`mcp/server/reads.rs`). The stale counts in `reads.rs`, `reads_tests.rs`, `server/mod.rs`,
+  `read_tools.rs`, `service.rs` and `wiki/modules/mcp-server.md` are corrected in the same change.
+- **The M2 amendment, item 7** (the result cap): unchanged, and every new tool is sized to it.
+- **The M4c amendment, item 2** (the stored target equals Claude's argument byte for byte): see item 7.
+- **The single-Boltzmann rule** (`src/scene/ensemble.ts` doc comment,
+  `wiki/modules/conformer-reoptimization.md`): see item 5.
+
+Nothing here is a write. Every new tool reads stored results, job-dir artifacts or the `molecules`
+table, and returns **measurements, not verdicts**; ADR-028 (the Scientific Validator, to be written)
+reuses their cores for its structure-equivalence and reaction-mode checks. The invariants of
+decisions 4–6 are untouched: the agent never writes coordinates, never sets charge or multiplicity,
+and gets no new source-reference form. `atoms`, `groups` and `compare_to` select over data the tool
+reads; none reaches an input, so none is an ADR-014 (1a) constant. The geometry operations (B1–B3,
+B14) are ADR-029 (to be written), wave 3.
+
+1. **Why (measured, not assumed).** The sultone research run drove 585 `mcp` jobs (M5 journal,
+   `m5-metrics-journal.md`, entry 1). Each item below replaced an orchestrator script outside the app
+   or a database read Anton had to allow. The letters are the research handoff's (`log.md`,
+   2026-12-05 session entry):
+   - B4: a wrong-source job (`6bd3659a…` used instead of `d316e31a…`) and a missed MeO–S bond were
+     found only by a coordinate-comparison script.
+   - B5: a mode's composition by fragment, and |cos| between the modes of two jobs, were scripted from
+     `.hess`.
+   - B6: `molecule:<name>` is not a reference form, and ids are not shown anywhere the agent can read.
+   - B9: GOAT ensemble energies were grepped from `input.finalensemble.xyz`.
+   - A11: `read_output` search keeps only the first 500 matches from the start of the file, so the
+     second NORMAL MODES block was unreachable.
+   - A12: `get_grant` times carry no zone; a duplicate-name check over 114 groups needs several
+     `list_groups` pages; `create_job.target` takes only a profile id.
+2. **`compare_geometry(a, b, atoms?)` — new read.** `a` and `b` are source references of decision 4,
+   resolved by the same readers as `get_geometry`, so lengths are Å by construction (rule #11).
+   - **Atoms compared.** Without `atoms`, both must have the same atom count and element sequence,
+     else the refusal names the first mismatch and suggests `atoms`. With `atoms` (0-based indices,
+     distinct, in range in both), the elements at those indices must agree in order (e.g. the solute
+     prefix of a SOLVATOR cluster against its source). No permutation search: symmetric permutations
+     stay with ADR-028.
+   - **Superposition.** Unweighted least-squares superposition over the compared atoms (rotation +
+     translation) by Horn's quaternion method — a proper rotation by construction, no sign
+     correction — pure Rust with no new dependency. Runtime post-conditions (rule #9): RᵀR = I and
+     det R = +1 within 1e-9; the RMSD recomputed from the applied transform equals the closed-form
+     value within 1e-8 Å plus the closed form's own round-off floor √(64 ε Σ|x|² / n), where x are the
+     coordinates **centred** on each structure's compared-atom centroid, summed over both structures
+     (rev. 1: on an exact 20-atom copy the closed form alone is ≈ 5e-8 Å off; the floor is
+     ≈ 1.2e-7 × rms(Å), so a rotation error it could hide is ≲ 3e-4 rad at RMSD ≈ 1 Å, far less near 0, a cosine shift ≈ 1e-7). The
+     controls: a mirror image must not superpose, and a 0.01 rad perturbation of R must go red.
+     A degenerate set (fewer than 3 atoms, collinear, or a degenerate top eigenvalue) still gets an
+     RMSD, flagged `rotation_determined: false`. Non-finite or coincident coordinates go through
+     `measure`'s refusals (`COINCIDENT_ANG`). Cross-checked against numpy on fixtures, reusing
+     `sidecar/probes/hess_frame_kabsch.py` as the reference, and against a rotated-and-translated
+     copy (RMSD 0).
+   - **Returns:** `atom_count`, `rmsd_ang`, `rotation_determined`, `max_abs_distance_delta_ang` over
+     all compared pairs (alignment-free) with the pair attaining it (`pair_indices`), and four lists
+     of changed pairs: `bonds_formed`, `bonds_broken`, `cation_contacts_formed`,
+     `cation_contacts_broken`.
+   - **Perception (F5, orchestrator; round-2 R1 option a):** bonded iff d < 1.2·(r_a + r_b), with r
+     from a new `parse::elements::perception_radius_angstrom` — Cordero single-bond radii, every entry
+     of `src/scene/covalent-radii.ts`'s single-bond table, with a parity test over all TS symbols
+     (identity with the sidecar's ASE radii is **not** claimed). `covalent_radius_angstrom` keeps its
+     deliberate main-group scope, so SOLVATOR check 4 and its measured [0.6, 1.3] band are unchanged.
+     A pair with an element absent from the perception table is skipped and counted in
+     `unperceived_pair_count`.
+   - **s-block contacts (F2, Anton):** a pair with an s-block end (`CATION_ELEMENTS` of
+     `src/viewer/bond-display.ts`, a Rust copy with a parity test) goes to
+     `cation_contacts_formed` / `cation_contacts_broken`, not to `bonds_formed` / `bonds_broken`; in
+     the sultone system every K⁺···O under 3.23 Å would otherwise flood the bond lists.
+   - An entry is `{atom_a_index, atom_b_index, distance_a_ang, distance_b_ang, threshold_ang}`, the
+     distances rounded to 4 decimals; each list is ordered by |Δd| descending, at most 50 entries,
+     with its full `_count`. The cap test fills all four lists at 600 atoms.
+   - Refused above `GEOMETRY_MAX_ATOMS` (600) **compared** atoms (rev. 1): `compare_geometry` reads its
+     sources without `get_geometry`'s whole-source cap, so a larger source (a big SOLVATOR cluster)
+     can be compared through `atoms`; an `atoms` list longer than 600 is refused before any work.
+3. **`get_mode(source, mode_index, groups?, include_vector?, compare_to?)` — new read.** `source` is
+   `job:<id>` with parsed results that hold normal modes.
+   - **`mode_index`** is the index into `.hess` `$vibrational_frequencies` and the output's frequency
+     list, which include the trans/rot zero modes (`parse-sources.md`, measured `6: -33.66`). It is
+     column `mode_index` of the row-major `normal_modes`. An index whose frequency is exactly 0 (a
+     trans/rot mode: 6, 5 for linear, 3 for one atom) is refused. **`get_results` (changed row) adds
+     `imaginary_mode_indices`**, so the agent never guesses the index.
+   - **Post-conditions (rule #9):** `normal_modes.len() == n_modes²`, `n_modes == 3 · atom_count`,
+     Σ v² over 3N within 1e-6 of 1 (the measured normalization), else refused.
+   - **Returns:** `frequency_cm1`; per-atom shares of the squared norm (Σ = 1, asserted) — the atoms
+     with share ≥ 0.001, sorted descending, at most 100, plus `omitted_share`; for each `groups` entry
+     (a list of distinct in-range 0-based indices; groups may overlap; at most 20) its `share`, in the
+     order given, the indices not echoed. Each per-atom entry is `{atom_index, share}`. The
+     displacement vector (Cartesian, not mass-weighted — the `.hess` convention, `parse-sources.md`)
+     only when `include_vector: true`, as `[[x, y, z] …]` rounded to 6 decimals (dimensionless).
+   - **`compare_to: {source, mode_index, atoms?}` (F1, Anton: mass-weighted — rev. 1).** `abs_cos`
+     over the compared atoms (all if absent; item 2's element-sequence rule), in **mass-weighted**
+     coordinates: each Cartesian component of a mode is multiplied by √m of its atom before the
+     cosine. Why (measured 2026-12-06, `parse-sources.md`): `.hess` columns are Cartesian
+     displacements, each normalised (norm 1.000000), i.e. x_k ∝ M^-½ l_k, so M^½ x_k ∝ the
+     orthonormal mass-weighted eigenvector l_k. Raw, two *different* modes of the same job are not
+     orthogonal (max |cos| 0.618 on the saddle fixture, 0.729 on ethane; saddle modes 6/7: 0.239);
+     mass-weighted they are (max 1.2e-11 and 8.0e-12). Only there does an unrelated pair read ≈ 0 and
+     the same mode 1. The masses are ORCA's own, from the `.hess` `$atoms` block (`SYM mass x y z`),
+     read at call time, outside the DB lock: the size-capped `.hess` reader is extended to return
+     them (today it skips the column, `parse/hess.rs`), finite and > 0, with the elements equal to the
+     stored `frequencies.elements` (rule #9); its doc comment is updated. No mass unit needs
+     determining: the cosine is invariant under a common scale of the masses. A missing `.hess`
+     refuses the cosine by name. **Post-condition (rule #9), for each job:** `mode_index` against
+     every other non-zero-frequency mode has mass-weighted |cos| < 1e-6 (measured ≤ 1.2e-11; 0.87
+     with permuted masses); with fewer than two vibrational modes the check cannot run and
+     `compare_to` is refused. Negative control: unit masses → red on the saddle. Per-atom and group
+     shares stay Cartesian (they describe where the displacement is). The mode vectors are in the
+     `.hess` frame, which is `final_geometry` plus a pure translation (`parse-sources.md`, the
+     unit-3.12 gate). Jobs outside that measurement are refused by the input's own tokens, no
+     measurement needed to refuse: any NEB variant (`input_has_neb`, `!` lines), and `UseSym` as a
+     case-insensitive whole token on any line outside `#` comments, without parsing `%` blocks (a
+     refusal guard may over-flag, never miss; whether `%sym` admits sub-blocks is unmeasured;
+     `wiki/orca/usesym-atom-order.md`: UseSym reorients). The second job's
+     `final_geometry` is superposed on the first over the compared atoms (item 2's core, after
+     asserting `frequencies.elements == final_geometry.elements` for both), its mode vector is rotated
+     by the same R, and the cosine ignores sign. Returned next to `abs_cos`: the alignment
+     `rmsd_ang`, `rotation_determined` (`false` → `abs_cos` refused), and each mode's
+     `share_on_atoms` — its squared norm on the compared atoms in the **same mass-weighted metric as
+     `abs_cos`** (V3, Anton, 2026-12-06) — so a mode living mostly outside them —
+     e.g. on the DMF of a cluster — is visible as such. Projecting the solute's rigid-body motion out
+     of a cluster subvector is decided after a real comparison, not now.
+   - **Size:** the source is refused above `GEOMETRY_MAX_ATOMS` (600) atoms (the per-atom shares and
+     the vector cover the whole source), and so are more than 600 compared atoms; the worst-case
+     result is tested at 600 (estimated ≈ 27 KB, under `RESULT_CAP_BYTES`). Frequencies exist only up
+     to roughly 200 atoms anyway (the 16 MB `.hess` cap; ~23 bytes per value measured on 19 atoms —
+     an estimate, not a measurement).
+   - **Limit stated:** for near-degenerate modes one mode-to-mode |cos| can be low although the
+     physics is the same.
+4. **`list_molecules(name_contains?, offset?, limit?)` — new read.** Rows: `id`, name (clipped by
+   `clip` to 120 bytes, `name_truncated`), charge, multiplicity with its source (a reagent's reads
+   "stored default 1", `create_reagent_conn`), `atom_count` and formula derived from the stored xyz
+   (rule #9; not the `formula` column, which reagents leave empty; clipped to 32 bytes,
+   `formula_truncated`), created time (`_utc`), and `is_reagent`. Reagents are included (the Tauri
+   list excludes them; the agent needs them as `molecule:<id>`, which stays P1 under decision 4, so
+   nothing becomes cheaper to spend). Default page 50, max 80 (round-3 N1: 100 worst-case rows exceed
+   the cap), with a largest-page test as in `groups_tests` (escape-heavy 120-byte names, the longest
+   formula); `name_contains` with `%` and `_` escaped. `molecule:<name>` stays **not** a reference
+   form: names are not unique (`db.rs`). Molecule names now leave the machine (decision 9), the same
+   class as the job titles `list_jobs` already exposes.
+5. **`get_goat_ensemble(job_id, offset?, limit?)` — new read.** For a terminal-success job whose
+   input passes `input_is_goat` (the router's own test; `debugging/017` keeps it `completed`). Member
+   index k is the same index `job:<id>/goat:<k>` resolves (a parity test on one fixture). Returns,
+   per member: `energy_eh`, `delta_e_kcal_mol` against member 0, `boltzmann_weight_electronic` at
+   298.15 K (named so it is not read as a free-energy population), the member's `converged` flag
+   (from the comment, `goat.md`) and ORCA's `degeneracy_count` from the table; plus the job's method
+   level (the input's `!` line, clipped by `clip` to 120 bytes), so an xTB-level ΔE is not read as
+   DFT. **No coordinates.** Paged: default and max 200 members, with `next_offset` (the stored
+   ensembles reach 240 members). ΔE and the weights are computed over the whole ensemble before
+   paging; the unit check runs on every page.
+   - **Rule #11 (F4, Anton: refuse when the check cannot run).** The comment energy's unit is checked
+     on every call against `output.out`'s "Final ensemble info" block (header, row and terminator
+     regexes recorded in `goat.md`; measured on 28 xTB-level GOAT dirs, 2026-12-06: Eh, the ratio
+     E₀(comment) / E(`Lowest energy conformer`) = 1.0000000). The block is streamed and the scan
+     stops after it (rule #5). Checks: table rows = xyz frames; k contiguous from 0;
+     |E₀ − `Lowest energy conformer … Eh`| ≤ 1e-6 Eh; for every row |ΔE_comment − ΔE_table| ≤ 0.001
+     kcal/mol (twice the observed 0.0005, the print rounding). A ratio near 627.5, 1/627.5, 2625.5 or
+     27.21 is named as a unit failure; any other failure, no block, or no `output.out` → refused with
+     the reason, never served unchecked. A DFT-level GOAT is unmeasured: its first real run is checked
+     by this same block, and a layout the regexes do not match is refused, not guessed; its first
+     pass gets a `probe` log line and updates `goat.md`.
+   - **Post-conditions:** comment energies non-decreasing (degenerate conformers may tie; measured in
+     `goat.md`), else refused, so member 0 is the lowest. A member with no finite comment energy fails
+     the row check, so the call is refused (honest-or-absent; no partial ensemble). When every
+     `degeneracy_count` is 1, the ported weights equal ORCA's "Final ensemble info" `% total` within
+     0.01 percentage points (twice the 0.005 print rounding; measured 2026-12-06 over the 28 stored
+     xTB-level dirs, 793 rows, max 0.00498, every degeneracy 1) — an external cross-check, not only TS
+     parity. When any degeneracy is > 1 (none in the 28 dirs) that check is skipped and the
+     electronic weight is served as defined; whether to fold degeneracy in is a chemistry question
+     left for when it occurs.
+   - **The single-Boltzmann rule is qualified (F3, Anton).** The ΔE and weights are a Rust port of
+     `deltaEKcal` / `boltzmannWeights` (`src/scene/ensemble.ts`), with a parity test on the same
+     fixture; the Hartree→kcal factor is one Rust constant, parity-tested against `src/units.ts`
+     (627.5094740631). The `ensemble.ts` doc comment and `conformer-reoptimization.md` are updated in
+     the same change: two implementations, held equal by the parity test. The probe found Eh
+     (`goat.md`, 2026-12-06), so `ensemble.ts` and the GOAT panel stand.
+   - File I/O (the ensemble, `output.out`) stays outside the DB lock, as in `read_output`.
+6. **`read_output` search (changed row).** `SearchOptions` gains `skip` (0 for the UI, which is
+   unchanged); the scan counts **all** matches and keeps those in `skip … skip+limit`. Still streaming
+   (rule #5) and under the cap. `kept_match_count` and its tool-description text are redefined
+   accordingly, `next_offset` is present iff `end < total`, and `mcp-server.md`'s "keeps the first
+   500" line is corrected.
+7. **Small changes (changed rows).**
+   - `get_grant`: the times are emitted as RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`; the stored values are
+     UTC and `check_utc_text` is unchanged) — deliberately unlike the other tools' `_utc` keys, because
+     the grant's expiry is the one time the research session compares with its own clock — and
+     `expires_in_s` is added — null unless the grant is
+     active, computed from the same `now_utc_conn` read as the status.
+   - `list_groups`: gains `name_contains` and `name_equals` (an exact match, for the duplicate check in
+     one call). The page stays at `GROUPS_MAX` = 100 (the M2 cap; the largest-page test unchanged).
+   - `create_job.target` (a write tool's argument, not a new capability): resolved once, at argument
+     parsing, into a `Target`, in this order — `local`; an exact profile id; then a byte-exact name
+     matching exactly one profile. A name equal to `local` or to any profile id, or matching 0 or ≥ 2
+     profiles, is refused by name. Rev. 1: a text that would resolve as `local` or as an id is also
+     refused when another profile is named with that text (otherwise the rule above is dead under
+     plain precedence); so a profile named `local` blocks the `local` target until it is renamed, and
+     the refusal names the conflicting profile id and says so. Nothing downstream (preflight, the grant check, step A,
+     `mcp_target`) sees the name: `mcp_target` stores the resolved id. **This qualifies the M4c
+     amendment, item 2's byte-for-byte sentence**: the stored text is the `target_text` of the
+     resolved `Target` that `%maxcore` was fitted for, which keeps its guarantee. The audit `args`
+     keep the raw argument; the response names the resolved id. `memory_estimate.target` uses the
+     same resolver. A target text the resolver refuses is an argument error before classification,
+     so — like every argument error (the M3 amendment, item 3) — it writes no audit row.
+8. **Field names follow the unit convention** of `tools/mod.rs` and the walk in
+   `tools/test_support.rs`: `atom_count`, `rmsd_ang`, `max_abs_distance_delta_ang`, `distance_*_ang`,
+   `threshold_ang`, `mode_index`, `frequency_cm1`, `energy_eh`, `delta_e_kcal_mol` (`_kcal_mol` added
+   to `UNIT_SUFFIXES`), `expires_in_s`; every index field ends in `_index` / `_indices`
+   (`atom_a_index`, `atom_index`, `member_index`, `pair_indices`), never a bare `[i, j]`. The walk's
+   allowlist matches exact keys, so each test names its dimensionless keys explicitly: `abs_cos`,
+   `share`, `omitted_share`, `share_on_atoms`, `boltzmann_weight_electronic`, the vector's key, and
+   `charge`, `multiplicity`, `offset`, `limit`, `next_offset` as in `jobs_tests`. Every
+   new argument gets a row in `mcp-server.md`'s argument-bounds table.
+9. **Not in this amendment.**
+   - **B10, live output of a remote running job.** A read tool would open ssh on demand
+     (`poll_log_remote`): a new kind of side effect for a read (network, latency, decision 8's
+     window), and not live-gateable while uni is down. It moves to the A7 unit (the collect timeout),
+     when uni is back; ROADMAP's wave-1 line is corrected.
+   - **B7 (move/rename via MCP)** is a write: wave 2, its own amendment. **B8** (the allowlist by
+     grant): only on the M5 journal's metrics.
+10. **Checks the implementation owes (each with a negative control):** RMSD 0 on a rotated copy and a
+    numpy-matched value on a real pair; the rotation post-conditions; the element-sequence refusal; the
+    alignment applied before the cosine (a rotated copy of the same job gives `abs_cos` 1, and without
+    the rotation it does not); the zero-mode and normalization refusals; per-atom shares summing to 1;
+    `cation_contacts_*` separated from the bond lists; the GOAT unit check failing loudly on a
+    deliberately mis-scaled comment energy, and refusing without `output.out`; the Rust/TS parity
+    tests (radii, cations, Boltzmann, kcal factor); the search window reaching a match past the 500th;
+    the `target` resolver's refusals; `TOOL_KINDS` and the read-count parity test updated; every
+    result at or under `RESULT_CAP_BYTES` (40,000 UTF-8 bytes, M2 amendment item 7) at each tool's own
+    atom cap and largest page.
+11. **Acceptance.** On acceptance the decision-7 table rows, the M4 / M2 / M4c amendment sentences
+    and `TOOL_KINDS` carry a pointer here; `wiki/modules/mcp-server.md` describes the tools (present
+    tense); `wiki/log.md` gains a `decision` entry; ROADMAP's wave-1 line names W1-M and moves B10 to
+    A7.

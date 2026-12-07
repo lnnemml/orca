@@ -1728,7 +1728,9 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
         - [ ] **Wave 1 — simple fixes:** SOLVATOR cluster display (W1-S; display only, not a result or
               a source — ADR-029) ✅ `ec94afa` (live gate 2026-12-06); parsers
               (A4, A6, A1 route + collect, A5 additive) ✅ `24c3b0e`; remote collect A7 (live gate on
-              uni); MCP reads B4/B5/B6/B9/A11/B10/A12 (ADR-027 §7 amendment);
+              uni, with B10 live remote output); MCP reads W1-M — B4/B5/B6/B9/A11/A12 (ADR-027 W1-M
+              amendment, accepted 2026-12-06, rev. 1 mass-weighted cosine; Part A + Part B code done,
+              pending verifier and Anton's live gate from a research session);
               UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import (W1-U ✅ live gate 2026-12-06)
         - [ ] **Wave 2 — job organization, design first:** projects (C1), source chain (C5), placement
               (C3) + MCP move/rename (B7), real start/end times (A10), SI export (B12), profile table

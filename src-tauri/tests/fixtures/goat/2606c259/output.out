@@ -1,0 +1,17 @@
+
+		Global minimum found!
+		Writing structure to input.globalminimum.xyz
+
+		# Final ensemble info #
+		Conformer     Energy     Degen.   % total   % cumul.  
+		              (kcal/mol)
+		------------------------------------------------------
+		        0     0.000	     1     100.00     100.00
+
+		Conformers below 3 kcal/mol: 1
+		Lowest energy conformer    : -7.972550 Eh
+		Sconf at 298.15 K          :  0.00 cal/(molK)
+		Gconf at 298.15 K          : 0.00 kcal/mol
+
+		Writing final ensemble to input.finalensemble.xyz
+

@@ -13,9 +13,10 @@ cores** (M1b) are schema v24, the grant core, steps A and C, the crash reconcili
 takes `&DbState`. The **app wiring** (M1b Part B) is the grant's Tauri commands (`commands/mcp.rs`),
 the guard in the two commands that submit a job by hand, and `SidecarSmiles`, the resolver's SMILES
 call over HTTP. The **transport** (M2a, `server/`) is the lock, the socket, the `rmcp` server with
-15 tools (`get_grant`, the ten read tools below, `create_job`, `cancel_job`, `create_group` and
+19 tools (`get_grant`, the fourteen read tools below, `create_job`, `cancel_job`, `create_group` and
 `wait_for_jobs`), the admission gate, the lifecycle that switches it on and off, and the
-`orcastudio --mcp` relay. The **read tools** (M2b) are the ten read tools of decision 7: each core in
+`orcastudio --mcp` relay. The **read tools** (M2b; W1-M) are the ten read tools of decision 7 and the
+W1-M amendment's four (`compare_geometry`, `get_mode`, `list_molecules`, `get_goat_ensemble`): each core in
 `tools/` is a function over a `&Connection` (or `&DbState`) with its character cap, and
 `server/read_tools.rs` registers it in the server with typed arguments, its lock and the mapping to
 what the client receives. `server/wiring.rs` connects the transport to the app: `lib.rs` setup and
@@ -49,7 +50,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `charge_mult.rs` | `locate_charge_mult` → `Result<ChargeMult, ChargeMultError>` |
 | `classify.rs` | `classify_mcp_job(&ClassifyInput) -> Disposition`; the input types and the typed reasons (below); `MAX_OPEN_PROPOSALS = 50`, `OPT_FAMILY`, `FREQ_TYPE`, `NEB_FAMILY` |
 | `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver |
-| `grant.rs` | `create_grant_conn`, `revoke_grant_conn`, `get_grant_conn`, `active_grant_conn`, `grant_snapshot_conn -> Option<CurrentGrant { id, snapshot }>`, `in_flight_conn`; `Grant` (with `status_at(now)`), `NewGrant`; `target_text`/`target_of` (`"local"` or a profile id); `begin_immediate`, `now_utc_conn`, `check_utc_text` |
+| `grant.rs` | `create_grant_conn`, `revoke_grant_conn`, `get_grant_conn`, `active_grant_conn`, `grant_snapshot_conn -> Option<CurrentGrant { id, snapshot }>`, `in_flight_conn`; `Grant` (with `status_at(now)`), `NewGrant`; `target_text`/`target_of` (`"local"` or a profile id); `begin_immediate`, `now_utc_conn`, `check_utc_text`; `get_grant`'s time helpers `rfc3339_of_utc_text` (`YYYY-MM-DDTHH:MM:SSZ`), `epoch_seconds_of_utc_text`, `expires_in_s(expires_at, now, status)` (`None` unless `Active`) |
 | `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`; `McpReason { row, message }` and its constructors; `SUBMITTING` |
 | `audit.rs` | the audit log: `append_audit_conn(conn, &AuditEntry)`, `audit_rows_conn -> Vec<AuditRow>` (test-only; a `reasons` that does not parse is its error), `bounded_reasons`, `AuditDisposition`; `CREATE_JOB`, `AUDIT_REASONS_MAX` (20), `REASON_MESSAGE_MAX_BYTES` (400) |
 | `audit_view.rs` | the audit view's reader: `list_audit_conn(conn, before_id, limit) -> AuditPage { rows, next_before_id }`, `audit_row_conn(conn, id) -> AuditRowView` (`NotFound` for an unknown id), `page_limit`, `read_reasons -> AuditReasons` (`Read { list }` / `Unreadable { raw, raw_clipped }`); `AuditRowView { id, at, tool, args, args_clipped, args_chars, disposition, reasons, job_id, grant_id }`; `AUDIT_PAGE_DEFAULT` (50), `AUDIT_PAGE_MAX` (200), `AUDIT_ARGS_PAGE_CHARS` (1,024), `AUDIT_REASONS_RAW_CHARS` (1,024). Tests in `audit_view_tests.rs` |
@@ -69,22 +70,27 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `tools/geometry.rs` | `get_geometry(conn, reference) -> GeometryView`, `measure(conn, reference, indices) -> MeasureView`, the pure `measure_atoms -> Result<Measured, MeasureRefusal>`, `ase_dihedral`; `GEOMETRY_MAX_ATOMS` (600), `COINCIDENT_ANG`, `COLLINEAR_SIN` (both 1e-6), `SOURCE_MAX_BYTES` (200) |
 | `tools/output.rs` | `output_path(conn, id)` (the DB read), `read_output_at(job_id, path, &OutputRequest) -> OutputView` (`Tail`/`Search`/`NoOutput`, no lock) |
 | `tools/manual.rs` | `search_manual(conn, query, limit) -> ManualResults` over `manual::index::search_manual` |
-| `tools/targets.rs` | `list_run_targets(conn)`, `list_run_targets_at(conn, local_time, now_min)`, the pure `window_state(window, now_min) -> WindowState`, `local_now` |
+| `tools/targets.rs` | `list_run_targets(conn)`, `list_run_targets_at(conn, local_time, now_min)`, the pure `window_state(window, now_min) -> WindowState`, `local_now`; the `target` resolver `resolve_target(text, &[ProfileName { id, name }]) -> Result<Target, TargetRefusal>` and `resolve_target_conn(conn, text)` |
+| `tools/superpose.rs` | the pure superposition (Horn's quaternion, unweighted): `superpose(mobile, target) -> Result<Superposition, SuperposeError>` (`apply`, `rotate`), `check_rotation`, `checked_rmsd` (the RMSD post-condition); `ROTATION_TOL` (1e-9), `RMSD_TOL_ANG` (1e-8), `COLLINEAR_ANG` (1e-6), `DEGENERATE_REL` (1e-9). Tests in `tools/superpose_tests.rs` |
+| `tools/compare.rs` | `compare_geometry(conn, a, b, atoms) -> CompareView` (the resolver's sources, without `get_geometry`'s whole-source cap) over the pure `compare_atoms(a, b, atoms) -> Comparison`, `compared_indices`; `PairChange`; `PERCEPTION_FACTOR` (1.2), `CHANGE_LIST_MAX` (50). Tests in `tools/compare_tests.rs` |
+| `tools/mode.rs` | `get_mode`'s core: the DB read `mode_job_conn -> ModeJob`, the file read `hess_masses`, `get_mode_of(ReadModeJob, …, compare) -> GetModeView`; the pure `mode_column`, `mode_view(freq, mode_index, groups, include_vector) -> ModeView`, `compare_modes(ModeSide { frequencies, final_geometry, mode_index, masses }, …, atoms) -> ModeComparison` (mass-weighted), `check_mass_weighted_orthogonality`, `outside_hess_frame(input)` (NEB / UseSym), `imaginary_mode_indices`; `MASS_WEIGHTED_ORTHOGONALITY_TOL` (1e-6), `MODE_NORM_TOL` (1e-6), `ATOM_SHARE_FLOOR` (0.001), `ATOM_SHARES_MAX` (100), `GROUPS_MAX` (20), `VECTOR_DECIMALS` (6). Tests in `tools/mode_tests.rs` |
+| `tools/goat.rs` | `get_goat_ensemble`'s core: `goat_job_conn` (the DB read), `goat_ensemble_at(job_id, dir, input, offset, limit)` (no lock) over `goat_ensemble_view`; `comment_members`, `scan_final_ensemble_block`, `check_against_block -> PopulationCheck`, the ports `delta_e_kcal` / `boltzmann_weights`, `named_unit_ratio`; `GoatRefusal`; `GOAT_MEMBERS_MAX` (200), `GAS_CONSTANT_KCAL_MOL_K`, `ROOM_TEMPERATURE_K`, the tolerances. Tests in `tools/goat_tests.rs` |
 | `tools/memory.rs` | `memory_estimate(db, meminfo, data_dir, header, target) -> MemoryEstimateView` (takes no lock of its own) |
-| `tools/groups.rs` | `list_groups(conn, offset, limit) -> GroupsPage` over `list_groups_conn` |
+| `tools/groups.rs` | `list_groups(conn, name_contains, name_equals, offset, limit) -> GroupsPage` over `list_groups_conn` |
+| `tools/molecules.rs` | `list_molecules(conn, name_contains, offset, limit) -> MoleculesPage`, `like_substring`, `hill_formula`; `MOLECULES_DEFAULT` (50), `MOLECULES_MAX` (80), `MOLECULE_NAME_MAX_BYTES` (120), `FORMULA_MAX_BYTES` (32). Tests in `tools/molecules_tests.rs` |
 | `tools/wait.rs` | `wait_for_jobs(&WaitArgs, closed, &dyn StatusReader, &dyn WaitClock, tick) -> WaitEnd` (`Answered(WaitResult)`/`ConnectionClosed`), `check_args -> WaitRequest`, the pure `changes`, `read_statuses_conn`; the seams `StatusReader` (the app's `DbStatusReader`) and `WaitClock` (the app's `TokioClock`), `SeamFuture`; `WaitResult`, `StatusChange`; `WAIT_MAX_S` (600), `WAIT_TICK` (2 s), `KNOWN_MAX` (50), `JOB_ID_MAX_BYTES` (64), `GONE`. Tests in `tools/wait_tests.rs` |
 | `tools/*_tests.rs`, `tools/test_support.rs` | one test file per tool file plus `budget_tests.rs`; `test_support` (`pub(crate)`) has the unit-name walk (`unitless_numeric_keys`), `assert_fits`, row builders, and the fixtures that drive each core to its cap (`largest_get_job`, `largest_list_jobs`, `results_json`, `grid_molecule`, `output_job`, `largest_tail_lines`/`largest_search_lines`, `index_manual`/`largest_manual`, `largest_profiles`, `largest_groups`), shared with the end-to-end tests |
 | `*_tests.rs`, `test_db.rs` | one test file per submodule, plus `submit_guard_tests.rs` for the guard's wiring; `test_db.rs` builds a migrated scratch database per test |
-| `../commands/mcp.rs` | the grant commands `mcp_create_grant`, `mcp_revoke_grant`, `mcp_get_grant`, `mcp_level_from_job` and their `*_core`/`*_conn` bodies; `GrantView`, `GrantState`; the switch's `async` commands `mcp_status`, `mcp_set_enabled(on)` over `mcp_status_core`/`mcp_set_enabled_core`; Settings → MCP's `mcp_claude_jobs_summary`, `mcp_cancel_claude_jobs` (over `cancel_claude_jobs_off_thread`), `mcp_list_audit`, `mcp_audit_row`. Tests in `commands/mcp_tests.rs` |
+| `../commands/mcp.rs` | the grant commands `mcp_create_grant`, `mcp_revoke_grant`, `mcp_get_grant`, `mcp_level_from_job` and their `*_core`/`*_conn` bodies; `GrantView`, `GrantState`; `get_grant`'s `current_grant_for_mcp_conn -> McpGrantView` (RFC 3339 times, `expires_in_s`); the switch's `async` commands `mcp_status`, `mcp_set_enabled(on)` over `mcp_status_core`/`mcp_set_enabled_core`; Settings → MCP's `mcp_claude_jobs_summary`, `mcp_cancel_claude_jobs` (over `cancel_claude_jobs_off_thread`), `mcp_list_audit`, `mcp_audit_row`. Tests in `commands/mcp_tests.rs` |
 | `switch.rs` | the switch's row: `MCP_ENABLED_KEY` (`mcp_enabled`), `read_enabled_conn`, `write_enabled_conn`, `is_reserved_setting` |
 | `server/mod.rs` | the transport's submodule list; `CONNECTIONS = 4`, `REQUESTS_PER_CONNECTION = 4`; the `DbSource` seam (`impl DbSource for DbState`) |
 | `server/paths.rs` | `resolve(runtime_dir, app_data_dir) -> Result<McpPaths, PathRefusal>`, `resolve_for_this_user`, `sun_path_max` (107); `McpPaths { dir, lock, socket, base }` |
 | `server/lock.rs` | `try_acquire(path) -> Result<Acquire, LockError>` (`Acquired(McpLock)` / `HeldElsewhere`), `has_cloexec` |
 | `server/socket.rs` | `prepare_dir`, `bind(paths, own_uid, after_bind) -> BoundSocket { listener, identity }`, `check_modes`, `unlink_if_same(identity) -> Unlinked`; `DIR_MODE = 0o700`, `SOCKET_MODE = 0o600` |
 | `server/listener.rs` | `accept_loop`, the peer check (`PeerUid`, `kernel_peer_uid`, `own_uid`, `peer_allowed`), the per-start `Registry`, the read ledger's enter (at admission) and fold (after the drain), the `Transport` stream wrapper |
-| `server/reads.rs` | the read count: `TOOL_KINDS` (every tool, `Read`/`Write`), `READ_TOOL_COUNT` (12), `kind_of`; `ReadCounts` (a connection's atomics: `count`, `total`, `by_tool`); `ReadLedger` (`enter`, `fold`, `snapshot`); `McpReads { total, connections }`, `ConnectionReads { id, state, reads, by_tool }`, `ConnectionState` (`Open`/`Closing`). Tests in `server/reads_tests.rs` |
+| `server/reads.rs` | the read count: `TOOL_KINDS` (every tool, `Read`/`Write`), `READ_TOOL_COUNT` (16; the W1-M reads take read slots), `kind_of`; `ReadCounts` (a connection's atomics: `count`, `total`, `by_tool`); `ReadLedger` (`enter`, `fold`, `snapshot`); `McpReads { total, connections }`, `ConnectionReads { id, state, reads, by_tool }`, `ConnectionState` (`Open`/`Closing`). Tests in `server/reads_tests.rs` |
 | `server/service.rs` | `McpService` (the `rmcp` `ServerHandler`: `get_grant`, the permit in `call_tool`, one router of `get_grant`, the read tools, `create_job` and the M3b tools), `ConnState { closed, permits, reads }`, `HostPaths { meminfo, data_dir }` (`production(data_dir)`); `OWN_PERMIT_TOOLS`, `takes_own_permit`; `bound_errors`/`bounded_error_text`, `ARGUMENT_ERROR_PREFIX`; `RECOVERY_SENTENCE`, `INSTRUCTIONS`, `BUSY` |
-| `server/read_tools.rs` | the ten read tools registered (`#[tool_router(router = read_tools_router)]`): their descriptions, argument structs (`ListJobsArgs`, `JobIdArgs`, `GeometryArgs`, `MeasureArgs`, `ReadOutputArgs`, `SearchManualArgs`, `MemoryEstimateArgs`, `ListGroupsArgs`, `NoArgs`; all `deny_unknown_fields`), `output_request`; the mapping `respond` → `served_text` (the cap at the boundary) / `error_text`; `on_blocking_pool`, `McpService::with_db` |
+| `server/read_tools.rs` | the fourteen read tools registered (`#[tool_router(router = read_tools_router)]`): their descriptions, argument structs (`ListJobsArgs`, `JobIdArgs`, `GeometryArgs`, `MeasureArgs`, `ReadOutputArgs`, `SearchManualArgs`, `MemoryEstimateArgs`, `ListGroupsArgs`, `CompareGeometryArgs`, `GetModeArgs` with `CompareToArgs`, `ListMoleculesArgs`, `GoatEnsembleArgs`, `NoArgs`; all `deny_unknown_fields`), `output_request`; `McpService::mode` / `goat` (the lock for the DB read only); the mapping `respond` → `served_text` (the cap at the boundary) / `error_text`; `on_blocking_pool`, `McpService::with_db` |
 | `server/gate.rs` | `AdmissionGate` (`open`, `close`, `spawn`, `task_count`, `wait_all`), `GateClosed` ("MCP is shutting down") |
 | `server/create_job_task.rs` | `create_job_call(&ConnState, &AdmissionGate, Arc<CreateJobEnv>, CreateJobArgs)`: the handler's side — the permit, the gated spawn of the one task, the await; `WriteSeams { smiles, step_b, emit, cancel }` (the write tools' seams, what the lifecycle environment carries) and `WriteWiring { gate, env, cancel }` (what each connection's service gets). Tests in `server/create_job_task_tests.rs` |
 | `server/create_job_tool.rs` | `create_job` registered (`#[tool_router(router = create_job_router)]`): `CREATE_JOB_DESCRIPTION`, `CreateJobToolArgs` (`deny_unknown_fields`). Tests in `server/create_job_tool_tests.rs` |
@@ -505,12 +511,16 @@ row; sizes only, never the text):
 |---|---|
 | `header` | 1–20,000 bytes |
 | `source` | 1–1,024 bytes (`smiles:` plus the resolver's 1000-character ASCII SMILES) |
-| `target` | 1–64 bytes (`local` or a profile id; ids are 36-byte UUIDs) |
+| `target` | 1–64 bytes (`local`, a profile id — ids are 36-byte UUIDs — or a profile name matching exactly one profile; resolved once, below) |
 | `group_id` | optional, 1–64 bytes; it must exist (checked in step A, an error with no row) |
 | `title` | optional, 1–200 bytes; absent → `Claude: <the source, cut to 100 bytes>` |
 
-A server target that is not a profile is a tool error from the memory preflight ("does not exist"),
-before classification. Step A stores the target on the job (`jobs.mcp_target`, "The stored target"
+**The target is resolved once, at argument parsing** (W1-M amendment, item 7; `resolve_target_conn`
+under a brief lock): `local`, then an exact profile id, then a byte-exact name matching exactly one
+profile. A text that is `local` or an id and also another profile's name, a name matching no profile
+or several, is a tool error naming the conflict (no audit row, nothing written). Nothing downstream
+sees the name: `mcp_target` stores the resolved id, the result's `target` names it, and the audit row's
+`args` keep the raw argument. Step A stores the target on the job (`jobs.mcp_target`, "The stored target"
 above), PROPOSED or SUBMITTED: a proposed draft runs on that target or not at all, and the audit row's
 `args` records what was asked as well.
 
@@ -1079,8 +1089,8 @@ switch-off. A transition reads the row, asks the pure `decide`, and acts, all un
   when no stop runs.
 
 **The read count** (`reads.rs`; ADR-027 M4 amendment, item 2).
-- **What counts.** A call `call_tool` admits — after its permit is taken — to one of the twelve read
-  tools: `get_grant`, the ten read tools and `wait_for_jobs`. A call that then fails argument parsing
+- **What counts.** A call `call_tool` admits — after its permit is taken — to one of the sixteen read
+  tools: `get_grant`, the fourteen read tools and `wait_for_jobs`. A call that then fails argument parsing
   still counts. A busy refusal, an unknown tool and the three write tools (`create_job`, `cancel_job`,
   `create_group`; audited instead) do not. One table, `TOOL_KINDS`, classifies every tool; a parity
   test pins it equal to the service's tool list.
@@ -1201,7 +1211,7 @@ and Revoke read it afresh at the click.
 
 ## The read tools (`tools/`, M2b)
 
-The ten read tools of decision 7 (M2 amendment, items 1, 7 and 8). Each core in `tools/` is a function
+The ten read tools of decision 7 (M2 amendment, items 1, 7 and 8) and the W1-M amendment's four. Each core in `tools/` is a function
 over a `&Connection`; `memory_estimate` takes `&DbState` because the cores it reuses lock it
 themselves, and `read_output` splits into a DB read (`output_path`) and a file read without the lock
 (`read_output_at`). A refusal is `ToolError::Refused` (or `Measure`) with the reason in words; an
@@ -1209,7 +1219,7 @@ unknown id is a refusal, not an app error. `server/read_tools.rs` registers each
 (below, "Registration").
 
 **Units (rule #11).** Every number names its unit in its field: `_eh`, `_ang`, `_deg`, `_cm1`,
-`_km_mol`, `_k`, `_s`, `_mib`, `_kib`, `_bytes`; a count ends in `_count` and an index in `_index` or
+`_km_mol`, `_kcal_mol`, `_k`, `_s`, `_mib`, `_kib`, `_bytes`; a count ends in `_count` and an index in `_index` or
 `_indices`. SQLite's `datetime('now')` times are UTC on the laptop's clock and end in `_utc`.
 `test_support::unitless_numeric_keys` walks a serialised result and lists every numeric key without
 a suffix; the `get_results`, job and `measure` tests require it empty.
@@ -1234,12 +1244,16 @@ resolver's messages quote it whole; so no refusal quotes more than 200 bytes of 
 |---|---|
 | `list_jobs` | page 20 by default, at most 40; title cut to 120 bytes, error excerpt to 240; `total_count`, `next_offset` |
 | `get_job` | header cut to 6,000, error to 4,000; at most 20 MCP reasons of 400 (`mcp_reasons_note` counts the rest) |
-| `get_results` | at most 20 imaginary modes, 200 scan points, 100 MEP points, 10 warnings of 300; each list beside its full count |
+| `get_results` | at most 20 imaginary modes (with their `imaginary_mode_indices`), 200 scan points, 100 MEP points, 10 warnings of 300; each list beside its full count |
 | `get_geometry` | refused above 600 atoms, with a pointer to `measure` |
 | `read_output` | tail: last 256 KiB of the file, 100 lines by default, at most 400, each cut to 400 bytes, stopped at 36,000 bytes of line text; search: 20 matches by default, at most 50, context at most 3 lines, stopped at 36,000 bytes, `next_offset`; query at most 200 characters |
 | `search_manual` | 10 hits by default, at most 20; snippet 400, title/file/anchor 160, at most 6 breadcrumb entries of 80; query at most 500 |
 | `list_run_targets` | at most 50 profiles (newest first), names cut to 120 |
-| `list_groups` | 50 by default, at most 100; names cut to 120 |
+| `list_groups` | 50 by default, at most 100; names cut to 120; the filters apply before paging |
+| `compare_geometry` | at most 600 **compared** atoms (a larger source compares through `atoms`); each changed-pair list at most 50, with its `_count` |
+| `get_mode` | the source refused above 600 atoms; at most 100 per-atom shares, 20 groups; the vector at 6 decimals on request |
+| `list_molecules` | 50 by default, at most 80; names cut to 120, formulas to 32 |
+| `get_goat_ensemble` | 200 members by default and at most; method level cut to 120; no coordinates |
 | `memory_estimate` | fixed shape; header at most 20,000 characters |
 
 **`list_jobs`** is a filtered, paged query over `Job::COLUMNS` / `Job::from_row` (`status`, `origin`,
@@ -1397,7 +1411,10 @@ forbidden), and it stays inside the tool's one blocking task.
 256 KiB through `local_backend::read_tail_window`, the core `read_tail_lines` (the log console's
 reader) also goes through, and reports `file_bytes`, `window_start_byte` and `read_bytes`. The
 rule-#5 gate checks `read_bytes` (what was actually read), not only the reported offset. The search streams the
-file through `output_search::search_output`, which keeps the first 500 matches and counts all.
+file through `output_search::search_output`, which counts every match and keeps a window of at most
+500 starting at the page's `offset` (`SearchOptions.skip`; the UI sends none, the first 500), so a match
+past the 500th is reachable. `kept_match_count` is the matches kept from `offset` on, and `next_offset`
+is present iff a match follows the page.
 A regular expression that does not compile is checked first (`check_regex`) and refused with the
 pattern through `echo` (at most 200 bytes, though the query bound counts 200 *characters*) and the
 `regex` error's kind ("unclosed group"); `search_output`'s own message, which quotes the whole
@@ -1423,6 +1440,107 @@ mask-count P, not one fitted to the header's ranks (ADR-024 o27.13.1).
 
 **`list_groups`** pages `list_groups_conn` (`created_at, id`).
 
+### The W1-M reads (ADR-027 W1-M amendment)
+
+`compare_geometry`, `get_mode`, `list_molecules` and `get_goat_ensemble` are registered in
+`read_tools.rs` and take the read slots of `TOOL_KINDS` (sixteen reads, nineteen tools); `get_results`,
+`read_output`, `get_grant`, `list_groups`, `create_job.target` and `memory_estimate.target` are the
+changed rows. Every result passes `within_cap` in its core and `served_text` at the boundary; the
+end-to-end tests read each at its cap with 36-byte ids (`the_largest_result_of_every_tool_fits_as_the_client_receives_it`).
+
+- **Locks and files.** `compare_geometry` runs under the lock like `measure` (the resolver's bounded
+  reads). `get_mode` reads both jobs' stored results under the lock (`mode_job_conn`: `job:<id>`, a
+  terminal success, parsed results with normal modes), releases it, then — only with `compare_to` —
+  refuses a job `outside_hess_frame` names and reads each job's `<job_dir>/input.hess` masses
+  (`hess_masses` → `HessFile::from_path` + `masses_for`; no file → `None` → the comparison is refused by
+  name). `get_goat_ensemble` reads the job row under the lock (`goat_job_conn`: a terminal success with
+  a directory), then the ensemble and the streamed `output.out` without it.
+- **`get_grant`** serves `commands::mcp::current_grant_for_mcp_conn`: the Settings view's fields with
+  `created_at`, `expires_at`, `revoked_at` as RFC 3339 UTC (`…Z`) and `expires_in_s` from the same `now`
+  (null unless active). The UI's `GrantView` is unchanged.
+- **`list_molecules`** (`molecules.rs`): reagents included, newest first; `atom_count` and the Hill
+  formula derived from the stored xyz (`null` with `xyz_readable: false` when it does not read);
+  `multiplicity_source` "stored default 1 (a reagent …)" for a reagent; `name_contains` through `LIKE`
+  with `\`, `%`, `_` escaped.
+- **`list_groups`**: `name_contains` (ASCII case-insensitive substring) and `name_equals` (byte-exact),
+  both before paging.
+- **`get_results`**: `imaginary_mode_indices`, zipped with `imaginary_freqs_cm1` (the most negative
+  first, ties by index), cut with them at 20.
+
+- **Superposition (`superpose.rs`).** Unweighted, by index, Horn's closed form: the unit eigenvector of
+  the top eigenvalue of the 4×4 matrix built from the centred cross-covariance (cyclic Jacobi) is the
+  quaternion of `R`, so `R` is a proper rotation by construction and a mirror image is never superposed.
+  Post-conditions (rule #9), each an internal error: `RᵀR = I` and `det R = +1` within 1e-9; the RMSD
+  recomputed from the applied transform (the served value) equals the closed form within 1e-8 Å **plus
+  the closed form's round-off floor** `√(64 ε (Σ|p|² + Σ|q|²) / n)`, `p` and `q` centred on each
+  structure's compared-atom centroid and summed over both (`checked_rmsd`), because the closed form
+  subtracts two numbers of size `Σ|p|²` (≈ 5e-8 Å of cancellation on an exact 20-atom copy). The floor is
+  ≈ 1.2e-7 × rms; a rotation 0.01 rad off the optimum fails it, on the real pair and on an exact copy. `rotation_determined`
+  is false, with the reason, for fewer than 3 points, a collinear set (every point within 1e-6 Å of a
+  line) or a top eigenvalue within 1e-9 of the second (relative to `Σ|p|² + Σ|q|²`). Matched against
+  numpy (`sidecar/probes/hess_frame_kabsch.py::kabsch`) on a real pair, GOAT members 107 and 0 of
+  `26716472`, rotated and moved: R within 1e-9, RMSD 1.953234961625 Å.
+- **Compare (`compare.rs`).** Without `atoms`, the same count and element sequence (the refusal names the
+  first mismatch and suggests `atoms`); with `atoms`, distinct indices in range in both, the elements
+  agreeing. Refused above 600 **compared** atoms. Every pair's distance goes through `measure_atoms`, so
+  a non-finite or coincident coordinate is `measure`'s refusal, naming the source. `b` is superposed on
+  `a`. The cap counts **compared** atoms only: the core takes the source atoms as given, without
+  `get_geometry`'s whole-source cap, so a source above 600 atoms (a big SOLVATOR cluster) compares
+  through `atoms`, and an `atoms` list longer than 600 is refused before any work. Perception: bonded iff d < 1.2 (r_i + r_j) with `parse::elements::perception_radius_angstrom`
+  (every entry of the TS single-bond table, a parity test over all 118 symbols both ways), separate from
+  `covalent_radius_angstrom` (SOLVATOR check 4 unchanged). A pair with an end in
+  `parse::elements::CATION_ELEMENTS` (a Rust copy of `bond-display.ts`'s set, parity-tested) goes to
+  `cation_contacts_formed` / `_broken`; a pair with an element outside the table is counted in
+  `unperceived_pair_count`. Entries `{atom_a_index, atom_b_index, distance_a_ang, distance_b_ang,
+  threshold_ang}` (4 decimals), ordered by |Δd| descending then by index, at most 50 per list with its
+  `_count`; four full lists at 600 atoms fit the cap.
+- **Mode (`mode.rs`).** Column `mode_index` of the row-major `normal_modes` (`v[a][c] =
+  normal_modes[(3a + c) n + k]`, the layout `mode.ts` uses), the index counting the trans/rot zero
+  modes. Refused: a matrix that is not `n²`, `n ≠ 3 · atoms`, a frequency count ≠ `n`, more than 600
+  atoms, an index out of range, a frequency of exactly 0, Σ v² off 1 by more than 1e-6. Per-atom shares
+  of the squared norm (their sum asserted 1): those ≥ 0.001, largest first, at most 100, with
+  `omitted_share`; `group_shares` `{group_index, share}` for up to 20 groups (distinct in-range
+  indices, overlap allowed); `displacement` at 6 decimals on request. `compare_modes` asserts each job's
+  `frequencies.elements == final_geometry.elements`, applies the compare rules to the two final
+  geometries, superposes the second on the first, rotates the second mode by the same `R`, and gives
+  `abs_cos` (sign ignored) in the **mass-weighted** metric (F1, re-decided by Anton; amendment rev. 1):
+  each component times √m of its atom, the masses ORCA's own from each job's `.hess` `$atoms`
+  (`HessFile::masses_for`, read at call time; `ModeSide.masses: None` — no `.hess` — refuses by name).
+  Raw Cartesian, two different modes of one job are not orthogonal (saddle modes 6/7: 0.239; max 0.618),
+  because `.hess` columns are `x_k ∝ M^-½ l_k`; mass-weighted they are (≤ 1.2e-11). **Post-condition,
+  for each job** (`check_mass_weighted_orthogonality`): its mode against every other non-zero-frequency
+  mode below 1e-6 |cos| — refused otherwise (unit or permuted masses fail it), and refused with fewer
+  than two vibrational modes. `share_on_atoms` is in the same mass-weighted metric (V3); `mode_view`'s
+  per-atom and group shares stay Cartesian. The cosine is withheld (`abs_cos_withheld`) when the
+  rotation is not determined or a mode has no displacement on the compared atoms.
+  `outside_hess_frame(input)` names a job outside the measured `.hess` frame from the input's own
+  tokens: any NEB variant (`results::input_has_neb`) or `UseSym` as a case-insensitive whole token on
+  any line outside a `#` comment — no `%` block is parsed, so a nested `end` cannot hide it (it may
+  over-flag, never miss; the verifier's Part A LOW-1) — `get_mode` refuses
+  `compare_to` with it. `imaginary_mode_indices` lists the negative-frequency indices most negative
+  first, ties by index — `get_results`' order, so the two zip.
+- **GOAT ensemble (`goat.rs`).** Members from `read_ensemble_text` + `XyzFile::frame_comments` (member k
+  = the frame `job:<id>/goat:<k>` resolves): the leading token Eh (non-finite → `NaN` → refused), the
+  `converged=` flag. `output.out` is streamed (`read_until`, lossy UTF-8) for the first "Final ensemble
+  info" block with the `goat.md` regexes; the scan returns at `Lowest energy conformer … Eh` and never
+  reads further (rule #5). Checks in order, each a named `GoatRefusal`: rows = frames; `k` contiguous from
+  0; every energy finite; |E₀ − lowest| ≤ 1e-6 Eh; every |ΔE_comment − ΔE_table| ≤ 0.001 kcal/mol (a
+  ratio within 1 % of 627.5, 1/627.5, 2625.5 or 27.21 names the unit); non-decreasing energies; with every
+  degeneracy 1, each weight within 0.01 pp of ORCA's `% total` (`population_check:
+  matched_orca_percent_total`), else `skipped_degeneracy_above_one`. No block, no terminator, no
+  `output.out` → refused. ΔE and weights over the whole ensemble, then a page (default and max 200,
+  `next_offset`); `method_level` is the input's `!` lines, clipped to 120 bytes; `unit_check` states
+  what was compared. All 28 stored GOAT dirs (793 members, the 240-member one included) are served by it
+  (a one-off run, 2026-12-06).
+- **`target` (`targets.rs`).** `resolve_target` is pure over `(id, name)` pairs (`resolve_target_conn`
+  reads them from `server_profiles`; `create_job` and `memory_estimate` call it): `"local"`, then an exact
+  id, then a byte-exact name matching one profile. Refused by name: a text that is `"local"` or an id
+  and also **another** profile's name (ambiguous, never settled by precedence; the refusal names the
+  conflicting profile id and says to rename it, so a profile named `local` blocks the `local` target
+  until renamed), a name matching no profile or several (the ids listed, at most 5).
+- **`get_grant` times (`grant.rs`).** `rfc3339_of_utc_text` and `expires_in_s` (the epoch seconds by
+  `days_from_civil`, no date crate), `None` unless the status is `Active`.
+
 ### Registration (`server/read_tools.rs`)
 
 Each tool is a thin shell: typed arguments, the core's call with its lock, and the mapping.
@@ -1436,8 +1554,12 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
 | `read_output` | `job_id`; the tail: `lines` (1–400); a search: `query` (1–200), `regex`, `case_sensitive` (both default false), `context_lines` (≤ 3), `offset`, `limit` (1–50) |
 | `search_manual` | `query` (≤ 500), `limit` (1–20) |
 | `list_run_targets` | none |
-| `memory_estimate` | `header` (≤ 20,000), `target` (`"local"` or a profile id) |
-| `list_groups` | `offset`, `limit` (1–100) |
+| `memory_estimate` | `header` (≤ 20,000), `target` (`"local"`, a profile id or a unique profile name, ≤ 200) |
+| `list_groups` | `name_contains`, `name_equals` (each ≤ 200), `offset`, `limit` (1–100) |
+| `compare_geometry` | `a`, `b` (each ≤ 200, sources as in `get_geometry`), `atoms` (1–600 0-based indices, optional) |
+| `get_mode` | `source` (`job:<id>`, ≤ 200), `mode_index`, `groups` (≤ 20 lists of 0-based indices), `include_vector` (default false), `compare_to` `{source (≤ 200), mode_index, atoms (1–600)}` |
+| `list_molecules` | `name_contains` (≤ 200), `offset`, `limit` (1–80) |
+| `get_goat_ensemble` | `job_id` (≤ 200), `offset`, `limit` (1–200) |
 | `create_job` (`create_job_tool.rs`) | `header` (1–20,000), `source` (1–1,024), `target` (1–64), `group_id` (1–64), `title` (1–200): the core's bounds |
 
 - **Arguments.** Every argument struct has `deny_unknown_fields`, so its schema has
@@ -1574,14 +1696,15 @@ refresh).
 `every_m3b_tool_answers_through_respond`; the app's cancel world is pinned in `wiring_tests`); the exit flag's are `local_backend::tests`; the transport's are
 `mcp::server::`, the wiring's `mcp::server::wiring_tests`, the read tools' cores `mcp::tools::` and
 their registration end to end `mcp::server::read_tools_tests`, where `every_tool_answers_through_respond`
-pins that each of the ten tools is served as compact JSON, the shape only `respond` writes), `cargo test -p orcastudio --lib commands::mcp`
+pins that each of the fourteen tools is served as compact JSON (no whitespace outside string literals; the length comparison it used before broke on `get_mode`'s unrounded floats, which `serde_json` without `float_roundtrip` may re-print one ulp longer), the shape only `respond` writes), `cargo test -p orcastudio --lib commands::mcp`
 the grant, switch and Settings → MCP commands' tests (the read count's are `mcp::server::reads_tests`,
 "Cancel Claude's jobs"' `mcp::claude_jobs_tests`, the audit view's `mcp::audit_view_tests`),
 `npx vitest run src/mcp` the Settings → MCP pure logic (the expiry under `TZ=Europe/Kyiv`, across both
 DST changes) and its components (`McpSection.panels.test.tsx`: the read count, the grant card and editor,
 Revoke, "Cancel Claude's jobs", the audit table; `invoke`, `listen` and the dialog mocked), `cargo test -p orcastudio --test mcp_relay_bin` the built
 binary's relay, `npx vitest run src/screens/SettingsScreen.mcp.test.tsx` the switch row, and
-`npx vitest run src/scene/charge-mult-parity.test.ts` the TS half of the C1 parity. The schema tests are
+`npx vitest run src/scene/charge-mult-parity.test.ts` the TS half of the C1 parity, and
+`npx vitest run src/scene/ensemble.parity.test.ts` the TS half of the ensemble-weighting parity (W1-M). The schema tests are
 `cargo test -p orcastudio --lib db::tests::` (v24 names in `modules/tauri-core.md`). The negative
 controls are recorded in `log.md`: one per row plus the ADR's M1a list in the M1a entry, and the M1b
 list in the M1b Part A entry, the Part B list in the M1b Part B entry, and the M2a Part A and Part B
@@ -1591,4 +1714,4 @@ their entries (2026-11-21; the scripts that re-run them are named there), and th
 Part B lists in their entries (2026-11-21), the M4a Part A list in its entry (2026-11-21; script
 `m4a_parta_controls.py`) and the M4a Part B list in its entry (2026-11-21; script
 `m4a_partb_controls.py`) and the M4b Part A list in its entry (2026-11-22; script
-`m4b_parta_controls.py`). The ASE pin is `pytest sidecar/tests/test_geometry.py` (in the sidecar venv).
+`m4b_parta_controls.py`), and the W1-M Part A list in its entry (2026-12-06). The ASE pin is `pytest sidecar/tests/test_geometry.py` (in the sidecar venv).

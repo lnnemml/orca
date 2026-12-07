@@ -1,5 +1,7 @@
-//! The ten read tools registered in the `rmcp` service (ADR-027 decision 7; M2 amendment, items 1,
-//! 7 and 8; unit M2b Part B). Each tool is a thin shell over its core in [`crate::mcp::tools`]: typed
+//! The fourteen read tools registered in the `rmcp` service (ADR-027 decision 7; M2 amendment, items
+//! 1, 7 and 8; unit M2b Part B; the W1-M amendment's `compare_geometry`, `get_mode`, `list_molecules`
+//! and `get_goat_ensemble`). With `get_grant` (`service.rs`) and `wait_for_jobs` (`m3b_tools.rs`) they
+//! are the sixteen reads of `reads::TOOL_KINDS`. Each tool is a thin shell over its core in [`crate::mcp::tools`]: typed
 //! arguments, the core's call with the right lock, and [`respond`].
 //!
 //! **Arguments.** Each tool takes one struct with `deny_unknown_fields`, so a misspelt or unknown
@@ -14,9 +16,12 @@
 //! - `memory_estimate` takes no lock here: its core locks `DbState` itself (twice, briefly);
 //! - `read_output` locks only to read the job's `output.out` path ([`output_path`]); the guard is
 //!   dropped before the file is read ([`read_output_at`]);
-//! - `get_geometry` and `measure` on a `scan:`, `neb:` or `goat:` source hold the lock across the
-//!   resolver's bounded, size-capped file reads of that job's directory, as the app's own commands
-//!   that read them do. That is allowed: only an `.await` under the lock is forbidden.
+//! - `get_geometry`, `measure` and `compare_geometry` on a `scan:`, `neb:` or `goat:` source hold the
+//!   lock across the resolver's bounded, size-capped file reads of that job's directory, as the app's
+//!   own commands that read them do. That is allowed: only an `.await` under the lock is forbidden;
+//! - `get_mode` reads the jobs' stored results under the lock and each job's `input.hess` masses after
+//!   it is released; `get_goat_ensemble` reads the job row under the lock and the ensemble and the
+//!   streamed `output.out` after it.
 //!
 //! **What the client receives** ([`respond`]). A result is the core's value as compact JSON, every
 //! field kept (`withheld_fields`, the truncation flags), and checked once more against
@@ -35,7 +40,11 @@ use serde::{Deserialize, Serialize};
 use super::service::{recovery_sentence, McpService};
 use crate::commands::settings::DbState;
 use crate::error::AppError;
+use crate::mcp::tools::compare::compare_geometry;
 use crate::mcp::tools::geometry::{get_geometry, measure};
+use crate::mcp::tools::goat::{goat_ensemble_at, goat_job_conn, GoatEnsembleView};
+use crate::mcp::tools::mode::{get_mode_of, hess_masses, mode_job_conn, outside_hess_frame, CompareTo, GetModeView, ReadModeJob};
+use crate::mcp::tools::molecules::list_molecules;
 use crate::mcp::tools::groups::list_groups;
 use crate::mcp::tools::jobs::{get_job, list_jobs, JobFilter};
 use crate::mcp::tools::manual::search_manual;
@@ -92,7 +101,8 @@ pub(super) const GET_JOB: &str = concat!(
 
 const GET_RESULTS: &str = concat!(
     "A bounded summary of a job's parsed results; every number names its unit in its field name: ",
-    "final energy (Eh), converged, imaginary modes (cm-1, IR km/mol), thermochemistry (Eh, K), the ",
+    "final energy (Eh), converged, imaginary modes (cm-1, IR km/mol, and imaginary_mode_indices, the ",
+    "mode_index get_mode takes), thermochemistry (Eh, K), the ",
     "relaxed-scan profile (Å or degrees, Eh) and the NEB summary (Å, Eh). Each list is capped and ",
     "states its full count; parsed: false says why there are no results. ",
     recovery_sentence!()
@@ -119,8 +129,8 @@ const READ_OUTPUT: &str = concat!(
     "A bounded tail or search of a job's output.out, never the whole file. Without query: the last ",
     "lines (default 100, at most 400, from the last 256 KiB). With query: a search, a literal ",
     "substring or a regular expression (regex: true), 20 matches by default and at most 50, up to 3 ",
-    "context lines, paged with offset. Long lines are cut, and the result says when it cut or ",
-    "stopped. ",
+    "context lines, paged with offset and next_offset (every match is reachable; total_match_count ",
+    "counts them all). Long lines are cut, and the result says when it cut or stopped. ",
     recovery_sentence!()
 );
 
@@ -139,8 +149,9 @@ const LIST_RUN_TARGETS: &str = concat!(
 );
 
 const MEMORY_ESTIMATE: &str = concat!(
-    "The memory and disk check a job with this input header would get on a target (\"local\" or a ",
-    "server profile id from list_run_targets), with the %maxcore the app would set (MiB). Leave ",
+    "The memory and disk check a job with this input header would get on a target (\"local\", a ",
+    "server profile id, or a profile name that is unique, from list_run_targets), with the %maxcore ",
+    "the app would set (MiB). Leave ",
     "%maxcore out of the header: the app sets it. verdict is Fits only when every fact is known and ",
     "nothing warns. ",
     recovery_sentence!()
@@ -148,7 +159,49 @@ const MEMORY_ESTIMATE: &str = concat!(
 
 const LIST_GROUPS: &str = concat!(
     "Job groups in creation order, one page at a time (default 50, at most 100): id, name, ",
-    "parent_id (null at the root) and creation time (UTC). ",
+    "parent_id (null at the root) and creation time (UTC). name_contains filters by substring ",
+    "(ASCII case-insensitive), name_equals by the exact name (a duplicate check in one call); ",
+    "total_count counts the matches. ",
+    recovery_sentence!()
+);
+
+const COMPARE_GEOMETRY: &str = concat!(
+    "Compares two stored geometries a and b (sources as in get_geometry) atom by atom, 0-based: ",
+    "rmsd_ang after superposing b on a (rotation_determined false for <3 or collinear atoms), ",
+    "max_abs_distance_delta_ang with its pair_indices, and pairs that became bonded or not ",
+    "(d < 1.2 x the covalent radius sum; distances Å) in bonds_formed/broken, s-block contacts ",
+    "(Li..Ba) apart in cation_contacts_formed/broken, at most 50 each with a _count. Without atoms ",
+    "the element sequences must match; atoms (at most 600) compares a common part. Measurements, ",
+    "not verdicts. ",
+    recovery_sentence!()
+);
+
+const GET_MODE: &str = concat!(
+    "One normal mode of a job:<id> with a frequency calculation. mode_index counts the trans/rot ",
+    "zero modes (get_results lists imaginary_mode_indices); a zero mode is refused. Returns ",
+    "frequency_cm1, each atom's share of the squared displacement (>= 0.001, at most 100, ",
+    "omitted_share), group shares, the Cartesian displacement on include_vector. compare_to ",
+    "{source, mode_index, atoms} gives abs_cos in mass-weighted coordinates after superposing, with ",
+    "rmsd_ang and share_on_atoms; refused for NEB or UseSym jobs, without a .hess, or if the ",
+    "modes fail their orthogonality check. ",
+    recovery_sentence!()
+);
+
+const LIST_MOLECULES: &str = concat!(
+    "Stored molecules, reagents included, newest first, so one can be used as molecule:<id> (names ",
+    "are not unique): id, name, charge, multiplicity and its source, atom_count and Hill formula ",
+    "from the stored xyz (null if it does not read), creation time (UTC), is_reagent. ",
+    "name_contains filters by substring (ASCII case-insensitive; % and _ match themselves). Page with ",
+    "offset and limit (default 50, at most 80) and next_offset. ",
+    recovery_sentence!()
+);
+
+const GET_GOAT_ENSEMBLE: &str = concat!(
+    "A finished GOAT job's conformer ensemble, without coordinates (use job:<id>/goat:<member_index> ",
+    "in get_geometry): energy_eh, delta_e_kcal_mol against member 0, boltzmann_weight_electronic at ",
+    "298.15 K over the whole ensemble (electronic energy, not a free-energy population), converged, ",
+    "ORCA's degeneracy_count, and the method level. Each call checks the energies' unit against ",
+    "output.out and is refused if the check fails or cannot run. Pages of at most 200, next_offset. ",
     recovery_sentence!()
 );
 
@@ -268,11 +321,92 @@ pub struct MemoryEstimateArgs {
 #[serde(deny_unknown_fields)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListGroupsArgs {
+    /// Only groups whose name contains this (ASCII case-insensitive). At most 200 characters.
+    #[schemars(length(max = 200))]
+    pub name_contains: Option<String>,
+    /// Only groups with exactly this name. At most 200 characters.
+    #[schemars(length(max = 200))]
+    pub name_equals: Option<String>,
     /// Groups to skip (default 0): the previous page's next_offset.
     pub offset: Option<usize>,
     /// Groups in this page (default 50, at most 100).
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct CompareGeometryArgs {
+    /// The first geometry: as in get_geometry.
+    #[schemars(length(max = 200))]
+    pub a: String,
+    /// The second geometry, superposed on a.
+    #[schemars(length(max = 200))]
+    pub b: String,
+    /// 0-based atom indices present in both, with the same elements (at most 600); all atoms if absent.
+    #[schemars(length(min = 1, max = 600))]
+    pub atoms: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct CompareToArgs {
+    /// job:<id> of the other job.
+    #[schemars(length(max = 200))]
+    pub source: String,
+    /// The other job's mode index (trans/rot zero modes counted).
+    pub mode_index: usize,
+    /// 0-based atom indices present in both jobs, with the same elements (at most 600); all if absent.
+    #[schemars(length(min = 1, max = 600))]
+    pub atoms: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct GetModeArgs {
+    /// job:<id> of a job with a frequency calculation.
+    #[schemars(length(max = 200))]
+    pub source: String,
+    /// The mode's index in the frequency list, trans/rot zero modes counted.
+    pub mode_index: usize,
+    /// Groups of 0-based atom indices (at most 20; they may overlap): each group's share.
+    #[schemars(length(max = 20))]
+    pub groups: Option<Vec<Vec<usize>>>,
+    /// Include the Cartesian displacement per atom (default false).
+    pub include_vector: Option<bool>,
+    /// Another job's mode to compare with (mass-weighted |cos| after superposition).
+    pub compare_to: Option<CompareToArgs>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ListMoleculesArgs {
+    /// Only molecules whose name contains this (ASCII case-insensitive). At most 200 characters.
+    #[schemars(length(max = 200))]
+    pub name_contains: Option<String>,
+    /// Molecules to skip (default 0): the previous page's next_offset.
+    pub offset: Option<usize>,
+    /// Molecules in this page (default 50, at most 80).
+    #[schemars(range(min = 1, max = 80))]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct GoatEnsembleArgs {
+    /// The GOAT job's id (from list_jobs).
+    #[schemars(length(max = 200))]
+    pub job_id: String,
+    /// Members to skip (default 0): the previous page's next_offset.
+    pub offset: Option<usize>,
+    /// Members in this page (default and at most 200).
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: Option<u32>,
 }
 
 /// `read_output`'s request: the tail without `query`, a search with it. A search-only argument with
@@ -380,6 +514,48 @@ impl McpService {
         .await
     }
 
+    /// `get_mode`: the jobs' stored results under the lock, then each compared job's `.hess` masses
+    /// after it is released. A job outside the measured `.hess` frame is refused before its `.hess`
+    /// is read.
+    async fn mode(&self, a: GetModeArgs) -> Result<GetModeView, ToolError> {
+        let db = self.db.clone();
+        on_blocking_pool(move || {
+            let (first, second) = {
+                let conn = lock(db.db())?;
+                let first = mode_job_conn(&conn, &a.source)?;
+                let second = a.compare_to.as_ref().map(|c| mode_job_conn(&conn, &c.source)).transpose()?;
+                (first, second)
+            };
+            let compare = a.compare_to.map(|c| CompareTo { source: c.source, mode_index: c.mode_index, atoms: c.atoms });
+            let read = |job: crate::mcp::tools::mode::ModeJob| -> Result<ReadModeJob, ToolError> {
+                if let Some(why) = outside_hess_frame(&job.input) {
+                    return Err(ToolError::refused(format!("{}: {why}; compare_to is refused", crate::mcp::tools::echo(&job.source))));
+                }
+                let masses = hess_masses(&job)?;
+                Ok(ReadModeJob { job, masses })
+            };
+            let (first, second) = match second {
+                None => (ReadModeJob { job: first, masses: None }, None),
+                Some(second) => (read(first)?, Some(read(second)?)),
+            };
+            get_mode_of(&first, a.mode_index, a.groups.as_deref(), a.include_vector.unwrap_or(false), second.as_ref().zip(compare.as_ref()))
+        })
+        .await
+    }
+
+    /// `get_goat_ensemble`: the job row under the lock, the ensemble and `output.out` after it.
+    async fn goat(&self, a: GoatEnsembleArgs) -> Result<GoatEnsembleView, ToolError> {
+        let db = self.db.clone();
+        on_blocking_pool(move || {
+            let (dir, input) = {
+                let conn = lock(db.db())?;
+                goat_job_conn(&conn, &a.job_id)?
+            };
+            goat_ensemble_at(&a.job_id, &dir, &input, a.offset, a.limit)
+        })
+        .await
+    }
+
     /// `memory_estimate`: no lock here; the core locks `DbState` itself.
     async fn estimate(&self, a: MemoryEstimateArgs) -> Result<crate::mcp::tools::memory::MemoryEstimateView, ToolError> {
         let (db, host) = (self.db.clone(), self.host.clone());
@@ -440,6 +616,29 @@ impl McpService {
 
     #[tool(description = LIST_GROUPS)]
     async fn list_groups(&self, Parameters(a): Parameters<ListGroupsArgs>) -> Result<CallToolResult, ErrorData> {
-        Ok(respond("list_groups", self.with_db(move |c| list_groups(c, a.offset, a.limit)).await))
+        let read = move |c: &Connection| list_groups(c, a.name_contains.as_deref(), a.name_equals.as_deref(), a.offset, a.limit);
+        Ok(respond("list_groups", self.with_db(read).await))
+    }
+
+    #[tool(description = COMPARE_GEOMETRY)]
+    async fn compare_geometry(&self, Parameters(a): Parameters<CompareGeometryArgs>) -> Result<CallToolResult, ErrorData> {
+        let read = move |c: &Connection| compare_geometry(c, &a.a, &a.b, a.atoms.as_deref());
+        Ok(respond("compare_geometry", self.with_db(read).await))
+    }
+
+    #[tool(description = GET_MODE)]
+    async fn get_mode(&self, Parameters(a): Parameters<GetModeArgs>) -> Result<CallToolResult, ErrorData> {
+        Ok(respond("get_mode", self.mode(a).await))
+    }
+
+    #[tool(description = LIST_MOLECULES)]
+    async fn list_molecules(&self, Parameters(a): Parameters<ListMoleculesArgs>) -> Result<CallToolResult, ErrorData> {
+        let read = move |c: &Connection| list_molecules(c, a.name_contains.as_deref(), a.offset, a.limit);
+        Ok(respond("list_molecules", self.with_db(read).await))
+    }
+
+    #[tool(description = GET_GOAT_ENSEMBLE)]
+    async fn get_goat_ensemble(&self, Parameters(a): Parameters<GoatEnsembleArgs>) -> Result<CallToolResult, ErrorData> {
+        Ok(respond("get_goat_ensemble", self.goat(a).await))
     }
 }

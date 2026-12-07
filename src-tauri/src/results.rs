@@ -1009,7 +1009,7 @@ fn parse_and_store_neb(
 /// Whether a job's input requests a NEB run — a `NEB`/`NEB-TS`/`NEB-CI` token on a `!`
 /// keyword line. Mirrors [`input_is_goat`]'s whole-token, case-insensitive tokenizer
 /// (split on non-alphanumeric, so `NEB-TS` yields the `NEB` token). NOT a fragile regex.
-fn input_has_neb(input_content: &str) -> bool {
+pub(crate) fn input_has_neb(input_content: &str) -> bool {
     input_content
         .lines()
         .filter(|l| l.trim_start().starts_with('!'))
@@ -1556,7 +1556,7 @@ fn cycle_energy_cross_check(opt_e: &[f64], traj_e: &[f64]) -> Result<(), String>
 /// (word-boundary, case-insensitive) — the Rust twin of the frontend's
 /// `isGoatInput`. A GOAT trajectory is conformers, not one optimization's cycles,
 /// so the cycle-energy cross-check does not apply to it.
-fn input_is_goat(input_content: &str) -> bool {
+pub(crate) fn input_is_goat(input_content: &str) -> bool {
     input_content
         .lines()
         .filter(|l| l.trim_start().starts_with('!'))

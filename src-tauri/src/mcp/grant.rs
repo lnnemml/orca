@@ -111,6 +111,43 @@ pub fn check_utc_text(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A stored UTC time (`YYYY-MM-DD HH:MM:SS`, checked by [`check_utc_text`]) as RFC 3339,
+/// `YYYY-MM-DDTHH:MM:SSZ`: the form `get_grant` emits (ADR-027 W1-M amendment, item 7), so the
+/// research session can compare the expiry with its own clock without guessing the zone. Pure.
+pub fn rfc3339_of_utc_text(s: &str) -> Result<String, String> {
+    check_utc_text(s)?;
+    Ok(format!("{}T{}Z", &s[..10], &s[11..]))
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's `days_from_civil`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Seconds since the Unix epoch of a stored UTC time (checked by [`check_utc_text`]).
+pub fn epoch_seconds_of_utc_text(s: &str) -> Result<i64, String> {
+    check_utc_text(s)?;
+    let num = |r: std::ops::Range<usize>| s[r].parse::<i64>().map_err(|e| format!("`{s}`: {e}"));
+    let days = days_from_civil(num(0..4)?, num(5..7)?, num(8..10)?);
+    Ok(days * 86_400 + num(11..13)? * 3_600 + num(14..16)? * 60 + num(17..19)?)
+}
+
+/// `get_grant`'s `expires_in_s`: the seconds from `now` (the same `now_utc_conn` read the status was
+/// judged at) to `expires_at`, **only while the grant is active**; `None` for an expired or revoked
+/// one (a negative or stale countdown is not served). Pure.
+pub fn expires_in_s(expires_at: &str, now: &str, status: GrantStatus) -> Result<Option<i64>, String> {
+    if status != GrantStatus::Active {
+        return Ok(None);
+    }
+    Ok(Some(epoch_seconds_of_utc_text(expires_at)? - epoch_seconds_of_utc_text(now)?))
+}
+
 /// A target as stored and as the UI spells it: `"local"`, or the server profile id.
 pub(crate) fn target_text(t: &Target) -> &str {
     match t {

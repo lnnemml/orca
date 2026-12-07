@@ -50,10 +50,15 @@ export const ROOM_TEMPERATURE_K = 298.15;
 
 /**
  * Boltzmann populations w_i = exp(−ΔE_i / RT) / Σ_j exp(−ΔE_j / RT) over the
- * conformer ensemble, at temperature `tempK`. Pure TS-only display analysis —
- * NOT a Rust/TS byte-identical pair: this is derived weighting shown in the
- * panel, not text emitted into an ORCA input file, so there is deliberately no
- * `orcastudio-core` mirror (don't "fix" this by adding one). Populations are
+ * conformer ensemble, at temperature `tempK`. Display analysis, NOT a Rust/TS
+ * byte-identical pair: this is derived weighting, not text emitted into an ORCA
+ * input file, so there is no `orcastudio-core` mirror. There ARE two
+ * implementations, held equal by a parity test (ADR-027 W1-M amendment, item 5,
+ * F3): this one for the panel, and a Rust port (`delta_e_kcal` /
+ * `boltzmann_weights` in `src-tauri/src/mcp/tools/goat.rs`) for the MCP
+ * `get_goat_ensemble` read. Both assert against one golden file written by these
+ * functions (`ensemble.parity.test.ts`, `goat_tests.rs`); change one, regenerate
+ * the golden from here, and the other side must follow. Populations are
  * DERIVED, never persisted — computed on the fly from the parsed ensemble at
  * render time (same one-source-of-truth rule the C2b absolute-barrier work
  * settled: a cached scalar drifts from its source).
