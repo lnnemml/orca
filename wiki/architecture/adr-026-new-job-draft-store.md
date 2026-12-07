@@ -88,6 +88,9 @@ back** (Anton's observation, 2026-11-19). Cause (line numbers at `d1551db`):
    Run On while `maxcoreTouched` is false, now across remounts.
 5. **When the draft is cleared** (Anton: the clearing points; Anton, round-1 fork: **only the work
    slice**):
+   > **Group default amended by [ADR-030](adr-030-organization-workspace.md) §2:** the untouched default is
+   > ADR-030's table (last-used, New iteration → its job's group), not `activeGroupId`, and a seed or a
+   > successful create resets `groupTouched`. The rest of this item stands.
    - `resetDraft` = the work slice to its initial value **and** `seedScene(null, …)` on the scene
      store, in one function, the only clearing path. **The preferences slice is kept with its touched
      flags** — the next job starts with the same method, Run On and group. Untouched preferences keep
@@ -175,7 +178,8 @@ back** (Anton's observation, 2026-11-19). Cause (line numbers at `d1551db`):
    **The group likewise:** once `list_groups` loads successfully, a touched `pickedGroupId` that is no
    longer in the list (a group deleted in the Jobs sidebar while away; `move_job` refuses it,
    `groups.rs:173–175`) resets `groupTouched` — the picker follows `activeGroupId` again — and a
-   notice says so; a failed list changes nothing.
+   notice says so; a failed list changes nothing. *(Amended by ADR-030 §2: it resets to ADR-030's
+   default, not `activeGroupId`.)*
 10. **Async completions are bound to a draft generation.** The draft carries a `generation` counter,
     bumped by `resetDraft` and by applying a seed. Every async path that writes the draft or the
     scene store after an `await` — `generateFromSmiles` (l.1274–1316), the structure-file import
@@ -192,7 +196,7 @@ back** (Anton's observation, 2026-11-19). Cause (line numbers at `d1551db`):
     scene; after the conformer `replace` branch (scene changed while New Job was unmounted) the
     scene→content effect re-projects the block on mount, as designed. An xtb optimisation in flight
     when the user leaves is dropped on unmount as today (Open). `activeGroupId` keeps driving the group
-    default while `groupTouched` is false.
+    default while `groupTouched` is false. *(Amended by ADR-030 §2: ADR-030's default does.)*
 12. **Gates (conventions; each with a negative control that must go red).**
     - **Pure (Part A)**, on the draft store module and pure helpers:
       - `resetDraft` empties the work slice and the scene store and keeps the preferences slice with
@@ -231,7 +235,7 @@ back** (Anton's observation, 2026-11-19). Cause (line numbers at `d1551db`):
         the store after the reset → red); a failed create keeps the draft (NC: clear before the invoke
         resolves → red);
       - "New draft" while mounted: Run On = the resolved `last_run_target` when untouched, group =
-        `activeGroupId` when untouched, the `%maxcore` default when untouched (NC: a constant reset →
+        `activeGroupId` when untouched *(ADR-030: its default)*, the `%maxcore` default when untouched (NC: a constant reset →
         red);
       - a molecule seed on a non-empty draft shows the prompt; *Keep draft* leaves both stores intact
         (NC: apply without asking → red);

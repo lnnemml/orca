@@ -677,7 +677,7 @@ accordion, busy flags and the draft notice are not touched.
     `loadRunTarget`'s `profiles(list, error, settings)` callback, which runs before the touched check,
     so an un-touched choice is preselected in the same load.
   - `revalidateGroup(prefs, groups, activeGroupId)`: a deleted group makes the pick untouched again,
-    following the active group.
+    following the active group. *(ADR-030 §2, unit U1: it resets to ADR-030's default instead.)*
   - **A kept pick is shown as itself while its list is not loaded** (`unlistedPick`, Anton). While
     `list_server_profiles` is loading or after it failed, a non-null `runTarget` missing from the
     options gets its own option "‹id› — profile list not loaded", so the select never shows Local for a

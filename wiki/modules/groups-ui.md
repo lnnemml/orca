@@ -30,7 +30,9 @@ things, so they can never disagree:
 1. **The deep jobs filter** — `JobsScreen` renders `filterJobsByGroup(jobs, selection, groups)`.
 2. **The New Job destination picker's default** — `App` derives `activeGroupId = selection.kind ===
    "group" ? selection.id : null` and passes it to `NewJobScreen`, where it is the **default** of the
-   explicit `<GroupSelect>` (overridable — see "Explicit destination-group picker" below).
+   explicit `<GroupSelect>` (overridable — see "Explicit destination-group picker" below). *(To be
+   replaced by [ADR-030](../architecture/adr-030-organization-workspace.md) §2 in its unit U1 — a path
+   picker with a last-used default; this page describes the code until U1 lands.)*
 3. **The Move-to exclusion** — a group's move picker offers `moveTargetsFor(groups, id)`.
 
 Filter (1) and exclusion (3) both derive from the **same** pure `descendantGroupIds` (one subtree
@@ -218,7 +220,8 @@ what to do with the emitted value. Two invariants, both pure-tested:
 The New Job form mounts a `<GroupSelect>` (a "Group" field beside the title) so the user **explicitly
 chooses** where the job lands. It supersedes the 4.7.3 implicit active-group assign:
 
-- **Default follows the active group until touched.** `pickedGroupId` initializes to `activeGroupId`,
+- **Default follows the active group until touched** *(current code; ADR-030 §2 replaces it in U1)*.
+  `pickedGroupId` initializes to `activeGroupId`,
   and an effect keeps it in sync **while `groupTouched` is false** — so switching the sidebar group
   before creating updates the default (a `groupTouched` flag, NOT a naive `useState(activeGroupId)`
   init that would freeze on the first render). The first explicit pick sets `groupTouched` and freezes

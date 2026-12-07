@@ -1729,12 +1729,14 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
               a source — ADR-029) ✅ `ec94afa` (live gate 2026-12-06); parsers
               (A4, A6, A1 route + collect, A5 additive) ✅ `24c3b0e`; remote collect A7 (live gate on
               uni, with B10 live remote output); MCP reads W1-M — B4/B5/B6/B9/A11/A12 (ADR-027 W1-M
-              amendment, accepted 2026-12-06, rev. 1 mass-weighted cosine; Part A + Part B code done,
-              pending verifier and Anton's live gate from a research session);
-              UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import (W1-U ✅ live gate 2026-12-06)
-        - [ ] **Wave 2 — job organization, design first:** projects (C1), source chain (C5), placement
-              (C3) + MCP move/rename (B7), real start/end times (A10), SI export (B12), profile table
-              (B11); A8 auto-retry, B13 reconnect
+              amendment, accepted 2026-12-06, rev. 1 mass-weighted cosine) ✅ `7972883` (live gate
+              2026-12-07 from a research session);
+              UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import (W1-U ✅ `998fe20`, live gate 2026-12-06)
+        - [ ] **Wave 2 — job organization, design first:** projects (C1), placement (C3) + MCP
+              move/rename (B7), molecules in the tree — **ADR-030 accepted 2026-12-07** (units U1 picker,
+              U2 projects, U3 molecules, U4 MCP B7); source chain (C5) → **ADR-031** (Draft, designed on
+              its own); real start/end times (A10), SI export (B12), profile table (B11); A8 auto-retry,
+              B13 reconnect
         - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
               A2 `%DOCKER` nested `END` (probe + ADR-027 amendment); A9 memory model (probe, before DLPNO)
         - B8 (allowlist widened by a grant) only on the M5 journal's metrics

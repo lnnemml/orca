@@ -15149,3 +15149,38 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
   `McpService::mode` quotes the source through `echo` in its frame refusal, as `get_mode_of` does. No behaviour
   change.
 - **Next:** Anton's live gate from a research Claude session; ROADMAP's W1-M note says so.
+
+## [2026-12-07] milestone | W1-M live gate — the four reads from a research session
+- Anton ran the W1-M live gate (`7972883`) from a research Claude session over the real database. Items 0, 1, 2,
+  4, 5, 6, 8, 9, 10 OK.
+- **SOLVATOR has no results, by design:** the job stays `completed` with no `results` row (W1-P A1 route); the
+  cluster is display-only (W1-S) and becomes a geometry source only through ADR-029 (B3), wave 3.
+- **`list_molecules` lists 0 reagents:** the database holds no molecule with `is_reagent = 1`, so the reagent half
+  of the tool was not exercised live (it is covered by `molecules_tests` and the `ctl:molecules_reagents` control).
+- **NEB-TS refused as "no frequencies" before the NEB check:** a reads/refusal-order observation for A5 (barrier
+  from the minimum); recorded here, not fixed in W1-M.
+- ROADMAP's wave-1 line now carries `998fe20` (W1-U) and `7972883` (W1-M ✅). Left in wave 1: A7 and B10, which
+  wait for the `uni` server.
+
+## [2026-12-07] decision | ADR-030 accepted — projects, the path picker, molecules in the tree; lineage → ADR-031
+- Design study for wave 2 over a read-only snapshot of the real DB: 706 jobs, 116 groups (depth 4: stage › step
+  › species › link), 96 ungrouped; leaf names repeat (`b SP r2SCAN-3c (переранжування)` ×16); 32 molecules, all
+  mode-displacement endpoints, 0 reagents. The three misfilings of 2026-12-02 trace to a leaf-only `<select>`,
+  the follow-the-sidebar default and no sub-group warning. Mockups of the picker (live search over real Stage 4
+  paths), the project switcher, a lineage strip and Molecules-in-the-tree shown to Anton.
+- Forks (Anton): F1 a project = a root group (no table); F2 New Job default = last-used; F3 molecules in the same
+  tree; F4 one geometry source per job/molecule. Orchestrator's leans accepted with the ADR: F5 (New iteration →
+  its job's group, derived children → the source's group, NEB → the Rust reactant stamp, MCP `create_job`
+  without `group_id` stays ungrouped) and F7 (MCP B7: `move_jobs`, `rename_group`, `move_group`; `create_group`
+  requires `parent_id`; projects stay Anton's). Round 4 fork (Anton): a seed or a successful create resets
+  `groupTouched` (amends ADR-026 items 5, 9, 11, 12).
+- DESIGN: r1 FAIL (HIGH: the New Job "edited" rule never fired), r2 FAIL (2 HIGH: log replaced by frame seeds
+  and non-seed `seedScene`; escalated — Anton narrowed lineage to Rust-side writers, allowed r3), r3 FAIL
+  (3 HIGH, all lineage: 2D nodes unresolvable, NEB edited buffer, composition check blind to k±1; escalated —
+  Anton moved lineage to **ADR-031**, a Draft holding his decisions (NEB reactant only; non-matching source →
+  created without a source) and every finding), r4 PASS WITH FINDINGS (1 MED, 3 LOW), applied.
+- Pointers added: ADR-019 (header, Decision 4, the New Job consequence), ADR-026 (items 5, 9, 11, 12), ADR-027
+  (B7), `modules/groups-ui.md`, `modules/frontend.md` (`revalidateGroup`), ROADMAP wave 2, `wiki/index.md`.
+- **Next:** U1 — the destination picker (frontend only, no schema): implementer Part A (pure path/search/
+  suggest/recent/default cores) → verifier CODE → Part B (`<GroupPicker>` at eight sites) → verifier CODE →
+  Anton's live gate → commit.

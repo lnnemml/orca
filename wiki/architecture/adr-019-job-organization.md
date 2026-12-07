@@ -1,6 +1,7 @@
 # ADR-019: Job organization — groups as a tree of metadata
 
-**Status:** accepted · 2026-08-08
+**Status:** accepted · 2026-08-08 · **Amended by [ADR-030](adr-030-organization-workspace.md)** (2026-12-07): roots
+are projects, Decision 4 activated for molecules, the New Job default replaced
 **Relates:** [ADR-017](adr-017-operation-log.md) (the sibling precedent: a **logical model decoupled
 from disk** — the op log materializes snapshots, never a recompute-from-backend recipe),
 [ADR-004](adr-004-sqlite-storage.md) (the SQLite-owns-metadata storage this extends),
@@ -119,6 +120,9 @@ child-groups is conserved (promoted, none lost), (c) no `job_dir` was read or wr
 
 ## Decision 4 — Generic tree, jobs-only FK now; other domains deferred with zero churn
 
+> **Activated for molecules by [ADR-030](adr-030-organization-workspace.md) §5** (`molecules.group_id`,
+> promoted on group delete like jobs).
+
 The `groups` table is **generic** (it references nothing job-specific). Only **`jobs.group_id`**
 exists now. Adding `molecules.group_id` or `reactions.group_id` later — grouping molecules or reactions
 in the **same tree** — is a pure additive FK on the same table, no churn to the tree or its CRUD. That
@@ -159,6 +163,7 @@ unit; it is independent of grouping and can land first.
 - The UI grows a **small tree-walk** over a hundreds-scale set (a sidebar), plus move/rename actions.
 - **New-job creation should become group-aware:** a job created while a group is "active" inherits that
   `group_id` (NULL if none). Flagged here as a **Phase 4.7.3 UI concern**, not decided in this ADR.
+  **Replaced by [ADR-030](adr-030-organization-workspace.md) §2** (last-used default, path picker).
 - **Result-derived children inherit the SOURCE's group by default** (Phase 4.7.5): an OptTS / NEB-TS /
   DFT-re-opt child (and connectivity, which routes through OptTS) defaults its `group_id` to the source
   job's current `group_id`, so a refined child lands in the source's folder. An ungrouped source → an

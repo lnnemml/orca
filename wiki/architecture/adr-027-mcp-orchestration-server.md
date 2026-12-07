@@ -2087,7 +2087,8 @@ B14) are ADR-029 (to be written), wave 3.
      (`poll_log_remote`): a new kind of side effect for a read (network, latency, decision 8's
      window), and not live-gateable while uni is down. It moves to the A7 unit (the collect timeout),
      when uni is back; ROADMAP's wave-1 line is corrected.
-   - **B7 (move/rename via MCP)** is a write: wave 2, its own amendment. **B8** (the allowlist by
+   - **B7 (move/rename via MCP)** is a write: wave 2, its own amendment (scoped by
+     [ADR-030](adr-030-organization-workspace.md) §7). **B8** (the allowlist by
      grant): only on the M5 journal's metrics.
 10. **Checks the implementation owes (each with a negative control):** RMSD 0 on a rotated copy and a
     numpy-matched value on a real pair; the rotation post-conditions; the element-sequence refusal; the
