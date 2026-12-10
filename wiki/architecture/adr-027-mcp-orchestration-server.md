@@ -305,7 +305,9 @@ tool's shape.
 
 **Geometry sources:**
 - `job:<id>` — that job's `final_geometry`;
-- `job:<id>/scan:<k>` — scan frame k (`read_scan_geometries`);
+- `job:<id>/scan:<k>` — scan frame k: `read_scan_geometries`, or for a 2D relaxed surface (a three-column
+  `.dat`), `read_scan_surface` point `k+1` (ADR-031 amendment 1, F2; a 1D scan with no stored profile stays
+  refused);
 - `job:<id>/neb:<k|ts>` — a NEB image or the TS (`read_neb_geometries`);
 - `job:<id>/goat:<k>` — GOAT ensemble member k (`read_job_ensemble`);
 - `molecule:<id>` — always P1;
@@ -2464,7 +2466,8 @@ carries a pointer here on acceptance):
 Decided in [ADR-031](adr-031-geometry-lineage.md) §9. Accepted 2026-12-10. This section names the two changes;
 the decision-4 and read-tool text above changes when each one lands.
 
-1. **2D scan frames (ADR-031 F2, unit L1).**
+1. **2D scan frames (ADR-031 F2, unit L1) — landed with L1 (2026-12-10); decision 4's scan line above
+   now says it.**
    - `job:<id>/scan:<k>` also resolves a point of a 2D relaxed surface, from `read_scan_surface`, point
      `k+1`. This applies only when the `.dat` has exactly three columns, so a 1D scan with no stored profile
      stays refused.

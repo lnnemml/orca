@@ -51,7 +51,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `allowlist.rs` | `allowlist_findings` → `Vec<P2Finding { block, key, detail }>`; `constraint_entries` → `Vec<ConstraintEntry { text, index_tokens }>`; `parse_index` (ASCII digits within `u32`) |
 | `charge_mult.rs` | `locate_charge_mult` → `Result<ChargeMult, ChargeMultError>` |
 | `classify.rs` | `classify_mcp_job(&ClassifyInput) -> Disposition`; the input types and the typed reasons (below); `MAX_OPEN_PROPOSALS = 50`, `OPT_FAMILY`, `FREQ_TYPE`, `NEB_FAMILY` |
-| `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver |
+| `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver; `check_same_atoms` → `AtomsMismatch`, the atom comparison shared with `lineage::stamp_for` (ADR-031) |
 | `grant.rs` | `create_grant_conn`, `revoke_grant_conn`, `get_grant_conn`, `active_grant_conn`, `grant_snapshot_conn -> Option<CurrentGrant { id, snapshot }>`, `in_flight_conn`; `Grant` (with `status_at(now)`), `NewGrant`; `target_text`/`target_of` (`"local"` or a profile id); `begin_immediate`, `now_utc_conn`, `check_utc_text`; `get_grant`'s time helpers `rfc3339_of_utc_text` (`YYYY-MM-DDTHH:MM:SSZ`), `epoch_seconds_of_utc_text`, `expires_in_s(expires_at, now, status)` (`None` unless `Active`) |
 | `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`; `McpReason { row, message }` and its constructors; `SUBMITTING` |
 | `audit.rs` | the audit log: `append_audit_conn(conn, &AuditEntry)`, `audit_rows_conn -> Vec<AuditRow>` (test-only; a `reasons` that does not parse is its error), `bounded_reasons`, `AuditDisposition`; `CREATE_JOB`, `AUDIT_REASONS_MAX` (20), `REASON_MESSAGE_MAX_BYTES` (400) |
@@ -251,7 +251,12 @@ multiplicity on the scene. `assemble` refuses before emitting if:
 or more `#`, and there must be exactly two `*` lines. The header is read by the charge/multiplicity locator, and every row must be
 an element and three finite numbers up to a closing `*`. The result must match the source's atom
 count, element order, coordinates (within 1e-6 Å), charge and multiplicity, and `%maxcore` must
-read back. The emitter's `parse_coordinate_rows` is not used, because it skips a row it cannot read.
+read back. The atom comparison is `check_same_atoms` (count, then per atom in order the element and every
+component within `COORD_TOLERANCE_ANG`, returning the first `AtomsMismatch`; a NaN on either side is a
+mismatch — the max propagates it and the test is `!(off <= tol)`); ADR-031's lineage check
+(`lineage::stamp_for`) calls the same function, so the two cannot drift apart. Elements are compared as
+given: the assembly compares the emitted element with the normalised source element, and lineage
+normalises both sides first. The emitter's `parse_coordinate_rows` is not used, because it skips a row it cannot read.
 A mismatch is `AssemblyError::PostCondition`, and every `AssemblyError` becomes
 `RefusedReason::Internal` through `as_refusal`.
 
@@ -958,7 +963,7 @@ reference did not resolve, and the classifier turns it into R4.
 | reference | geometry | charge / multiplicity |
 |---|---|---|
 | `job:<id>` | `results.final_geometry` | the job's `* xyz` line, strict (`locate_charge_mult`) |
-| `job:<id>/scan:<k>` | scan point k (`read_scan_geometries`) | the same |
+| `job:<id>/scan:<k>` | scan point k (`read_scan_geometries`); for a 2D relaxed surface, point file `k+1` (`read_scan_surface`) | the same |
 | `job:<id>/neb:<k>` | MEP image k (`read_neb_geometries`) | the same |
 | `job:<id>/neb:ts` | the converged TS (`results.neb.ts_geometry`) | the same |
 | `job:<id>/goat:<k>` | ensemble member k (`commands::jobs::read_ensemble_text`, shared with `read_job_ensemble`) | the same |
@@ -968,7 +973,24 @@ reference did not resolve, and the classifier turns it into R4.
 **Every `k` is 0-based**, like the atom indices: `scan:0` is ORCA's `input.001.xyz`, `neb:0` the
 reactant end of the MEP, and `goat:0` the ensemble's first member (the `source_conformer_index`
 convention). An id is printable ASCII with no `/`. A SMILES is 1 to 1000 printable ASCII characters
-with no space; it may contain `/`.
+with no space; it may contain `/`. The grammar has no `mode:` kind: ADR-031's lineage-only
+`job:<id>/mode:<k>:<±δ>` is refused by `SourceRef::parse` (pinned by a test), so `create_job` cannot take
+one without a change visible in the types. `index` and `ident` (the `k` and id rules) are `pub(crate)`:
+`lineage::LineageRef::parse_canonical` reads the same rules.
+
+**A 2D-surface node is `scan:<k>` too (ADR-031 F2, ADR-027 amendment 1).** A 2D relaxed surface stores no
+1D profile (`results.scan` is `None`, measured — `orca/scan.md`), so `read_scan_geometries` gives `None`
+for it. The scan arm then falls back to `read_scan_surface`, whose `geometries[k]` is `input.<k+1>.xyz` —
+the same point file a 1D `scan:<k>` names. The fallback is **gated on the `.dat`'s first row being
+exactly three finite numbers** (`parse::relaxscan::dat_is_2d_surface`, the column helper the 1D reader's
+stand-down shares). `read_scan_surface` alone is gated only on the `.dat` existing, so without the gate a 1D
+scan whose stored profile is missing would start resolving; with it, a 1D scan with no stored profile and
+a 3D (4-column) `.dat` stay refused ("not a relaxed scan with stored points"). An index past the end is
+the usual "has scan points 0..n, not k". The classification is unchanged (`ScanFrame`, `converged:
+None`, so a Freq from a 2D node is P3), and every tool that goes through `resolve_db_conn` gains 2D nodes
+alike: `create_job`, `get_geometry`, `measure`, `compare_geometry`. Tests (`resolve_tests.rs`): a 2D node
+resolves (the real 10×10 Diels-Alder `.dat`, synthesized point files), a 1D scan with no stored profile
+and a 3D `.dat` are refused, and `get_geometry` reads a 2D node.
 
 **Per-source decisions:**
 

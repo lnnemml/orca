@@ -310,3 +310,77 @@ fn a_constrained_optimization_is_not_a_converged_opt_for_p3() {
         assert_eq!(classify(FREQ, &Ok(src)), want, "{id}");
     }
 }
+
+// ── ADR-031 F2 (unit L1): a 2D-surface node is `scan:<k>`, behind the `.dat` column gate ──
+
+/// A 2D relaxed-surface node resolves as `scan:<k>` = point file `k+1`, through the fallback to
+/// `read_scan_surface` (a 2D scan stores no `results.scan`, so `read_scan_geometries` gives `None`).
+/// The real 10×10 Diels-Alder `.dat` with synthesized point files (`lineage::tests::surface_2d_job`).
+/// Its classification is unchanged: `ScanFrame`, `converged: None`, so a Freq from it is P3. An index
+/// past the 100 rows is the existing "0..n, not k" error. NEGATIVE CONTROL (`ctl:fallback`): drop the
+/// fallback in `job_geometry`'s scan arm → "not a relaxed scan with stored points" and this is red.
+#[test]
+fn a_2d_surface_node_resolves_as_its_point_file() {
+    let db = TestDb::new("resolve-2d");
+    let (_dir, g) = crate::lineage::tests::surface_2d_job(&db, "surf");
+    for k in [0usize, 45, 99] {
+        let src = resolve(&db, &format!("job:surf/scan:{k}")).unwrap_or_else(|e| panic!("[ctl:fallback] scan:{k}: {e}"));
+        assert_eq!(src.kind, SourceKind::ScanFrame);
+        assert_eq!(src.atoms.len(), 4);
+        assert_eq!([src.atoms[1].x_ang, src.atoms[3].x_ang], [g[k].1[1][0], g[k].1[3][0]], "scan:{k} is row {}", k + 1);
+        assert_eq!((src.terminal_success, src.converged, src.opt_signature.clone()), (Some(true), None, None));
+        assert_eq!(classify(FREQ, &Ok(src)), Disposition::Proposed(vec![ProposedReason::FreqWithoutConvergedOpt]));
+    }
+    let err = resolve(&db, "job:surf/scan:100").unwrap_err();
+    assert!(err.contains("0..100, not 100"), "{err}");
+}
+
+/// The gate: a 1D scan whose stored profile is missing (the real ethane `.dat`, 2 columns, and its six
+/// point files, but no results row) is still refused, and so is a 3D (4-column) `.dat`. Only a
+/// three-column `.dat` reaches `read_scan_surface`. NEGATIVE CONTROL (`ctl:gate`): make the fallback
+/// skip `dat_is_2d_surface` (gate only on the `.dat` existing, as `read_scan_surface` does) → the 1D
+/// scan resolves and this is red.
+#[test]
+fn a_1d_scan_without_a_stored_profile_is_still_refused() {
+    let db = TestDb::new("resolve-1d-gate");
+    let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan-ethane-cc");
+    let input = std::fs::read_to_string(src.join("input.inp")).unwrap();
+    let dir = job(&db, "scan1d", "completed", &input, None);
+    for e in std::fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    let err = resolve(&db, "job:scan1d/scan:2").expect_err("[ctl:gate] a 1D scan with no stored profile must not resolve");
+    assert!(err.contains("not a relaxed scan with stored points"), "{err}");
+
+    let three_d = "! XTB Opt\n* xyz 0 1\nC 0 0 0\nC 1 0 0\nC 0 1 0\nC 1 1 0\n*\n";
+    let dir = job(&db, "scan3d", "completed", three_d, None);
+    std::fs::write(dir.join("input.relaxscanact.dat"), "1.0 2.0 3.0 -10.0\n1.0 2.0 3.1 -10.1\n").unwrap();
+    for k in 1..=2 {
+        std::fs::write(dir.join(format!("input.{k:03}.xyz")), "4\n\nC 0 0 0\nC 1 0 0\nC 0 1 0\nC 1 1 0\n").unwrap();
+    }
+    let err = resolve(&db, "job:scan3d/scan:0").expect_err("a 3D .dat is not a 2D surface");
+    assert!(err.contains("not a relaxed scan with stored points"), "{err}");
+}
+
+/// An MCP read tool reads a 2D frame the same way: `get_geometry` on `scan:45` returns row 46's
+/// coordinates (ADR-027 amendment 1, through `resolve_db_conn`).
+#[test]
+fn get_geometry_reads_a_2d_surface_node() {
+    let db = TestDb::new("resolve-2d-tool");
+    let (_dir, g) = crate::lineage::tests::surface_2d_job(&db, "surf");
+    let view = super::tools::geometry::get_geometry(&db.conn, "job:surf/scan:45").unwrap();
+    assert_eq!(view.atom_count, 4);
+    let row = view.xyz_ang.lines().nth(3).unwrap().to_string();
+    assert_eq!(row, format!("C {:.8} 0.00000000 0.00000000", g[45].1[1][0]), "{}", view.xyz_ang);
+}
+
+/// ADR-031 F1: `mode:` is a lineage-only kind; MCP's grammar refuses it, so `create_job` cannot take
+/// one without a change visible in the types.
+#[test]
+fn source_ref_parse_refuses_the_lineage_only_mode_kind() {
+    for text in ["job:x/mode:6:+0.3", "job:x/mode:6:-0.35", "job:x/mode:0:+1"] {
+        let err = SourceRef::parse(text).expect_err(text);
+        assert!(err.contains("is not a source reference"), "{text}: {err}");
+    }
+}

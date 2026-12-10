@@ -32,6 +32,20 @@ never runs a binary). The runtime mechanics of running ORCA live in
   connects it to setup, `ExitRequested` and `main.rs`). Its commands are the grant
   commands and the switch's `mcp_status`/`mcp_set_enabled` in `commands/mcp.rs`. See
   `modules/mcp-server.md`.
+- `lineage.rs` — geometry lineage (ADR-031), the pure core so far: `LineageRef` (MCP's `SourceRef` or
+  the lineage-only `job:<id>/mode:<k>:<±δ>`), its canonical `Display` and `parse_canonical` (a text is
+  accepted only if it formats back to itself; shared fixture `tests/fixtures/lineage/lineage_refs.json`);
+  `SourceStamp` (`Recorded { source_ref, source_job_id }` / `Unrecorded { note }` (≤ 500 bytes) / `None`),
+  whose `recorded` asserts the canonical round-trip and derives `source_job_id` from the ref; and
+  `stamp_for(conn, claimed, input)`, which resolves the claimed ref on the caller's connection (MCP's
+  `resolve_db_conn`; a `mode:` ref is recomputed in Rust from `.hess` column `k` via `mode_column`) and
+  compares it with the input's strict `* xyz` block through `assemble::check_same_atoms` (1e-6 Å). A match
+  is Recorded; anything else is Unrecorded with the reason; only a failed round-trip is an `Err`. A NaN
+  on either side is a mismatch (lineage's finite pre-check names it; `check_same_atoms` refuses it too).
+  `SourceStamp::Recorded`'s fields are public (the ADR's shape), so "`source_job_id` = f(ref), and the ref
+  round-trips" holds only for a stamp built by `SourceStamp::recorded`: **L2's writers must take every
+  Recorded from `recorded()`** (or the variant gets a private payload). No schema and no caller yet
+  (`#[allow(dead_code)]` in `lib.rs`): the columns and the writers come with ADR-031's later units.
 - `main.rs` — `orcastudio --mcp` runs the MCP stdio relay and exits, before `run()` (no window, no
   GTK); anything else runs the app.
 - `models/{job,molecule}.rs` — row structs (`COLUMNS` + `from_row`).

@@ -14,6 +14,12 @@ mod db;
 mod error;
 mod execution_backend;
 mod in_flight;
+// Geometry lineage (ADR-031 unit L1): the ref grammar, `SourceStamp` and `stamp_for`, pure and
+// tested. Its writers (`create_optts_job`, `create_reopt_job`, `create_neb_job`, MCP step A) and the
+// startup backfill arrive in L2/L3, so until then it is exercised only by its own tests. Scoped allow
+// so the build stays warning-clean without a faked caller; removed when L3 wires the writers.
+#[allow(dead_code)]
+mod lineage;
 mod local_backend;
 mod manual;
 // The MCP orchestration server's core (ADR-027): the M1a classifier and input assembly, the M1b

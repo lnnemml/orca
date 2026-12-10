@@ -166,6 +166,42 @@ fn reparse(input: &str) -> Result<(ChargeMult, Vec<CheckedAtom>), String> {
     Ok((block.charge_mult, rows))
 }
 
+/// The first way a list of atoms differs from the list it should equal, in atom order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AtomsMismatch {
+    /// The two lists have different lengths.
+    Count { got: usize, want: usize },
+    /// Atom `atom` has another element (compared as given: each caller normalises, or not, first).
+    Element { atom: usize, got: String, want: String },
+    /// Atom `atom` lies `off_ang` Å from where it should, the largest per-component |Δ|, above
+    /// [`COORD_TOLERANCE_ANG`] — or NaN, when a coordinate on either side is not a number.
+    Offset { atom: usize, element: String, off_ang: f64 },
+}
+
+/// The one comparison of two atom lists (Å): the same count, then per atom, in order, the same
+/// element (exact string equality) and every component within [`COORD_TOLERANCE_ANG`]; a NaN on
+/// either side is a mismatch (never dropped by the max, never passed by the comparison). Shared by
+/// the assembly's post-condition ([`verify`]) and the lineage check (`lineage::stamp_for`,
+/// ADR-031 §3), so the two checks cannot drift apart. Per component, not after superposition: the
+/// claim is *these* coordinates, not this shape.
+pub(crate) fn check_same_atoms(got: &[(&str, [f64; 3])], want: &[(&str, [f64; 3])]) -> Result<(), AtomsMismatch> {
+    if got.len() != want.len() {
+        return Err(AtomsMismatch::Count { got: got.len(), want: want.len() });
+    }
+    for (i, ((ge, gx), (we, wx))) in got.iter().zip(want).enumerate() {
+        if ge != we {
+            return Err(AtomsMismatch::Element { atom: i, got: ge.to_string(), want: we.to_string() });
+        }
+        // NaN-propagating max (`f64::max` would drop a NaN), and `!(off <= tol)`: a coordinate that is
+        // not a number is a mismatch for every caller, never a silent pass.
+        let off = gx.iter().zip(wx).map(|(p, q)| (p - q).abs()).fold(0.0, |m: f64, d| if m.is_nan() || d.is_nan() { f64::NAN } else { m.max(d) });
+        if !(off <= COORD_TOLERANCE_ANG) {
+            return Err(AtomsMismatch::Offset { atom: i, element: ge.to_string(), off_ang: off });
+        }
+    }
+    Ok(())
+}
+
 /// The post-condition: `input` re-parses to exactly `atoms`, `cm` and `maxcore_mib`.
 fn verify(input: &str, atoms: &[CheckedAtom], cm: ChargeMult, maxcore_mib: u64) -> Result<(), AssemblyError> {
     let fail = |m: String| Err(AssemblyError::PostCondition(m));
@@ -173,16 +209,14 @@ fn verify(input: &str, atoms: &[CheckedAtom], cm: ChargeMult, maxcore_mib: u64) 
     if got_cm != cm {
         return fail(format!("charge/multiplicity {got_cm:?}, source {cm:?}"));
     }
-    if rows.len() != atoms.len() {
-        return fail(format!("{} atoms, source {}", rows.len(), atoms.len()));
-    }
-    for (i, (r, a)) in rows.iter().zip(atoms).enumerate() {
-        if r.element != a.element {
-            return fail(format!("atom {i} is {}, source {}", r.element, a.element));
-        }
-        let off = r.xyz_ang.iter().zip(&a.xyz_ang).map(|(p, q)| (p - q).abs()).fold(0.0, f64::max);
-        if off > COORD_TOLERANCE_ANG {
-            return fail(format!("atom {i} lies {off:.3e} Å from its source"));
+    let got: Vec<(&str, [f64; 3])> = rows.iter().map(|r| (r.element.as_str(), r.xyz_ang)).collect();
+    let want: Vec<(&str, [f64; 3])> = atoms.iter().map(|a| (a.element.as_str(), a.xyz_ang)).collect();
+    match check_same_atoms(&got, &want) {
+        Ok(()) => {}
+        Err(AtomsMismatch::Count { got, want }) => return fail(format!("{got} atoms, source {want}")),
+        Err(AtomsMismatch::Element { atom, got, want }) => return fail(format!("atom {atom} is {got}, source {want}")),
+        Err(AtomsMismatch::Offset { atom, off_ang, .. }) => {
+            return fail(format!("atom {atom} lies {off_ang:.3e} Å from its source"))
         }
     }
     match read_maxcore(input) {

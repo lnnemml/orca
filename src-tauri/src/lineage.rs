@@ -1,0 +1,277 @@
+//! Geometry lineage (ADR-031): where a job's coordinates came from, **checked against the
+//! coordinates**. This module is the pure core (unit L1): the ref grammar and its canonical form
+//! ([`LineageRef`]), the three states a job's source can be in ([`SourceStamp`]), and the one
+//! decision every Rust writer except MCP makes ([`stamp_for`]). No schema and no writer yet: the
+//! columns arrive in L2, the writers in L3.
+//!
+//! **The grammar (§2).** A lineage ref is MCP's [`SourceRef`] (`job:`, `/scan:`, `/neb:`, `/goat:`,
+//! `molecule:`, `smiles:`) or the lineage-only `job:<id>/mode:<k>:<±δ>` (F1). MCP's parser is not
+//! touched and refuses `mode:`, so `create_job` cannot take one without a change visible in the
+//! types. [`LineageRef`]'s `Display` is the **one** canonical formatter; [`LineageRef::parse_canonical`]
+//! accepts a text only if formatting what it parsed gives the same text back (`scan:007` and an
+//! unsigned δ are refused). A writer asserts the round-trip on the ref it records (rule #9 on our own
+//! format); a failure is a bug, an internal error that refuses the create.
+//!
+//! **The check (§3).** [`stamp_for`] resolves the claimed ref to atoms on the caller's connection
+//! (MCP's `resolve_db_conn`, which never takes the lock), recomputes a mode displacement in Rust
+//! for `mode:` (a deliberate second implementation of the TypeScript `modeFrameCoords`: a
+//! post-condition recomputes, it does not call the code it checks), and compares the atoms with the
+//! input's strict `* xyz` block through the assembly's comparison (`assemble::check_same_atoms`): same
+//! count, same elements, every component within `COORD_TOLERANCE_ANG` (1e-6 Å). A match is
+//! [`SourceStamp::Recorded`]; anything else is [`SourceStamp::Unrecorded`] with the reason, and the
+//! create goes on (D4).
+//!
+//! **Units (rule #11).** Every geometry here is already Å at its reader's boundary: the stored
+//! `final_geometry`, the scan point files and GOAT/NEB `.xyz` frames (`wiki/orca/parse-sources.md`),
+//! and the input's `* xyz` block (ORCA's default Å). `δ` is Å by definition (§2). The `.hess` mode
+//! vector is dimensionless and normalised (Σv² = 1, checked by `mode_column`); `δ / vmax` scales it
+//! to Å.
+
+use std::fmt;
+
+use rusqlite::Connection;
+
+use crate::error::AppError;
+use crate::mcp::assemble::{check_same_atoms, read_coordinate_block, AtomsMismatch};
+use crate::mcp::classify::{normalise_element, SourceAtom};
+use crate::mcp::resolve::{ident, index, resolve_db_conn, SourceRef};
+
+/// A job's geometry source as lineage records it (ADR-031 §2).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineageRef {
+    /// Every form MCP's grammar has: `job:`, `/scan:`, `/neb:`, `/goat:`, `molecule:`, `smiles:`.
+    Mcp(SourceRef),
+    /// `job:<id>/mode:<k>:<±δ>` — the TS job's final geometry displaced along `.hess` column `k`
+    /// (trans/rot zero modes included, `get_mode`'s `mode_index`) so that the busiest atom moves
+    /// `|δ|` Å; the sign is the phase (`+` forward, `−` backward). Lineage only (F1).
+    Mode { id: String, k: usize, delta_ang: f64 },
+}
+
+impl fmt::Display for LineageRef {
+    /// The canonical text (§2): `k` as a decimal `usize`; δ as `{:+}` (an explicit sign, the
+    /// shortest decimal that round-trips the `f64`, no exponent).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LineageRef::Mode { id, k, delta_ang } => write!(f, "job:{id}/mode:{k}:{delta_ang:+}"),
+            LineageRef::Mcp(r) => match r {
+                SourceRef::Job { id } => write!(f, "job:{id}"),
+                SourceRef::Scan { id, k } => write!(f, "job:{id}/scan:{k}"),
+                SourceRef::Neb { id, frame: crate::mcp::resolve::NebFrame::Image(k) } => write!(f, "job:{id}/neb:{k}"),
+                SourceRef::Neb { id, frame: crate::mcp::resolve::NebFrame::Ts } => write!(f, "job:{id}/neb:ts"),
+                SourceRef::Goat { id, k } => write!(f, "job:{id}/goat:{k}"),
+                SourceRef::Molecule { id } => write!(f, "molecule:{id}"),
+                SourceRef::Smiles { smiles } => write!(f, "smiles:{smiles}"),
+            },
+        }
+    }
+}
+
+impl LineageRef {
+    /// Parse a ref that must already be in canonical form: the text parses (MCP's grammar, or
+    /// `job:<id>/mode:<k>:<δ>` with a finite, non-zero δ) **and** formatting the result gives the same
+    /// text back. `Err` names why.
+    pub fn parse_canonical(text: &str) -> Result<LineageRef, String> {
+        let parsed = Self::parse_loose(text)?;
+        let again = parsed.to_string();
+        if again != text {
+            return Err(format!("`{text}` is not in canonical form (canonical: `{again}`)"));
+        }
+        Ok(parsed)
+    }
+
+    /// The grammar without the canonical check.
+    fn parse_loose(text: &str) -> Result<LineageRef, String> {
+        // A SMILES may contain `/mode:`, so only a `job:` ref is looked at for the mode kind.
+        if let Some(rest) = text.strip_prefix("job:") {
+            if let Some((id, frame)) = rest.split_once('/') {
+                if let Some(mode) = frame.strip_prefix("mode:") {
+                    let id = ident(id)?;
+                    let (k, delta) = mode
+                        .split_once(':')
+                        .ok_or_else(|| format!("`{text}` is not job:<id>/mode:<k>:<±δ>"))?;
+                    let k = index(k)?;
+                    let delta_ang: f64 = delta.parse().map_err(|_| format!("`{delta}` is not a displacement in Å"))?;
+                    if !delta_ang.is_finite() || delta_ang == 0.0 {
+                        return Err(format!("the displacement `{delta}` must be finite and non-zero"));
+                    }
+                    return Ok(LineageRef::Mode { id, k, delta_ang });
+                }
+            }
+        }
+        SourceRef::parse(text).map(LineageRef::Mcp)
+    }
+
+    /// `source_job_id = f(source_ref)` (§1): the ref's `<id>` for every job kind, `None` for a
+    /// molecule or a SMILES.
+    pub fn source_job_id(&self) -> Option<&str> {
+        match self {
+            LineageRef::Mode { id, .. } => Some(id),
+            LineageRef::Mcp(r) => match r {
+                SourceRef::Job { id } | SourceRef::Scan { id, .. } | SourceRef::Neb { id, .. } | SourceRef::Goat { id, .. } => {
+                    Some(id)
+                }
+                SourceRef::Molecule { .. } | SourceRef::Smiles { .. } => None,
+            },
+        }
+    }
+}
+
+/// The longest stored `source_note`, in bytes (§1; the L2 CHECK holds the same bound).
+pub const SOURCE_NOTE_MAX_BYTES: usize = 500;
+
+/// The three states of a job's geometry source (§1). The only value the job insert and the
+/// backfill writer take (L2), so "a ref and a note both set" cannot be represented.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceStamp {
+    /// The job's coordinates were checked equal to the source's. Built by [`SourceStamp::recorded`],
+    /// which asserts the canonical round-trip and derives `source_job_id` from the ref.
+    Recorded { source_ref: String, source_job_id: Option<String> },
+    /// A writer claimed a source, and it did not resolve or did not match (D4): why, at most
+    /// [`SOURCE_NOTE_MAX_BYTES`].
+    Unrecorded { note: String },
+    /// No writer claimed a source (New Job, older jobs, file imports).
+    None,
+}
+
+impl SourceStamp {
+    /// A Recorded stamp for `r`: its canonical text, asserted to round-trip (`parse_canonical(text)
+    /// == r`), and `source_job_id = f(r)`. A failed round-trip is a bug in our own format: an
+    /// internal error, which refuses the create (§2).
+    pub fn recorded(r: &LineageRef) -> Result<SourceStamp, AppError> {
+        let text = r.to_string();
+        match LineageRef::parse_canonical(&text) {
+            Ok(back) if &back == r => {}
+            Ok(back) => {
+                return Err(AppError::Internal(format!(
+                    "lineage ref `{text}` does not round-trip: it parses back as {back:?}, not {r:?}"
+                )))
+            }
+            Err(e) => return Err(AppError::Internal(format!("lineage ref `{text}` does not round-trip: {e}"))),
+        }
+        Ok(SourceStamp::Recorded { source_job_id: r.source_job_id().map(str::to_string), source_ref: text })
+    }
+
+    /// An Unrecorded stamp, its note cut to at most [`SOURCE_NOTE_MAX_BYTES`] at a char boundary;
+    /// a cut note ends in `…`, so a reader can tell it was cut.
+    pub fn unrecorded(note: impl Into<String>) -> SourceStamp {
+        let mut note = note.into();
+        if note.len() > SOURCE_NOTE_MAX_BYTES {
+            let mut end = SOURCE_NOTE_MAX_BYTES - '…'.len_utf8();
+            while !note.is_char_boundary(end) {
+                end -= 1;
+            }
+            note.truncate(end);
+            note.push('…');
+        }
+        SourceStamp::Unrecorded { note }
+    }
+}
+
+/// Decide a derived job's [`SourceStamp`] (ADR-031 §3): resolve `claimed` to atoms on the caller's
+/// connection (read-only; no lock is taken), and compare them with the `* xyz` block of `input`,
+/// the text ORCA will run. `Ok(Recorded)` on a match, `Ok(Unrecorded)` with the reason otherwise —
+/// a read error inside the resolver included. `Err` only when the canonical round-trip of the ref
+/// to be recorded fails (a bug in our format, §2).
+pub fn stamp_for(conn: &Connection, claimed: &LineageRef, input: &str) -> Result<SourceStamp, AppError> {
+    let label = claimed.to_string();
+    let atoms = match resolve_claimed(conn, claimed, &label) {
+        Ok(atoms) => atoms,
+        Err(note) => return Ok(SourceStamp::unrecorded(note)),
+    };
+    match compare_with_input(input, &atoms, &label) {
+        Ok(()) => SourceStamp::recorded(claimed),
+        Err(note) => Ok(SourceStamp::unrecorded(note)),
+    }
+}
+
+/// Step 1: the atoms the claimed ref names, or the Unrecorded note.
+fn resolve_claimed(conn: &Connection, claimed: &LineageRef, label: &str) -> Result<Vec<SourceAtom>, String> {
+    match claimed {
+        LineageRef::Mcp(SourceRef::Smiles { .. }) => Err(format!(
+            "the source `{label}` is a SMILES: its 3D structure is generated, not stored, so it cannot be checked"
+        )),
+        LineageRef::Mcp(r) => resolve_stored(conn, r, label),
+        LineageRef::Mode { id, k, delta_ang } => mode_displaced(conn, id, *k, *delta_ang, label),
+    }
+}
+
+/// A DB-backed ref through MCP's resolver, on the held connection. An empty atom list is a source
+/// job that did not end in success (`resolve_db_conn` reads no geometry from one).
+fn resolve_stored(conn: &Connection, r: &SourceRef, label: &str) -> Result<Vec<SourceAtom>, String> {
+    let src = resolve_db_conn(conn, r, label).map_err(|e| format!("the source `{label}` does not resolve: {e}"))?;
+    if src.atoms.is_empty() {
+        let id = LineageRef::Mcp(r.clone()).source_job_id().map(str::to_string).unwrap_or_default();
+        let status = crate::commands::jobs::get_job_conn(conn, &id)
+            .map(|j| j.status.as_str().to_string())
+            .unwrap_or_else(|e| format!("unreadable: {e}"));
+        return Err(format!("source job `{id}` did not end in success (`{status}`)"));
+    }
+    Ok(src.atoms)
+}
+
+/// `job:<id>/mode:<k>:<δ>` (F1), recomputed here: the TS job's `final_geometry` (through the
+/// resolver: its terminal-success gate and element check) plus `(δ / vmax) · v`, where `v` is `.hess`
+/// column `k` from `mode_column` (its post-conditions: n = 3N, n² entries, frequency ≠ 0, Σv² = 1)
+/// and `vmax` its largest atomic tri-vector norm (`maxAtomicNorm`).
+fn mode_displaced(conn: &Connection, id: &str, k: usize, delta_ang: f64, label: &str) -> Result<Vec<SourceAtom>, String> {
+    use crate::mcp::tools::mode::{mode_column, outside_hess_frame};
+    let base = resolve_stored(conn, &SourceRef::Job { id: id.to_string() }, label)?;
+    let results = crate::results::read_job_results(conn, id)
+        .map_err(|e| format!("the source `{label}`: job `{id}`'s results do not read: {e}"))?
+        .ok_or_else(|| format!("the source `{label}`: job `{id}` has no parsed results"))?;
+    let f = results
+        .frequencies
+        .ok_or_else(|| format!("the source `{label}`: job `{id}` has no normal modes (no frequency calculation)"))?;
+    let (v, _frequency) = mode_column(&f, k).map_err(|e| format!("the source `{label}`: {e}"))?;
+    let base_elements: Vec<&str> = base.iter().map(|a| a.element.as_str()).collect();
+    if f.elements.iter().map(String::as_str).ne(base_elements.iter().copied()) {
+        return Err(format!(
+            "the source `{label}`: job `{id}`'s frequencies and final geometry are not the same atom sequence"
+        ));
+    }
+    let job = crate::commands::jobs::get_job_conn(conn, id).map_err(|e| format!("the source `{label}`: {e}"))?;
+    if let Some(why) = outside_hess_frame(&job.input_content) {
+        return Err(format!("the source `{label}`: {why}"));
+    }
+    if !delta_ang.is_finite() || delta_ang == 0.0 {
+        return Err(format!("the source `{label}`: the displacement {delta_ang} Å is not finite and non-zero"));
+    }
+    let vmax = v.iter().map(|c| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()).fold(0.0, f64::max);
+    if !(vmax.is_finite() && vmax > 0.0) {
+        return Err(format!("the source `{label}`: mode {k} has no atomic displacement (vmax {vmax})"));
+    }
+    let s = delta_ang / vmax;
+    Ok(base
+        .into_iter()
+        .zip(&v)
+        .map(|(a, d)| SourceAtom {
+            element: a.element,
+            x_ang: a.x_ang + s * d[0],
+            y_ang: a.y_ang + s * d[1],
+            z_ang: a.z_ang + s * d[2],
+        })
+        .collect())
+}
+
+/// Step 2: the input's strict `* xyz` block against `atoms`, through the assembly's comparison.
+/// Elements are case-normalised on both sides; a non-finite expected coordinate is a non-match.
+fn compare_with_input(input: &str, atoms: &[SourceAtom], label: &str) -> Result<(), String> {
+    let block = read_coordinate_block(input).map_err(|e| format!("the input has no readable `* xyz` block ({e})"))?;
+    if let Some(i) = atoms.iter().position(|a| ![a.x_ang, a.y_ang, a.z_ang].iter().all(|c| c.is_finite())) {
+        return Err(format!("atom {i} of `{label}` has a coordinate that is not a finite number"));
+    }
+    let got: Vec<(String, [f64; 3])> = block.rows.iter().map(|(e, x)| (normalise_element(e), *x)).collect();
+    let want: Vec<(String, [f64; 3])> =
+        atoms.iter().map(|a| (normalise_element(&a.element), [a.x_ang, a.y_ang, a.z_ang])).collect();
+    fn as_refs(v: &[(String, [f64; 3])]) -> Vec<(&str, [f64; 3])> {
+        v.iter().map(|(e, x)| (e.as_str(), *x)).collect()
+    }
+    check_same_atoms(&as_refs(&got), &as_refs(&want)).map_err(|m| match m {
+        AtomsMismatch::Count { got, want } => format!("the input has {got} atoms, `{label}` has {want}"),
+        AtomsMismatch::Element { atom, got, want } => format!("atom {atom} is {got} in the input, {want} in `{label}`"),
+        AtomsMismatch::Offset { atom, element, off_ang } => format!("atom {atom} ({element}) lies {off_ang:.1e} Å from `{label}`"),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

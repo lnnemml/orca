@@ -256,7 +256,11 @@ The scanned atom pair comes from a **minimal** parse of the input's `%geom Scan 
 (`parse_scan_spec`, a regex requiring the `=` that distinguishes a scan line from a brace-wrapped
 constraint — NOT the TS `scan.ts` parser), done in `results.rs` and passed in, so the reader never
 reads `input.inp`. Absent `.relaxscanact.dat` → `Ok(None)` (an SP/Opt/GOAT job has no scan — the
-absent-is-normal pattern). Rides in `data_json` as `ParsedResults.scan` (no new narrow column, no
+absent-is-normal pattern). A `.dat` whose first row has 3+ columns (a 2D or larger grid) → `Ok(None)` too:
+the 1D reader stands down rather than fail its monotone check (`modules/scan-surface-2d.md`). That column
+count is read by one helper, `dat_first_row` (bounded: only up to the first non-empty row), which also
+backs `dat_is_2d_surface` — exactly three finite numbers — the gate on MCP's 2D-node fallback (ADR-031 F2).
+The stand-down reads `>= 3`, the gate `== 3`, so a 3D `.dat` is stood down from and refused as a node. Rides in `data_json` as `ParsedResults.scan` (no new narrow column, no
 migration — like the trajectory, unit 3.7); `parser_version` 3 → 4. Three negative controls
 (`relaxscan/tests.rs`) bite red-then-green on real ethane-C–C fixtures: bohr-coordinate,
 act/scf-conflated, per-cycle-source (26 rows can't pass the 6-point-file cross-check).

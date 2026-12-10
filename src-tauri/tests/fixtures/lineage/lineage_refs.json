@@ -1,0 +1,50 @@
+{
+  "_comment": "ADR-031 §2: the lineage ref grammar's canonical form. Shared by src-tauri/src/lineage/tests.rs (Rust: parse_canonical + Display) and, from L4, the TypeScript display-only parser (the card's label). `canonical`: every text parses to the fields given and formats back to itself. `notCanonical`: parses under the grammar but is not canonical; `canonical` is what it formats as, and parse_canonical refuses the text. `invalid`: parse_canonical refuses it. k is 0-based; delta_ang is Å, signed (the sign is the phase). TypeScript never builds a ref.",
+  "canonical": [
+    { "text": "job:6ab71f69-3c2e-4d1a-9b8e-0f1e2d3c4b5a", "kind": "job", "id": "6ab71f69-3c2e-4d1a-9b8e-0f1e2d3c4b5a" },
+    { "text": "job:6ab71f69-3c2e-4d1a-9b8e-0f1e2d3c4b5a/scan:0", "kind": "scan", "id": "6ab71f69-3c2e-4d1a-9b8e-0f1e2d3c4b5a", "k": 0 },
+    { "text": "job:6ab71f69-3c2e-4d1a-9b8e-0f1e2d3c4b5a/scan:99", "kind": "scan", "id": "6ab71f69-3c2e-4d1a-9b8e-0f1e2d3c4b5a", "k": 99 },
+    { "text": "job:d316e31a-0000-4000-8000-000000000001/neb:3", "kind": "neb", "id": "d316e31a-0000-4000-8000-000000000001", "k": 3 },
+    { "text": "job:d316e31a-0000-4000-8000-000000000001/neb:ts", "kind": "neb_ts", "id": "d316e31a-0000-4000-8000-000000000001" },
+    { "text": "job:c6a2c1b4-0000-4000-8000-000000000002/goat:0", "kind": "goat", "id": "c6a2c1b4-0000-4000-8000-000000000002", "k": 0 },
+    { "text": "job:c6a2c1b4-0000-4000-8000-000000000002/goat:12", "kind": "goat", "id": "c6a2c1b4-0000-4000-8000-000000000002", "k": 12 },
+    { "text": "job:a1/mode:6:+0.3", "kind": "mode", "id": "a1", "k": 6, "delta_ang": 0.3 },
+    { "text": "job:a1/mode:6:-0.35", "kind": "mode", "id": "a1", "k": 6, "delta_ang": -0.35 },
+    { "text": "job:a1/mode:6:+0.1", "kind": "mode", "id": "a1", "k": 6, "delta_ang": 0.1 },
+    { "text": "job:a1/mode:6:+1.5", "kind": "mode", "id": "a1", "k": 6, "delta_ang": 1.5 },
+    { "text": "job:a1/mode:6:+0.30000000000000004", "kind": "mode", "id": "a1", "k": 6, "delta_ang": 0.30000000000000004 },
+    { "text": "job:a1/mode:0:-0.5", "kind": "mode", "id": "a1", "k": 0, "delta_ang": -0.5 },
+    { "text": "job:a1/mode:6:+1", "kind": "mode", "id": "a1", "k": 6, "delta_ang": 1.0 },
+    { "text": "molecule:m-7", "kind": "molecule", "id": "m-7" },
+    { "text": "smiles:F/C=C/F", "kind": "smiles", "smiles": "F/C=C/F" },
+    { "text": "smiles:C#N", "kind": "smiles", "smiles": "C#N" },
+    { "text": "smiles:C/mode:1:+1", "kind": "smiles", "smiles": "C/mode:1:+1" }
+  ],
+  "notCanonical": [
+    { "text": "job:a/scan:007", "canonical": "job:a/scan:7" },
+    { "text": "job:a/goat:00", "canonical": "job:a/goat:0" },
+    { "text": "job:a/neb:01", "canonical": "job:a/neb:1" },
+    { "text": "job:a/mode:06:+0.3", "canonical": "job:a/mode:6:+0.3" },
+    { "text": "job:a/mode:6:0.3", "canonical": "job:a/mode:6:+0.3" },
+    { "text": "job:a/mode:6:+0.30", "canonical": "job:a/mode:6:+0.3" },
+    { "text": "job:a/mode:6:+3e-1", "canonical": "job:a/mode:6:+0.3" },
+    { "text": "job:a/mode:6:+1.0", "canonical": "job:a/mode:6:+1" },
+    { "text": "job:a/mode:6:+.5", "canonical": "job:a/mode:6:+0.5" }
+  ],
+  "invalid": [
+    "job:a/mode:6:+0",
+    "job:a/mode:6:-0",
+    "job:a/mode:6:+inf",
+    "job:a/mode:6:NaN",
+    "job:a/mode:6",
+    "job:a/mode:-6:+0.3",
+    "job:a/mode:x:+0.3",
+    "job:a/mode:6:+0.3:1",
+    "job:/mode:6:+0.3",
+    "job:a/irc:1",
+    "job:a/scan:-1",
+    "job:",
+    "mol:1",
+    "smiles:"
+  ]
+}

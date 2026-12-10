@@ -4,7 +4,7 @@
 //! | reference | geometry | charge / multiplicity |
 //! |---|---|---|
 //! | `job:<id>` | `results.final_geometry` (`read_job_results`) | the job's `* xyz` line, strict ([`locate_charge_mult`]) |
-//! | `job:<id>/scan:<k>` | scan point k (`read_scan_geometries`) | the same |
+//! | `job:<id>/scan:<k>` | scan point k (`read_scan_geometries`; for a 2D surface, `read_scan_surface`) | the same |
 //! | `job:<id>/neb:<k>` | MEP image k (`read_neb_geometries`) | the same |
 //! | `job:<id>/neb:ts` | the converged TS (`results.neb.ts_geometry`) | the same |
 //! | `job:<id>/goat:<k>` | ensemble member k (`read_ensemble_text`) | the same |
@@ -14,6 +14,13 @@
 //! **Every `k` is 0-based**, like the atom indices the tool descriptions state: `scan:0` is ORCA's
 //! `input.001.xyz`, `neb:0` the reactant end of the MEP, `goat:0` the ensemble's first member (the
 //! `source_conformer_index` convention).
+//!
+//! **A 2D-surface node is `scan:<k>` too (ADR-031 F2).** A 2D relaxed surface stores no 1D profile,
+//! so `read_scan_geometries` gives `None` for it; the scan arm then falls back to
+//! `read_scan_surface`, point file `k+1` — the same `input.NNN.xyz` a 1D point `k` names — but
+//! **only when the `.dat`'s first row is exactly three numbers** (`relaxscan::dat_is_2d_surface`, the
+//! column helper the 1D reader's stand-down shares). A 1D scan with no stored profile (a 2-column
+//! `.dat`) and a 3D one stay refused.
 //!
 //! **Per-source decisions (an M1a Open item).**
 //! - `terminal_success`: for every job-derived source, the **parent job's** status — `Some(true)`
@@ -75,16 +82,18 @@ pub enum SourceRef {
     Smiles { smiles: String },
 }
 
-/// An index `k`: ASCII digits only (no sign, no space), within `usize`.
-fn index(s: &str) -> Result<usize, String> {
+/// An index `k`: ASCII digits only (no sign, no space), within `usize`. Shared with
+/// `lineage::LineageRef::parse_canonical`, which adds the canonical-form check on top.
+pub(crate) fn index(s: &str) -> Result<usize, String> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("`{s}` is not a 0-based index"));
     }
     s.parse().map_err(|_| format!("`{s}` is out of range"))
 }
 
-/// An id: non-empty, printable ASCII, no `/` and no whitespace.
-fn ident(s: &str) -> Result<String, String> {
+/// An id: non-empty, printable ASCII, no `/` and no whitespace. Shared with
+/// `lineage::LineageRef::parse_canonical`.
+pub(crate) fn ident(s: &str) -> Result<String, String> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_graphic() && b != b'/') {
         return Err(format!("`{s}` is not an id"));
     }
@@ -253,6 +262,19 @@ fn check_elements(job: &Job, atoms: &[SourceAtom], label: &str) -> Result<(), St
     Ok(())
 }
 
+/// The point geometries of a 2D relaxed surface (ADR-031 F2), in point-file order, or `None` when
+/// the job's `.dat` is absent or is not a 2D surface. The gate is the `.dat`'s column count, not the
+/// `.dat` existing (which is all `read_scan_surface` checks): without it, a 1D scan whose stored
+/// profile is missing would start resolving here.
+fn surface_frames(dir: Option<&str>) -> Result<Option<Vec<crate::results::ScanGeometry>>, String> {
+    let Some(d) = dir else { return Ok(None) };
+    let dat = std::path::Path::new(d).join("input.relaxscanact.dat");
+    if !dat.exists() || !crate::parse::relaxscan::dat_is_2d_surface(&dat).map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    Ok(crate::results::read_scan_surface(dir).map_err(|e| e.to_string())?.map(|s| s.geometries))
+}
+
 /// The geometry a job-derived reference names. Called only for a job that ended in success.
 fn job_geometry(conn: &Connection, job: &Job, r: &SourceRef) -> Result<Vec<SourceAtom>, String> {
     let id = job.id.as_str();
@@ -265,9 +287,10 @@ fn job_geometry(conn: &Connection, job: &Job, r: &SourceRef) -> Result<Vec<Sourc
             Ok(atoms_of(g.elements, g.xyz_angstrom))
         }
         SourceRef::Scan { k, .. } => {
-            let frames = crate::results::read_scan_geometries(conn, id, dir)
-                .map_err(err)?
-                .ok_or_else(|| format!("job {id} is not a relaxed scan with stored points"))?;
+            let frames = match crate::results::read_scan_geometries(conn, id, dir).map_err(err)? {
+                Some(frames) => frames,
+                None => surface_frames(dir)?.ok_or_else(|| format!("job {id} is not a relaxed scan with stored points"))?,
+            };
             let n = frames.len();
             let f = frames.into_iter().nth(*k).ok_or_else(|| format!("job {id} has scan points 0..{n}, not {k}"))?;
             Ok(atoms_of(f.elements, f.xyz_angstrom))

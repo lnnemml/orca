@@ -49,6 +49,16 @@ across the outer loop). So a file-gated sibling is used instead:
   finishes without the scary monotone failure; a **2-column** (1D) `.dat` → the full monotone + Å cross-check
   guard runs UNCHANGED (the 1D guard is not weakened — bite + control both cargo-tested). It does NOT parse
   2D into `results.scan` (that shape is a 1D profile, not a grid — the surface is read separately here).
+  The column count comes from **one helper**, `relaxscan::dat_first_row` (the first non-empty row's
+  column count and whether every token is a finite number): the stand-down reads `columns >= 3`, and the
+  2D-surface gate `dat_is_2d_surface` reads `columns == 3` with every token numeric (ADR-031 F2).
+- **A node is also a geometry source, `job:<id>/scan:<row-1>` (ADR-031 F2).** MCP's resolver
+  (`mcp/resolve.rs`, `job_geometry`'s scan arm) falls back from `read_scan_geometries` to
+  `read_scan_surface` when the job has no stored 1D profile **and** `dat_is_2d_surface` holds, and takes
+  `geometries[k]` — the same point file `input.<k+1>.xyz` this panel hands OptTS for row `k+1`. So
+  `create_job`, `get_geometry`, `measure` and `compare_geometry` read a 2D node, and ADR-031's lineage
+  check (`lineage::stamp_for`) resolves a refine from one. A 1D scan with no stored profile, and a 3D
+  `.dat`, stay refused. See `mcp-server.md` (the source resolver).
 
 **Count assert (the identity gate in the UI):** the panel asserts `geometries.length === N₁×N₂` before
 enabling click-to-refine. A partial run (fewer point files than rows) → the assert fails → "incomplete

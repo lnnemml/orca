@@ -15983,3 +15983,122 @@ Uncommitted; on top of U4 A1+A2 (verified PASS WITH FINDINGS at tree `2e3bcc1`).
   4. A refused call (rename a project) → nothing re-renders, nothing changes.
   5. Settings → `recent_group_destinations` unchanged by the agent's moves.
 - **Next:** verifier CODE → Anton's live gate → commit.
+
+## [2026-12-10] milestone | ADR-030 U4 live gate passed; committed `93e39bd` — ADR-030 complete
+- Anton's live gate (2026-12-10): an agent session over MCP ran the 17 calls of the U4 gate script inside a
+  throwaway `Sultones › U4-gate` (create_group ×3 incl. the two parent refusals; rename_group + unchanged;
+  move_group + the cycle refusal; move_jobs of one real job + unchanged + omitted `group_id`; three project-boundary
+  refusals; the job moved back to its original group `2424a053…`). Every result as specified. Anton saw New Job's
+  picker and "Will be created in", a spawn panel's picker and the Jobs and Molecules sidebars follow each rename and
+  move without a click, the moved job leave and re-enter its group, the pick kept.
+- The audit, read from the live DB (read-only) by the orchestrator: rows 1299–1308 — three `create_group`, one
+  `rename_group` with `previous_name`, one `move_group` with its previous parent, two `move_jobs` rows each naming
+  the job and "from … to …", three `refused` rows; none for the argument errors, the cycle, or the two `unchanged`
+  outcomes. `recent_group_destinations` is absent before and after (no write by the agent; note: no New Job create
+  has recorded a last-used destination on the real DB yet).
+- Verifier CODE: A1 PASS WITH FINDINGS (4 LOW → fixed in A2); A1+A2 PASS WITH FINDINGS (3 LOW → fixed in Part B);
+  the whole unit PASS WITH FINDINGS (1 LOW, 1 NIT) at tree `091d916`; committed with the tree-hash binding.
+- **Carried** (LOW): (A) a stale `groups:changed` re-read answering after a sub-group created in a picker drops it,
+  and in New Job resets the pick with a false "deleted" notice (ms window, needs concurrent agent activity; fix: a
+  local create starts a fresh load); (B) `useGroupPicker.test.tsx` does not mock `@tauri-apps/api/event` (8
+  `console.warn`) and no test pins the failed-registration path; (C) the `move_group` cycle message names the target
+  first; `unchanged` results are leaner than `moved`/`renamed` (the agent's gate report). Plus U3's three LOWs.
+- **Next:** ADR-030 is complete (U1–U4). Wave 2's remaining items: ADR-031 lineage (L1 → L5; L2 takes schema v27),
+  A10, B12, B11, A8, B13. Anton removes `U4-gate` in the UI.
+
+## [2026-12-10] feat | ADR-031 L1 — the lineage ref grammar and the resolvers
+- **What (Rust, no schema; Part A only — L1 has no Part B).**
+  - `src-tauri/src/lineage.rs` (new; `#[allow(dead_code)]` in `lib.rs` until L3 wires the writers):
+    `LineageRef { Mcp(SourceRef), Mode { id, k, delta_ang } }`, its canonical `Display` (δ as `{:+}`) and
+    `parse_canonical` (accepted only if it formats back to itself); `source_job_id()` = f(ref);
+    `SourceStamp { Recorded, Unrecorded, None }` with `recorded()` (asserts the canonical round-trip →
+    `AppError::Internal` on failure) and `unrecorded()` (≤ 500 bytes at a char boundary, a cut note ends
+    in `…`); `stamp_for(conn, claimed, input)` — resolve on the held connection (`resolve_db_conn`), a
+    `mode:` ref recomputed in Rust (`final_geometry` + (δ/vmax)·v, `mode_column`, the element-sequence and
+    `outside_hess_frame` checks), then the input's strict `* xyz` block compared within 1e-6 Å. A SMILES
+    claim is Unrecorded (no stored structure to check; no v1 caller).
+  - `mcp/assemble.rs`: the comparison loop of `verify` factored out as `check_same_atoms` → `AtomsMismatch`
+    (count, element, offset); `verify` maps each variant to its old message text, so its behaviour and
+    messages are unchanged. Lineage normalises the element case on both sides before calling it.
+  - `mcp/resolve.rs` (F2, ADR-027 amendment 1): the scan arm falls back to `read_scan_surface` when
+    `read_scan_geometries` is `None` **and** `relaxscan::dat_is_2d_surface`; `index`/`ident` are `pub(crate)`.
+  - `parse/relaxscan.rs`: one column helper `dat_first_row` (columns + all-finite-numeric) behind the 1D
+    stand-down (`>= 3`, unchanged) and the new gate `dat_is_2d_surface` (`== 3`, all numeric). The
+    misplaced `read_dat` doc comment is back on `read_dat`.
+  - Shared fixture `src-tauri/tests/fixtures/lineage/lineage_refs.json` (canonical / notCanonical / invalid),
+    for the Rust tests now and L4's TS display parser.
+- **Tests.** 17 new, all green: `lineage::tests` 12, `mcp::resolve_tests` 4, `parse::relaxscan::tests` 1.
+  Targeted 54/54 (lineage, resolve, assemble, relaxscan, `read_scan*`); full `cargo test --lib`: 1726 passed,
+  0 failed, 33 ignored. assemble's 9 tests and relaxscan's 15 earlier tests unchanged and green. Measured
+  margins on the real fixtures (first atom reported): scan k±1 0.10 Å; Bohr ×1.8897 0.89 Å; GOAT member ±1
+  0.067 Å; NEB moved atom 1.0e-3 Å; MEP image ±1 0.073–0.078 Å; 2D row ±1 0.22 Å (synthesized points);
+  another mode 0.20 Å; opposite sign 0.28 Å; δ × 1.001 1.4e-4 Å — all far above 1e-6 Å, the faithful
+  (`fmt_coord` = `toFixed(8)`) inputs within it.
+- **Negative controls (each broken, red, restored byte-identical — sha256 checked).**
+  - `ctl:canonical` — re-format check dropped from `parse_canonical` → "[ctl:canonical] job:a/scan:007 must be
+    refused: Mcp(Scan { id: \"a\", k: 7 })".
+  - `ctl:delta` — δ printed `{:+.6}` → "assertion `left == right` failed: job:a/mode:6:+0.300000 / left: 0.3 /
+    right: 0.30000000000000004".
+  - `ctl:assert` — round-trip skipped in `recorded` → "[ctl:assert] Mode { … delta_ang: NaN }: Recorded {
+    source_ref: \"job:j/mode:6:NaN\" … }".
+  - `ctl:fallback` — scan-arm fallback removed → "[ctl:fallback] scan:0: job surf is not a relaxed scan with
+    stored points".
+  - `ctl:gate` (resolver) — fallback gated only on the `.dat` existing → "[ctl:gate] a 1D scan with no stored
+    profile must not resolve: ResolvedSource { kind: ScanFrame, … }" (the R4 widening the gate exists for).
+  - `ctl:gate` (helper) — `dat_is_2d_surface` reads `>= 3` → "[ctl:gate] a 3D .dat is refused by the 2D gate".
+  - stand-down `== 3` instead of `>= 3` → `the_shared_column_helper_separates_1d_2d_and_3d` red ("the 1D reader
+    still stands down on a 3D .dat").
+  - shared comparison tolerance 1e-6 → 10 Å → five lineage tests and `assemble_tests::the_post_condition_refuses_
+    other_wrong_blocks` red ("expected Unrecorded containing [\"lies\", \"job:scan1d/scan:3\"], got Recorded …").
+  - shared element check disabled → `assemble_tests::the_post_condition_refuses_other_wrong_blocks` and the 1D
+    lineage test red ("note \"atom 0 (H) lies 1.0e0 Å …\" lacks \"atom 0 is H in the input, C in\"").
+  - mode sign dropped (`delta.abs()`) → "job:ts/mode:6:-0.5 / left: Unrecorded { atom 0 (C) lies 2.8e-1 Å … }".
+  - mode vmax as the largest component, not the atomic norm → "job:ts/mode:6:+0.5 / left: Unrecorded { atom 0
+    (C) lies 1.2e-2 Å … }".
+  - `outside_hess_frame` bypassed → "expected Unrecorded containing [\"UseSym\"], got Recorded …".
+- **Wiki.** ADR-027 decision 4's scan line (amendment 1) and the pointer amendment's item 1 (landed);
+  `modules/mcp-server.md` (resolver: the 2D fallback and its gate, `mode:` refused; assembly: `check_same_atoms`),
+  `modules/scan-surface-2d.md` (the column helper; a node as a geometry source), `modules/artifact-readers.md`
+  (fifth reader: stand-down and gate on one helper), `modules/tauri-core.md` (`lineage.rs`). `parser.md` does not
+  describe the relaxscan reader (the streaming tier), so it is unchanged.
+- **Next:** verifier CODE, then L2 (schema v27 — stop tauri dev, back up the DB).
+
+## [2026-12-10] fix | ADR-031 L1 — verifier findings (NaN mismatch, tolerance boundary, element check)
+- **Verifier CODE on L1: PASS WITH FINDINGS (2 MED, 4 LOW).** No wrong source was Recorded, but two
+  chemistry guards were unpinned. Fixed in place.
+- **MED-1 — NaN.** `XyzFile` accepts a `NaN` token, and `check_same_atoms` folded with `f64::max`, which drops a
+  NaN, so only lineage's finite pre-check stood between a NaN source and a Recorded stamp, untested. Now two
+  layers, each with its own test:
+  - the shared seam: `check_same_atoms` folds with a NaN-propagating max and fails on `!(off <= tol)`, so a NaN
+    on either side is an `Offset` mismatch for every caller (assemble's inputs are finite by its pre-checks:
+    its 9 tests and their messages are unchanged) — test `assemble_tests::the_shared_comparison_treats_nan_as_a_mismatch`;
+  - lineage's pre-check, named in the note — test `lineage::tests::a_nan_coordinate_in_the_source_or_the_input_is_never_recorded`
+    (the real ethane scan with `input.004.xyz`'s atom 0 x set to `NaN`, y/z kept; and an input with a `NaN` row,
+    refused by the strict `* xyz` reader).
+- **MED-2 — the tolerance at its value.** `lineage::tests::the_tolerance_is_one_microangstrom`: the real NEB
+  reactant buffer with atom 4 moved ±2e-6 Å → Unrecorded ("atom 4 (H) lies 2.0e-6 Å"), ±5e-7 Å → Recorded.
+- **LOW-3 — the `.hess`-elements check.** `lineage::tests::a_mode_whose_hess_elements_differ_from_the_final_geometry_is_unrecorded`:
+  the saddle with its stored frequencies' elements C0 ↔ O5 swapped → Unrecorded ("not the same atom sequence"),
+  though the displaced coordinates would match.
+- **Negative controls (each broken, red, restored byte-identical — sha256 checked).**
+  - `ctl:nan_seam` — old fold (`f64::max`, `off > tol`) → the seam test red: "[ctl:nan_seam] a NaN coordinate
+    must be a mismatch, got Ok(())"; the lineage NaN test stays green (the pre-check layer holds alone).
+  - `ctl:nan_precheck` — lineage's finite pre-check removed → the lineage NaN test red: "note \"atom 0 (C) lies
+    NaN Å from `job:scan1d/scan:3`\" lacks \"atom 0 of … has a coordinate that is not a finite number\"" (the
+    seam layer still refuses alone; its test stays green).
+  - both removed → "expected Unrecorded …, got Recorded { source_ref: \"job:scan1d/scan:3\" … }" — the defect the
+    finding named, shown.
+  - `ctl:tolerance` — `COORD_TOLERANCE_ANG = 1e-5` → "expected Unrecorded containing [\"atom 4 (H) lies 2.0e-6
+    Å\"], got Recorded { source_ref: \"job:react\" … }".
+  - `ctl:hess_elements` — the check disabled → "expected Unrecorded containing [\"not the same atom sequence\"],
+    got Recorded { source_ref: \"job:ts/mode:6:+0.5\" … }".
+- **Tests.** 4 new (3 lineage, 1 assemble); targeted `lineage::` + `mcp::assemble_tests` 25/25; full
+  `cargo test --lib` 1730 passed, 0 failed, 33 ignored.
+- **Notes for later units (no code now).**
+  - LOW-1 → **L2**: `SourceStamp::Recorded`'s fields are public, so every Recorded must be built by
+    `SourceStamp::recorded()` (or the variant gets a private payload); recorded in `modules/tauri-core.md`.
+  - LOW-4 → **L3**: before its live gate, add a TS-generated mode-child fixture (`buildConnectivityChildren` on the
+    saddle → Rust `stamp_for` → Recorded), so the Rust recomputation is pinned to the real TypeScript, not to the
+    test's port of `modeFrameCoords`.
+- **Wiki.** `modules/mcp-server.md` (the comparison's NaN rule), `modules/tauri-core.md` (NaN; the L2 note).
+- **Next:** verifier CODE re-check, then L2 (schema v27 — stop tauri dev, back up the DB).

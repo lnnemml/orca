@@ -238,14 +238,19 @@ impl RelaxScan {
     }
 }
 
-/// Read one `.dat` file: N rows of `coordinate  energy` (2 columns). Size-capped
-/// (rule #5). A non-blank line that does not yield two finite floats is a loud
-/// `Malformed` error (rule #9), not a silent skip; blank lines are ignored.
-/// The column-count discriminator behind the 1D reader's stand-down: `true` iff the first
-/// non-empty data row has **3+ whitespace columns** (a 2D+ scan `c1 c2 … E`). A 1D scan writes
-/// exactly 2 (`coordinate energy`). Reads only up to the first data row (bounded — never loads a
-/// large 2D grid the 1D reader will discard anyway).
-fn dat_is_multicoordinate(path: &Path) -> Result<bool, ParseError> {
+/// The first non-empty data row of a `.dat`: how many whitespace columns it has, and whether
+/// every one of them is a finite number. The one column-count reading behind both the 1D
+/// reader's stand-down ([`dat_is_multicoordinate`]) and the 2D-surface gate
+/// ([`dat_is_2d_surface`], ADR-031 F2), so the two cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DatFirstRow {
+    pub columns: usize,
+    pub all_numeric: bool,
+}
+
+/// Read a `.dat` only up to its first non-empty row (bounded — never loads a large 2D grid).
+/// `Ok(None)` for a file with no non-empty row.
+pub fn dat_first_row(path: &Path) -> Result<Option<DatFirstRow>, ParseError> {
     use std::io::{BufRead, BufReader};
     let file = std::fs::File::open(path).map_err(|e| ParseError::Io {
         path: path.display().to_string(),
@@ -256,15 +261,34 @@ fn dat_is_multicoordinate(path: &Path) -> Result<bool, ParseError> {
             path: path.display().to_string(),
             source: e,
         })?;
-        let n = line.split_whitespace().count();
-        if n == 0 {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.is_empty() {
             continue;
         }
-        return Ok(n >= 3);
+        let all_numeric = toks.iter().all(|t| t.parse::<f64>().is_ok_and(f64::is_finite));
+        return Ok(Some(DatFirstRow { columns: toks.len(), all_numeric }));
     }
-    Ok(false) // empty file → not multi-coordinate (read_dat handles emptiness)
+    Ok(None)
 }
 
+/// The column-count discriminator behind the 1D reader's stand-down: `true` iff the first
+/// non-empty data row has **3+ whitespace columns** (a 2D+ scan `c1 c2 … E`). A 1D scan writes
+/// exactly 2 (`coordinate energy`). An empty file is not multi-coordinate (`read_dat` handles
+/// emptiness).
+fn dat_is_multicoordinate(path: &Path) -> Result<bool, ParseError> {
+    Ok(dat_first_row(path)?.is_some_and(|r| r.columns >= 3))
+}
+
+/// The 2D-surface gate (ADR-031 F2): `true` iff the first non-empty data row is **exactly three
+/// finite numbers** (`c1 c2 E`, measured — `wiki/orca/scan.md`). A 1D `.dat` (2 columns) and a 3D+
+/// one (4+) are both refused, so the 2D reader is never used for them.
+pub fn dat_is_2d_surface(path: &Path) -> Result<bool, ParseError> {
+    Ok(dat_first_row(path)?.is_some_and(|r| r.columns == 3 && r.all_numeric))
+}
+
+/// Read one `.dat` file: N rows of `coordinate  energy` (2 columns). Size-capped
+/// (rule #5). A non-blank line that does not yield two finite floats is a loud
+/// `Malformed` error (rule #9), not a silent skip; blank lines are ignored.
 fn read_dat(path: &Path) -> Result<Vec<(f64, f64)>, ParseError> {
     let meta = std::fs::metadata(path).map_err(|e| ParseError::Io {
         path: path.display().to_string(),

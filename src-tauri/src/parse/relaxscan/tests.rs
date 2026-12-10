@@ -229,3 +229,45 @@ fn a_2column_1d_dat_is_still_owned_and_the_monotone_guard_still_bites() {
 
     std::fs::remove_dir_all(&tmp).ok();
 }
+
+// ── the shared column-count helper (ADR-031 L1): the stand-down reads `>= 3`, the 2D gate `== 3` ──
+
+/// The real 2D `.dat` (10×10 Diels-Alder, `c1 c2 E`) and the real 1D ethane `.dat` (`c E`) through
+/// the one helper: the 2D one is both multi-coordinate and a 2D surface; the 1D one is neither.
+/// A 4-column (3D) row is multi-coordinate (the 1D reader still stands down) but NOT a 2D surface,
+/// and a 3-column row with a token that is not a finite number is not a 2D surface either.
+/// NEGATIVE CONTROL (`ctl:gate`): make `dat_is_2d_surface` read `columns >= 3` → the 4-column case
+/// is red.
+#[test]
+fn the_shared_column_helper_separates_1d_2d_and_3d() {
+    use super::{dat_first_row, dat_is_2d_surface, dat_is_multicoordinate, DatFirstRow};
+    let two_d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan_2d_diels_alder.relaxscanact.dat");
+    assert_eq!(dat_first_row(&two_d).unwrap(), Some(DatFirstRow { columns: 3, all_numeric: true }));
+    assert!(dat_is_multicoordinate(&two_d).unwrap());
+    assert!(dat_is_2d_surface(&two_d).unwrap());
+
+    let one_d = fixture_dir().join("input.relaxscanact.dat");
+    assert_eq!(dat_first_row(&one_d).unwrap(), Some(DatFirstRow { columns: 2, all_numeric: true }));
+    assert!(!dat_is_multicoordinate(&one_d).unwrap());
+    assert!(!dat_is_2d_surface(&one_d).unwrap(), "a 1D .dat is never a 2D surface");
+
+    let tmp = std::env::temp_dir().join(format!("relaxscan-columns-{}", std::process::id()));
+    std::fs::remove_dir_all(&tmp).ok();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let write = |name: &str, text: &str| {
+        let p = tmp.join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    };
+    let three_d = write("3d.dat", "\n  1.0  2.0  3.0 -10.0\n  1.0  2.0  3.1 -10.1\n");
+    assert!(dat_is_multicoordinate(&three_d).unwrap(), "the 1D reader still stands down on a 3D .dat");
+    assert!(!dat_is_2d_surface(&three_d).unwrap(), "[ctl:gate] a 3D .dat is refused by the 2D gate");
+    let not_numeric = write("nan.dat", "1.0 2.0 NaN\n");
+    assert!(!dat_is_2d_surface(&not_numeric).unwrap(), "a non-finite token is not a 2D row");
+    let words = write("words.dat", "c1 c2 E\n");
+    assert!(!dat_is_2d_surface(&words).unwrap());
+    let empty = write("empty.dat", "\n\n");
+    assert_eq!(dat_first_row(&empty).unwrap(), None);
+    assert!(!dat_is_multicoordinate(&empty).unwrap() && !dat_is_2d_surface(&empty).unwrap());
+    std::fs::remove_dir_all(&tmp).ok();
+}

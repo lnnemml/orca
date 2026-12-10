@@ -168,3 +168,22 @@ fn the_post_condition_refuses_a_line_with_two_hashes() {
     let leading = |scene: &Scene| format!("# a # b\n{}", emit_coordinate_block(scene).0);
     assert!(post_condition_failed(assemble_with(HEADER, 3000, &water(), NEUTRAL, "job:1", leading)));
 }
+
+/// The shared comparison (`check_same_atoms`, ADR-031 L1) treats a NaN on either side as a mismatch:
+/// `f64::max` alone would drop it and `off > tol` would pass it. Assembly's own inputs are finite by
+/// its pre-checks; this pins the seam for every caller (lineage's source atoms come from readers that
+/// accept a `NaN` token). NEGATIVE CONTROL (`ctl:nan_seam`): fold with `f64::max` and compare `off >
+/// tol` → both cases are `Ok` and this is red.
+#[test]
+fn the_shared_comparison_treats_nan_as_a_mismatch() {
+    use super::assemble::{check_same_atoms, AtomsMismatch};
+    let good = [("O", [0.0, 0.0, 0.0]), ("H", [0.0, 0.76, 0.59])];
+    let nan = [("O", [0.0, 0.0, 0.0]), ("H", [0.0, f64::NAN, 0.59])];
+    assert_eq!(check_same_atoms(&good, &good), Ok(()));
+    for (got, want) in [(&good, &nan), (&nan, &good)] {
+        match check_same_atoms(got, want) {
+            Err(AtomsMismatch::Offset { atom: 1, off_ang, .. }) => assert!(off_ang.is_nan(), "{off_ang}"),
+            other => panic!("[ctl:nan_seam] a NaN coordinate must be a mismatch, got {other:?}"),
+        }
+    }
+}
