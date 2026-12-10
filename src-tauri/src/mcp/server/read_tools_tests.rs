@@ -33,6 +33,9 @@ use crate::mcp::tools::{ToolError, ECHO_MAX_BYTES, REFUSAL_MAX_BYTES, RESULT_CAP
 
 const SOON: Duration = Duration::from_secs(5);
 
+/// The B7 amendment's organization writes (`organize_tools`), listed beside the reads.
+const ORGANIZE_TOOLS: [&str; 3] = ["move_jobs", "rename_group", "move_group"];
+
 /// The fourteen read tools of decision 7 and the W1-M amendment (with `get_grant` and
 /// `wait_for_jobs`, the sixteen reads of `TOOL_KINDS`).
 const READ_TOOLS: [&str; 14] = [
@@ -215,7 +218,7 @@ fn the_read_tools_are_listed_with_the_recovery_sentence() {
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
     let mut expected: Vec<&str> =
-        READ_TOOLS.iter().copied().chain(["get_grant", "create_job", "cancel_job", "create_group", "wait_for_jobs"]).collect();
+        READ_TOOLS.iter().copied().chain(["get_grant", "create_job", "cancel_job", "create_group", "wait_for_jobs"]).chain(ORGANIZE_TOOLS).collect();
     expected.sort();
     assert_eq!(names, expected, "[ctl:registered]");
 
@@ -317,7 +320,9 @@ fn the_schemas_bound_strings_and_integers() {
     assert_eq!(prop("read_output", "lines")["maximum"], json!(400));
     assert_eq!(prop("search_manual", "query")["maxLength"], json!(500));
     assert_eq!(prop("memory_estimate", "header")["maxLength"], json!(20000));
-    assert_eq!(prop("list_groups", "limit")["maximum"], json!(100));
+    assert_eq!(prop("list_groups", "limit")["maximum"], json!(50));
+    assert_eq!((prop("list_groups", "project")["minLength"].clone(), prop("list_groups", "project")["maxLength"].clone()), (json!(1), json!(64)));
+    assert_eq!(prop("list_groups", "path_contains")["maxLength"], json!(200));
     assert_eq!(prop("list_groups", "name_equals")["maxLength"], json!(200));
     assert_eq!(prop("compare_geometry", "atoms")["maxItems"], json!(600));
     assert_eq!(prop("get_mode", "groups")["maxItems"], json!(20));
@@ -358,7 +363,7 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
         ("search_manual", json!({ "query": "basis", "limit": 20 }), "/more_may_exist"),
         ("list_run_targets", json!({}), "/profiles_truncated"),
         ("memory_estimate", json!({ "header": "! wB97X-3c CPCM(DMF) Opt Freq\n%pal nprocs 8 end\n", "target": "local" }), ""),
-        ("list_groups", json!({ "limit": 100 }), ""),
+        ("list_groups", json!({ "limit": 100 }), "/groups/49/path_truncated"),
         ("compare_geometry", json!({ "a": format!("molecule:{}", id36("cmp-a")), "b": format!("molecule:{}", id36("cmp-b")) }), ""),
         (
             "get_mode",
@@ -383,7 +388,7 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
     seen.dedup();
     assert_eq!(seen, READ_TOOLS);
     let next = json_of(&c.call_and_wait(40, "list_groups", json!({ "limit": 100 })).0);
-    assert_eq!(next["next_offset"], json!(100), "the page says where the next one starts");
+    assert_eq!((next["limit"].clone(), next["next_offset"].clone()), (json!(50), json!(50)), "the page says it was clamped and where the next one starts");
 
     let (refused, is_error) = c.call_and_wait(41, "get_geometry", json!({ "source": "molecule:over" }));
     assert!(is_error && refused.contains("601 atoms") && refused.contains("measure"), "{refused}");

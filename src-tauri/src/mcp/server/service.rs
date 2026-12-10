@@ -18,8 +18,9 @@
 //! - **The recovery sentence** ([`RECOVERY_SENTENCE`]) is in the server's instructions and in every
 //!   tool description, from one constant.
 //! - **The tools** are `get_grant` (here), the fourteen read tools ([`super::read_tools`]),
-//!   `create_job` ([`super::create_job_tool`]) and `cancel_job`, `create_group` and `wait_for_jobs`
-//!   ([`super::m3b_tools`]), one router.
+//!   `create_job` ([`super::create_job_tool`]), `cancel_job`, `create_group` and `wait_for_jobs`
+//!   ([`super::m3b_tools`]) and `move_jobs`, `rename_group` and `move_group`
+//!   ([`super::organize_tools`]), one router: twenty-two tools.
 //!   A tool error's text is bounded on its way out ([`bound_errors`]): `rmcp`'s own argument error
 //!   quotes the caller's input, so it is cut like an echo.
 
@@ -60,7 +61,9 @@ pub const RECOVERY_SENTENCE: &str = recovery_sentence!();
 /// The server's instructions (the `initialize` result).
 pub const INSTRUCTIONS: &str = concat!(
     "OrcaStudio's MCP server: read access to the app's state; create_job, which spends compute only ",
-    "under a grant Anton made; cancel_job for Claude's own jobs, create_group, and wait_for_jobs. ",
+    "under a grant Anton made; cancel_job for Claude's own jobs; create_group, move_jobs, ",
+    "rename_group and move_group, which organize jobs and groups (metadata only; projects are Anton's); ",
+    "and wait_for_jobs. ",
     "Jobs, grants and the audit log live in OrcaStudio's database and ",
     "survive a restart of the app or of this session. ",
     recovery_sentence!()
@@ -175,7 +178,11 @@ pub struct McpService {
 impl McpService {
     pub fn new(conn: Arc<ConnState>, db: Arc<dyn DbSource>, host: Arc<HostPaths>, write_wiring: WriteWiring) -> Self {
         McpService {
-            tool_router: Self::tool_router() + Self::read_tools_router() + Self::create_job_router() + Self::m3b_tools_router(),
+            tool_router: Self::tool_router()
+                + Self::read_tools_router()
+                + Self::create_job_router()
+                + Self::m3b_tools_router()
+                + Self::organize_tools_router(),
             conn,
             db,
             host,

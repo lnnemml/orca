@@ -50,6 +50,10 @@ keyring = "4.1.6"
 # content-addressed upload (`<name>-<sha>.sh`). Already transitive in Cargo.lock (0.10.9, via
 # keyring/tauri-codegen) — this adds only the declaration, no new crate enters the build.
 sha2 = "0.10"
+# `list_groups`' `path_contains` (ADR-027 B7 amendment, item 10, F3): NFKC, the same search form as
+# the destination picker's `matchesPathQuery`. Already transitive in Cargo.lock (0.1.26, via `rmcp`;
+# `cargo tree -i unicode-normalization`) — this adds only the declaration, no new crate enters the build.
+unicode-normalization = "0.1"
 # The MCP server (ADR-027 M2a, M2 amendment item 5). `rmcp` is pinned to the version M0 measured over
 # a Unix stream (`wiki/architecture/mcp-transport-probe.md`); `server` pulls in `transport-async-rw`.
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "macros"] }

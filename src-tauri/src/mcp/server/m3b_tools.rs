@@ -10,8 +10,9 @@
 //!   the same poller and dispatch as Anton's Cancel, so every `job:status` the cancel owes is emitted
 //!   by the same code (the poller's `AppSink` for a server job; `local_backend::cancel` for a local
 //!   one).
-//! - **`create_group`** runs its core under `DbState`, locked once on the blocking pool
-//!   (`McpService::with_db`). Once the core has returned `Ok`, so the transaction is committed and the
+//! - **`create_group`** takes a required `parent_id` (B7 amendment, item 3: an omitted one is serde's
+//!   "missing field" error, before anything is read, with no row). It runs its core under
+//!   `DbState`, locked once on the blocking pool (`McpService::with_db`). Once the core has returned `Ok`, so the transaction is committed and the
 //!   guard dropped, it emits the payload-free `groups:changed` ([`announce_groups_changed`], through
 //!   the service's emit seam, `StatusEmit::groups_changed`) so an open Jobs screen reloads its groups
 //!   (M4 amendment, item 7). A refused or failed insert emits nothing. The app's own `create_group`
@@ -56,8 +57,9 @@ pub const CANCEL_JOB_DESCRIPTION: &str = concat!(
 /// `create_group`'s description.
 pub const CREATE_GROUP_DESCRIPTION: &str = concat!(
     "Create a job group to file jobs under (metadata only: it spends nothing). name: at most 200 ",
-    "characters, stored trimmed. parent_id: an id from list_groups, to nest it; omit it for a top-level ",
-    "group. Returns the new group's id; written to the audit log. ",
+    "characters, stored trimmed. parent_id: required, an id from list_groups; a new group always goes ",
+    "under an existing one. Projects (top-level groups) are Anton's; an omitted parent_id is refused. ",
+    "Returns the new group's id; written to the audit log. ",
     recovery_sentence!()
 );
 
@@ -92,9 +94,9 @@ pub struct CreateGroupToolArgs {
     /// The group's name: at most 200 characters, not blank; stored trimmed.
     #[schemars(length(min = 1, max = 200))]
     pub name: String,
-    /// The parent group's id (from list_groups); omit it for a top-level group.
+    /// The parent group's id (from list_groups). Required: projects (top-level groups) are Anton's.
     #[schemars(length(min = 1, max = 64))]
-    pub parent_id: Option<String>,
+    pub parent_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -138,11 +140,12 @@ pub fn cancel_in(world: &dyn CancelWorld, args: &CancelJobArgs) -> Result<Cancel
     world.run(&mut |poller, dispatch| run_cancel_job(poller, args, dispatch))
 }
 
-/// `groups:changed`, isolated from a panic: the group is already committed, so a failing emit costs
-/// one stderr line and never the tool's answer.
+/// `groups:changed`, isolated from a panic: the change is already committed, so a failing emit costs
+/// one stderr line and never the tool's answer. `create_group` and the organization writes
+/// (`super::organize_tools`) call it.
 pub fn announce_groups_changed(emit: &dyn StatusEmit) {
     if catch_unwind(AssertUnwindSafe(|| emit.groups_changed())).is_err() {
-        eprintln!("[OrcaStudio] mcp: the groups:changed emit panicked; create_group answers anyway");
+        eprintln!("[OrcaStudio] mcp: the groups:changed emit panicked; the tool answers anyway");
     }
 }
 

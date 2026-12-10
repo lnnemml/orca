@@ -2176,6 +2176,13 @@ carries a pointer here on acceptance):
    U4 lands (the sultone run created its roots by hand; to be confirmed by a grep of the audit:
    `create_group` rows whose `args` has `"parent_id":null`). Everything else of M3b stays (the insert
    and its row in one transaction, the trimmed name, `groups:changed` after commit).
+
+   *Note (2026-12-10, U4 A1).* The audit grep refutes the premise "the sultone run created its roots by
+   hand". On a copy of the pre-U3 backup, 5 of the 116 `create_group` rows have `"parent_id":null`. Two
+   are live-check groups (rows 10 and 14). Three are sultone stage roots the **agent** created (rows 17,
+   687 and 757: "Сультони · Етап 1 / 2 / 4 …"). Anton confirmed the item anyway: projects stay his, and
+   `create_group` keeps requiring `parent_id`. An agent files a new stage as a sub-group of an existing
+   project; Anton creates new projects in the UI.
 4. **`move_jobs(job_ids, group_id)` — new write.**
    - **Arguments.** `job_ids`: 1–100 distinct ids, each 1–64 bytes. `group_id`: **required, nullable**
      — a group id (1–64 bytes), or an explicit `null` for "no group". An omitted `group_id` is an

@@ -16,6 +16,13 @@
 //!    row, one transaction), retried a bounded number of times ([`STEP_C_RETRY_WAITS`]); the
 //!    `job:status` emit.
 //!
+//! **The job's group** (B7 amendment, item 10). Step A files the job and checks, inside its
+//! transaction, that the stored `group_id` is the argument (`steps::check_stored_group`): a mismatch
+//! rolls step A back before anything is charged. Right after step A's commit, under the same lock,
+//! [`stored_group_report`] reads the **stored** group back for the result (`group_id`, `group_path`,
+//! `group_path_truncated`, `group_subgroup_count`). That read is a report, not a check: if it fails,
+//! `group_path` is null and `group_path_error` says why; it is never a tool error.
+//!
 //! **Nothing after step A's commit can stop steps B and C.** Nothing here reads the connection's
 //! `closed` flag or can be cancelled (M0 amendment, item 6), and every call into foreign code after
 //! [`decide_conn`] is isolated from a panic: a panicking emit is reported and skipped ([`emit`]), a
@@ -48,6 +55,7 @@ use super::resolve::{resolve_source, SmilesTo3d};
 use super::server::service::HostPaths;
 use super::server::DbSource;
 use super::steps::{decide_conn, finish_submit_audited_conn, Decided, McpReason, StepAInput, StepC};
+use super::tools::groups::group_place_conn;
 use super::tools::targets::resolve_target_conn;
 use super::tools::{clip, within_cap, ToolError, RESULT_CAP_BYTES};
 use crate::commands::settings::DbState;
@@ -136,9 +144,10 @@ pub trait StepB: Send + Sync {
 pub trait StatusEmit: Send + Sync {
     fn job_status(&self, job_id: &str, status: JobStatus);
 
-    /// `groups:changed`, payload-free: a group was created behind the UI's back, so the Jobs screen
-    /// reloads its groups. The `create_group` tool calls it only after its transaction committed and
-    /// `DbState` was released, and never for a refused or failed insert.
+    /// `groups:changed`, payload-free: the organization changed behind the UI's back (a group created,
+    /// renamed or moved, or jobs moved), so the UI re-reads its groups. The `create_group` tool and the
+    /// organization writes call it only after their transaction committed and
+    /// `DbState` was released, and never for a refused, failed or unchanged call.
     fn groups_changed(&self);
 }
 
@@ -189,6 +198,76 @@ pub struct SubmitReport {
     pub step_c_error: Option<String>,
 }
 
+/// The created job's group as stored (B7 amendment, item 10), read right after step A's commit.
+/// Every field is null for a job with no group; `group_path_error` is set, and `group_path` null,
+/// when the read failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JobGroupReport {
+    /// The stored `jobs.group_id`, not the argument.
+    pub group_id: Option<String>,
+    /// The names root → group joined by `" › "`, cut to 360 serialised bytes.
+    pub group_path: Option<String>,
+    pub group_path_truncated: bool,
+    /// The group's direct sub-groups: the job sits beside them, not in them (ADR-030 §2.4).
+    pub group_subgroup_count: Option<usize>,
+    /// Why the group could not be read, cut to [`STEP_B_MESSAGE_MAX_BYTES`].
+    pub group_path_error: Option<String>,
+}
+
+impl JobGroupReport {
+    fn failed(group_id: Option<String>, why: &str) -> JobGroupReport {
+        JobGroupReport {
+            group_id,
+            group_path: None,
+            group_path_truncated: false,
+            group_subgroup_count: None,
+            group_path_error: Some(clip(why, STEP_B_MESSAGE_MAX_BYTES).0),
+        }
+    }
+}
+
+/// The created job's stored group, read over `conn` right after step A's commit. It never fails
+/// and never panics out: a failing read (a DB error, a corrupt hierarchy) is reported in
+/// `group_path_error`, so nothing here can stop a charged job from reaching steps B and C.
+pub fn stored_group_report(conn: &Connection, job_id: &str) -> JobGroupReport {
+    let read = || -> JobGroupReport {
+        let stored: Result<Option<String>, rusqlite::Error> =
+            conn.query_row("SELECT group_id FROM jobs WHERE id = ?1", [job_id], |r| r.get(0));
+        let group_id = match stored {
+            Ok(g) => g,
+            Err(e) => return JobGroupReport::failed(None, &format!("read the job's group: {e}")),
+        };
+        let Some(id) = group_id else {
+            return JobGroupReport {
+                group_id: None,
+                group_path: None,
+                group_path_truncated: false,
+                group_subgroup_count: None,
+                group_path_error: None,
+            };
+        };
+        match group_place_conn(conn, &id) {
+            Ok(place) => JobGroupReport {
+                group_id: Some(id),
+                group_path: Some(place.path),
+                group_path_truncated: place.path_truncated,
+                group_subgroup_count: Some(place.subgroup_count),
+                group_path_error: None,
+            },
+            Err(e) => JobGroupReport::failed(Some(id), &e.to_string()),
+        }
+    };
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| report_after_panic(conn, job_id))
+}
+
+/// The report of a group read that panicked: the stored `group_id` read again on its own (a plain
+/// query, so the id is still named when only the path walk failed), `group_path` null, and why.
+pub(crate) fn report_after_panic(conn: &Connection, job_id: &str) -> JobGroupReport {
+    let group_id: Option<String> =
+        conn.query_row("SELECT group_id FROM jobs WHERE id = ?1", [job_id], |r| r.get(0)).ok().flatten();
+    JobGroupReport::failed(group_id, "the group read panicked")
+}
+
 /// What `create_job` returns.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CreateJobResult {
@@ -206,6 +285,10 @@ pub struct CreateJobResult {
     /// resolved to its id; W1-M amendment, item 7). `None` only on a path that never resolved it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The job's group as stored, its fields at the top level of the result; absent when no job was
+    /// created (REFUSED).
+    #[serde(flatten)]
+    pub group: Option<JobGroupReport>,
 }
 
 /// A charged job between step A and step B.
@@ -216,6 +299,8 @@ pub struct Charged {
     pub target: Target,
     pub audit_args: String,
     pub set_by_app: Option<SetByApp>,
+    /// The stored group, read right after step A's commit.
+    pub group: Option<JobGroupReport>,
 }
 
 /// The first half's result.
@@ -315,6 +400,7 @@ fn result(disposition: Outcome, job_id: Option<String>, reasons: &[McpReason], s
         set_by_app,
         submit: None,
         target: None,
+        group: None,
     }
 }
 
@@ -343,9 +429,9 @@ pub fn decide(env: &CreateJobEnv, args: CreateJobArgs) -> Result<Decision, ToolE
         _ => MemoryVerdict::Unknown,
     };
 
-    let decided = {
+    let (decided, group) = {
         let conn = db.lock().map_err(ToolError::from_app)?;
-        decide_conn(
+        let decided = decide_conn(
             &conn,
             StepAInput {
                 header: &header,
@@ -358,10 +444,16 @@ pub fn decide(env: &CreateJobEnv, args: CreateJobArgs) -> Result<Decision, ToolE
                 audit_args: &audit,
             },
         )
-        .map_err(ToolError::from_app)?
+        .map_err(ToolError::from_app)?;
+        // Step A has committed: from here on nothing may stop a charged job from reaching steps B
+        // and C. The stored group is read under the same lock, as a report that cannot fail.
+        let group = match &decided {
+            Decided::Refused { .. } => None,
+            Decided::Proposed { job, .. } | Decided::Charged { job, .. } => Some(stored_group_report(&conn, &job.id)),
+        };
+        (decided, group)
     };
 
-    // Step A has committed: from here on nothing may stop a charged job from reaching steps B and C.
     let set_by_app = set_by_app(&assembled);
     let named = |mut r: CreateJobResult| {
         r.target = Some(target_text(&target).to_string());
@@ -371,11 +463,13 @@ pub fn decide(env: &CreateJobEnv, args: CreateJobArgs) -> Result<Decision, ToolE
         Decided::Refused { reasons } => Decision::Done(named(result(Outcome::Refused, None, &reasons, None))),
         Decided::Proposed { job, reasons } => {
             emit(env, &job.id, job.status);
-            Decision::Done(named(result(Outcome::Proposed, Some(job.id), &reasons, set_by_app)))
+            let mut r = named(result(Outcome::Proposed, Some(job.id), &reasons, set_by_app));
+            r.group = group;
+            Decision::Done(r)
         }
         Decided::Charged { job, grant_id } => {
             emit(env, &job.id, job.status);
-            Decision::Charged(Charged { job_id: job.id, grant_id, target, audit_args: audit, set_by_app })
+            Decision::Charged(Charged { job_id: job.id, grant_id, target, audit_args: audit, set_by_app, group })
         }
     })
 }
@@ -434,6 +528,7 @@ pub(crate) fn submit_charged_with(
     let mut out = result(disposition, Some(charged.job_id), &reasons, charged.set_by_app);
     out.submit = Some(report);
     out.target = Some(target_text(&charged.target).to_string());
+    out.group = charged.group;
     out
 }
 

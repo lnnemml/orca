@@ -98,18 +98,20 @@ impl CancelWorld for ScratchCancel {
 
 /// What the database looked like at the moment of one `groups:changed` emit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct GroupsSeen {
+pub(super) struct GroupsSeen {
     /// `DbState` could be locked from inside the emit: the tool had released it.
-    lock_free: bool,
+    pub(super) lock_free: bool,
     /// `groups` rows another connection sees: committed ones only (-1: the read failed).
-    groups_committed: i64,
+    pub(super) groups_committed: i64,
     /// `mcp_audit` rows of `create_group` another connection sees.
-    audit_committed: i64,
+    pub(super) audit_committed: i64,
+    /// Every `mcp_audit` row another connection sees (the organization writes' rows included).
+    pub(super) all_audit_committed: i64,
 }
 
 /// The emit seam of the served app: records every `groups:changed` with [`GroupsSeen`], taken inside
 /// the call. The observer is its own connection, so an uncommitted insert is invisible to it.
-struct GroupsRecorder {
+pub(super) struct GroupsRecorder {
     state: Arc<DbState>,
     observer: Mutex<Connection>,
     seen: Mutex<Vec<GroupsSeen>>,
@@ -121,7 +123,7 @@ impl GroupsRecorder {
         Self { state, observer: Mutex::new(observer), seen: Mutex::new(Vec::new()), job_status: Mutex::new(Vec::new()) }
     }
 
-    fn seen(&self) -> Vec<GroupsSeen> {
+    pub(super) fn seen(&self) -> Vec<GroupsSeen> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -139,24 +141,25 @@ impl StatusEmit for GroupsRecorder {
             lock_free,
             groups_committed: count("SELECT COUNT(*) FROM groups"),
             audit_committed: count("SELECT COUNT(*) FROM mcp_audit WHERE tool = 'create_group'"),
+            all_audit_committed: count("SELECT COUNT(*) FROM mcp_audit"),
         });
     }
 }
 
-struct Served {
-    db: TestDb,
-    groups: Arc<GroupsRecorder>,
+pub(super) struct Served {
+    pub(super) db: TestDb,
+    pub(super) groups: Arc<GroupsRecorder>,
     cancel: Arc<ScratchCancel>,
     /// The service's `DbSource`, recording where each touch ran.
-    recording: Arc<RecordingDb>,
-    scratch: Scratch,
+    pub(super) recording: Arc<RecordingDb>,
+    pub(super) scratch: Scratch,
     lc: Arc<McpLifecycle>,
 }
 
 /// A served app over a scratch database with a grant, Claude's queued job `m1`, Anton's queued job
 /// `u1`, a running job `r1`, `seed`'s rows, and (after the switch-on) Claude's charged draft in step
 /// B `d2`.
-fn served(tag: &str, seed: impl FnOnce(&TestDb)) -> Served {
+pub(super) fn served(tag: &str, seed: impl FnOnce(&TestDb)) -> Served {
     let db = TestDb::new(tag);
     let g = grant(&db.conn, 5, 2).id;
     db.job("m1", "queued", Some(&g));
@@ -206,7 +209,7 @@ fn served(tag: &str, seed: impl FnOnce(&TestDb)) -> Served {
 }
 
 impl Served {
-    fn client(&self) -> Client {
+    pub(super) fn client(&self) -> Client {
         let mut c = Client::connect(&self.scratch.paths().socket);
         c.initialize(1);
         c
@@ -227,11 +230,16 @@ impl Served {
     }
 }
 
-fn json_of(text: &str) -> Value {
+/// A project Anton made by hand (`parent_id IS NULL`): `create_group` only nests under one.
+fn project(db: &TestDb) {
+    db.conn.execute("INSERT INTO groups (id, name, created_at) VALUES ('p', 'study', '2000-01-01 00:00:00')", []).unwrap();
+}
+
+pub(super) fn json_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))
 }
 
-fn tools(c: &mut Client) -> Vec<Value> {
+pub(super) fn tools(c: &mut Client) -> Vec<Value> {
     c.request(2, "tools/list", json!({}));
     c.response(2).unwrap()["result"]["tools"].as_array().unwrap().clone()
 }
@@ -272,6 +280,8 @@ fn the_m3b_tools_are_listed_with_their_descriptions_and_schemas() {
     assert_eq!(prop("cancel_job", "job_id")["maxLength"], json!(64));
     assert_eq!(prop("create_group", "name")["maxLength"], json!(200));
     assert_eq!(prop("create_group", "parent_id")["maxLength"], json!(64));
+    let required = tool("create_group").unwrap()["inputSchema"]["required"].clone();
+    assert!(required.as_array().is_some_and(|r| r.contains(&json!("parent_id"))), "B7 item 3: parent_id is required: {required}");
     assert_eq!((prop("wait_for_jobs", "known")["minProperties"].clone(), prop("wait_for_jobs", "known")["maxProperties"].clone()), (json!(1), json!(50)));
     assert!(prop("wait_for_jobs", "timeout_s").get("maximum").is_none(), "a larger timeout is capped, not refused");
     let known = prop("wait_for_jobs", "known");
@@ -300,11 +310,11 @@ fn the_instructions_name_the_m3b_tools() {
 /// tools' `every_tool_answers_through_respond`, which pins the fourteen read tools). Tag `RESPOND-M3B`.
 #[test]
 fn every_m3b_tool_answers_through_respond() {
-    let s = served("m3b-respond", |_| {});
+    let s = served("m3b-respond", project);
     let mut c = s.client();
     let calls = [
         ("cancel_job", json!({ "job_id": "m1" })),
-        ("create_group", json!({ "name": "SN2 study" })),
+        ("create_group", json!({ "name": "SN2 study", "parent_id": "p" })),
         ("wait_for_jobs", json!({ "known": { "m1": "running" }, "timeout_s": 0 })),
     ];
     for (i, (name, args)) in calls.into_iter().enumerate() {
@@ -357,9 +367,9 @@ fn cancel_job_refuses_antons_job_end_to_end_and_cancels_claudes() {
 /// are tool errors with no row.
 #[test]
 fn create_group_creates_a_group_with_its_row() {
-    let s = served("m3b-group", |_| {});
+    let s = served("m3b-group", project);
     let mut c = s.client();
-    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "  TS search  " }));
+    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "  TS search  ", "parent_id": "p" }));
     assert!(!is_error, "{text}");
     let group = json_of(&text);
     assert_eq!(group["name"], "TS search");
@@ -368,10 +378,35 @@ fn create_group_creates_a_group_with_its_row() {
     assert_eq!(json_of(&text)["parent_id"], group["group_id"]);
     let (text, is_error) = c.call_and_wait(12, "create_group", json!({ "name": "x", "parent_id": "no-such" }));
     assert!(is_error && text.contains("does not exist"), "{text}");
-    let (text, is_error) = c.call_and_wait(13, "create_group", json!({ "name": "   " }));
+    let (text, is_error) = c.call_and_wait(13, "create_group", json!({ "name": "   ", "parent_id": "p" }));
     assert!(is_error && text.contains("empty"), "{text}");
     let rows = audit_rows_conn(&s.db.conn).unwrap();
     assert_eq!(rows.iter().map(|r| r.tool.as_str()).collect::<Vec<_>>(), ["create_group", "create_group"]);
+}
+
+/// B7 amendment, items 3 and 14: `create_group` without `parent_id` is serde's missing-field error
+/// from the `Parameters` layer — before anything is read: no group (above all, no new project), no
+/// audit row, no emit — and an empty one is refused with item 3's message. NEGATIVE CONTROL
+/// (`ctl:parent_required`): make `parent_id` optional again (`Option<String>` in the tool and the
+/// core args, `parent_id.as_deref()` into the core) → no missing-field error → red.
+#[test]
+fn create_group_without_a_parent_is_refused_before_anything_is_read() {
+    let s = served("m3b-group-required", project);
+    let mut c = s.client();
+    s.recording.take();
+    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "a new project" }));
+    assert!(is_error && text.contains("missing field `parent_id`"), "[ctl:parent_required] {text}");
+    assert!(s.recording.take().is_empty(), "[ctl:parent_required] the database was touched");
+    let (text, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "a new project", "parent_id": null }));
+    assert!(is_error && text.contains("invalid type: null"), "an explicit null is refused too: {text}");
+    let (text, is_error) = c.call_and_wait(12, "create_group", json!({ "name": "x", "parent_id": "" }));
+    assert!(is_error && text.contains("projects (top-level groups) are Anton's"), "{text}");
+
+    let roots: i64 = s.db.conn.query_row("SELECT COUNT(*) FROM groups WHERE parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    let groups: i64 = s.db.conn.query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0)).unwrap();
+    assert_eq!((roots, groups), (1, 1), "[ctl:parent_required] no group, no project was created");
+    assert!(audit_rows_conn(&s.db.conn).unwrap().is_empty(), "[ctl:parent_required] an argument error has no row");
+    assert_eq!(s.groups.seen(), vec![], "[ctl:parent_required] nothing is announced");
 }
 
 /// `groups:changed` (M4 amendment, item 7): a created group is announced once, after its transaction
@@ -380,17 +415,17 @@ fn create_group_creates_a_group_with_its_row() {
 /// before the call), `GROUPS-LOCK-FREE` (the emit while `DbState` is held).
 #[test]
 fn create_group_announces_a_created_group_after_the_commit_and_the_lock() {
-    let s = served("m3b-groups-emit", |_| {});
+    let s = served("m3b-groups-emit", project);
     let mut c = s.client();
     assert_eq!(s.groups.seen(), vec![], "nothing is emitted before a group exists");
-    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "SN2 study" }));
+    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "SN2 study", "parent_id": "p" }));
     assert!(!is_error, "{text}");
     let seen = s.groups.seen();
     assert_eq!(seen.len(), 1, "GROUPS-EMIT: a created group emits groups:changed once: {seen:?}");
     assert!(seen[0].lock_free, "GROUPS-LOCK-FREE: DbState was held during the emit: {seen:?}");
     assert_eq!(
         (seen[0].groups_committed, seen[0].audit_committed),
-        (1, 1),
+        (2, 1),
         "GROUPS-AFTER-COMMIT: the group and its audit row were not committed when the event fired: {seen:?}"
     );
     let (_, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "child", "parent_id": json_of(&text)["group_id"] }));
@@ -400,31 +435,47 @@ fn create_group_announces_a_created_group_after_the_commit_and_the_lock() {
 }
 
 /// Nothing is announced for a group that was not created: a blank name and an unknown parent are
-/// refused before or inside the transaction, and an insert that fails inside it (a trigger aborts it
-/// here) rolls back with its audit row. Once the trigger is gone the same call is announced, so the
-/// silence above is the refusal's and not the fixture's. Tag `GROUPS-NO-EMIT-ON-FAILURE`.
+/// refused before or inside the transaction, an insert that fails inside it (a trigger aborts it
+/// here) rolls back with its audit row, and so does one the root-set post-condition catches (a
+/// trigger nulls a parent as the group is inserted: B7 amendment, item 14's seam, end to end). Once
+/// the triggers are gone the same call is announced, so the silence above is the refusal's and not
+/// the fixture's. Tags `GROUPS-NO-EMIT-ON-FAILURE`, `ctl:root_set` (drop `check_roots_unchanged` →
+/// the call succeeds, `k` becomes a project and the call is announced → red).
 #[test]
 fn create_group_announces_nothing_for_a_refused_or_failed_insert() {
-    let s = served("m3b-groups-refused", |_| {});
+    let s = served("m3b-groups-refused", project);
     let mut c = s.client();
 
-    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "   " }));
+    let (text, is_error) = c.call_and_wait(10, "create_group", json!({ "name": "   ", "parent_id": "p" }));
     assert!(is_error && text.contains("empty"), "{text}");
     let (text, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "x", "parent_id": "no-such" }));
     assert!(is_error && text.contains("does not exist"), "{text}");
     s.db.conn
         .execute_batch("CREATE TRIGGER no_groups BEFORE INSERT ON groups BEGIN SELECT RAISE(ABORT, 'insert refused by the test'); END;")
         .unwrap();
-    let (text, is_error) = c.call_and_wait(12, "create_group", json!({ "name": "doomed" }));
+    let (text, is_error) = c.call_and_wait(12, "create_group", json!({ "name": "doomed", "parent_id": "p" }));
     assert!(is_error, "the insert failed: {text}");
     assert_eq!(s.groups.seen(), vec![], "GROUPS-NO-EMIT-ON-FAILURE: a refused or failed insert emitted groups:changed");
     let groups: i64 = s.db.conn.query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0)).unwrap();
-    assert_eq!(groups, 0, "the failed insert left nothing behind");
-
+    assert_eq!(groups, 1, "the failed insert left nothing behind");
     s.db.conn.execute_batch("DROP TRIGGER no_groups").unwrap();
-    let (text, is_error) = c.call_and_wait(13, "create_group", json!({ "name": "fine" }));
+
+    s.db.conn.execute("INSERT INTO groups (id, name, parent_id) VALUES ('k', 'step', 'p')", []).unwrap();
+    s.db.conn
+        .execute_batch("CREATE TRIGGER null_a_parent AFTER INSERT ON groups BEGIN UPDATE groups SET parent_id = NULL WHERE id = 'k'; END;")
+        .unwrap();
+    let (text, is_error) = c.call_and_wait(13, "create_group", json!({ "name": "doomed", "parent_id": "k" }));
+    assert!(is_error && text.contains("the set of projects changed"), "[ctl:root_set] {text}");
+    let roots: i64 = s.db.conn.query_row("SELECT COUNT(*) FROM groups WHERE parent_id IS NULL", [], |r| r.get(0)).unwrap();
+    let groups: i64 = s.db.conn.query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0)).unwrap();
+    assert_eq!((roots, groups), (1, 2), "[ctl:root_set] rolled back: no new group, k still under p");
+    assert!(audit_rows_conn(&s.db.conn).unwrap().is_empty(), "[ctl:root_set] no audit row");
+    assert_eq!(s.groups.seen(), vec![], "[ctl:root_set] nothing is announced");
+    s.db.conn.execute_batch("DROP TRIGGER null_a_parent").unwrap();
+
+    let (text, is_error) = c.call_and_wait(14, "create_group", json!({ "name": "fine", "parent_id": "k" }));
     assert!(!is_error, "{text}");
-    assert_eq!(s.groups.seen().len(), 1, "the same call, with the trigger gone, is announced");
+    assert_eq!(s.groups.seen().len(), 1, "the same call, with the triggers gone, is announced");
 }
 
 /// The emit is isolated from a panic (the group is committed; the answer still goes out). Tag
@@ -516,6 +567,7 @@ fn a_wait_ends_when_its_client_hangs_up_and_its_permit_returns() {
 #[test]
 fn the_largest_answer_of_each_m3b_tool_fits_as_the_client_receives_it() {
     let s = served("m3b-cap", |db| {
+        project(db);
         let g: String = db.conn.query_row("SELECT id FROM mcp_grants", [], |r| r.get(0)).unwrap();
         db.job(&"q".repeat(JOB_ID_MAX_BYTES), "running", Some(&g));
     });
@@ -535,7 +587,7 @@ fn the_largest_answer_of_each_m3b_tool_fits_as_the_client_receives_it() {
     assert!(text.len() <= RESULT_CAP_BYTES, "CAP-M3B: wait_for_jobs: {} bytes", text.len());
     assert_eq!(json_of(&text)["changed"].as_array().unwrap().len(), KNOWN_MAX);
 
-    let (text, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "𝄞".repeat(200) }));
+    let (text, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "𝄞".repeat(200), "parent_id": "p" }));
     assert!(!is_error && text.len() <= RESULT_CAP_BYTES, "CAP-M3B: create_group: {text}");
 
     // A running job with the longest id, dispatched by the scratch world: the answer's texts are bounded.
@@ -551,7 +603,7 @@ fn the_largest_answer_of_each_m3b_tool_fits_as_the_client_receives_it() {
 /// `V-WITHDB`, `V-WAIT-READ` (the verifier's MED-1, M3b Part B).
 #[test]
 fn every_m3b_tools_work_runs_on_the_blocking_pool() {
-    let s = served("m3b-threads", |_| {});
+    let s = served("m3b-threads", project);
     let mut c = s.client();
     s.recording.take();
 
@@ -560,7 +612,7 @@ fn every_m3b_tools_work_runs_on_the_blocking_pool() {
     let ran = s.cancel.ran.lock().unwrap().clone();
     assert_eq!(ran, vec![Ran::BlockingPool], "V-BLOCKING: cancel_job's world ran off the blocking pool: {ran:?}");
 
-    let (text, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "threads" }));
+    let (text, is_error) = c.call_and_wait(11, "create_group", json!({ "name": "threads", "parent_id": "p" }));
     assert!(!is_error, "{text}");
     let touches = s.recording.take();
     assert!(!touches.is_empty(), "create_group reached the database");

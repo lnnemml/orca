@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Group, Job } from "../types";
 import { resolveGroupAssignment, shouldRecordRecent } from "./destination";
 import { loadRecentDestinations, rememberDestination } from "./recent-destinations";
-import { useActiveProject, useActiveProjectRootId } from "./active-project";
+import { useActiveProjectRootId } from "./active-project";
+import { readGroupsOnly, useGroupListReload } from "./group-list-reload";
 
 /** Create a group under `parentId` (the picker's "New sub-group in «…»…"); the caller adds the
  *  returned group to its list. */
@@ -81,19 +82,12 @@ export function useGroupPicker(seedGroupId: string | null): GroupPickerState {
   const [pickedGroupId, setPickedGroupId] = useState<string | null>(seedGroupId);
   const [groupTouched, setGroupTouched] = useState(false);
   const projectRootId = useActiveProjectRootId();
-  // Every load of the group list judges the active project (ADR-030 §1); a failed load judges nothing.
+  // The list is read on mount and again on every `groups:changed` (the agent renamed or moved a
+  // group: the closed picker's path follows). A failed read keeps the previous list; only the latest
+  // read applies; every read judges the active project (ADR-027 B7 item 9, ADR-030 §1). The pick is
+  // an id and is kept; no revalidation here — the agent deletes no group.
+  useGroupListReload(readGroupsOnly, setGroups);
   useEffect(() => {
-    const token = useActiveProject.getState().beginGroupLoad();
-    invoke<Group[]>("list_groups")
-      .then((list) => {
-        const items = Array.isArray(list) ? list : [];
-        setGroups(items);
-        useActiveProject.getState().revalidate(Array.isArray(list) ? { ok: true, items } : { ok: false }, token);
-      })
-      .catch(() => {
-        setGroups([]);
-        useActiveProject.getState().revalidate({ ok: false }, token);
-      });
     void loadRecentDestinations().then(setRecent);
   }, []);
   useEffect(() => {

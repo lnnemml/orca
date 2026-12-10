@@ -31,7 +31,13 @@
 //!   the bounded long-poll, registered by `server::m3b_tools`).
 //! - [`cancel`] and [`create_group`] are the M3b write cores (registered by `server::m3b_tools`):
 //!   `cancel_job` (only `origin = 'mcp'`, never a `Draft`; a pre-row, `cancel_job_core`, an
-//!   outcome row) and `create_group` (the insert and its audit row in one transaction).
+//!   outcome row) and `create_group` (under a required parent: the insert and its audit row in one
+//!   transaction, with the root-set post-condition).
+//! - [`organize`] holds the organization writes (B7 amendment, items 4–8): `move_jobs`,
+//!   `rename_group` and `move_group`, each one transaction with its audit rows, the project rule (F2)
+//!   and the root-set post-condition; registered by `server::organize_tools`.
+//! - [`group_tree`] is the group tree as the tools read it (B7 amendment, item 10): the bounded
+//!   chain walk to a group's project, its path text, and the port of the picker's path search.
 //! - [`claude_jobs`] and [`audit_view`] are Settings → MCP's cores (M4a): "Cancel Claude's jobs"
 //!   (one selection, queued first, each job through Anton's per-job cancel body) with its summary,
 //!   and the audit log's pages (keyset on `id`, `args` cut and marked, unreadable `reasons` shown
@@ -51,7 +57,9 @@ pub mod create_group;
 #[cfg(unix)]
 pub mod create_job;
 pub mod grant;
+pub mod group_tree;
 pub mod header;
+pub mod organize;
 pub mod preflight;
 pub mod resolve;
 #[cfg(unix)]
@@ -87,7 +95,11 @@ mod create_job_tests;
 #[cfg(test)]
 mod grant_tests;
 #[cfg(test)]
+mod group_tree_tests;
+#[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod organize_tests;
 #[cfg(test)]
 mod preflight_tests;
 #[cfg(test)]

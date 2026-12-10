@@ -148,6 +148,17 @@ const pickerRow = (startsWith: string) =>
     .find((o) => o.textContent?.startsWith(startsWith));
 const recentWrites = () => calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "recent_group_destinations");
 
+/** The sidebar parent of the group named `name` (each node's children render inside its wrapper);
+ *  `null` for a root. */
+function sidebarParentOf(name: string): string | null {
+  const button = [...document.querySelectorAll(".group-sidebar .group-name")].find((b) => b.textContent === name);
+  if (!button) throw new Error(`no sidebar row for ${name}`);
+  const parentWrapper = button.closest(".group-row")?.parentElement?.parentElement;
+  const parentRow = parentWrapper?.firstElementChild;
+  if (!parentRow?.classList.contains("group-row")) return null;
+  return parentRow.querySelector(".group-name")?.textContent ?? null;
+}
+
 async function mountWithStored(stored: string, initial?: GroupSelection) {
   useActiveProject.setState({ stored, active: stored === "" ? { status: "all" } : { status: "unverified", storedId: stored } });
   render(<Host initial={initial} />);
@@ -526,6 +537,54 @@ describe("Molecules — the group list load", () => {
       listeners["groups:changed"]?.({ payload: null });
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Claude's" })).toBeTruthy());
+  });
+
+  // ADR-027 B7 item 9: the agent's `move_group` — the sidebar shows the group under its new parent
+  // without a click (it follows from the screen's reload). CONTROL: remove the screen's
+  // `groups:changed` subscription → Beta stays a root → red.
+  it("a group the agent moved appears under its new parent in the sidebar, without a click", async () => {
+    await mountWithStored("");
+    expect(sidebarParentOf("Beta")).toBeNull();
+    groups = [A, A1, g("B", "Beta", "A"), B1];
+    await act(async () => {
+      listeners["groups:changed"]?.({ payload: null });
+    });
+    await waitFor(() => expect(sidebarParentOf("Beta")).toBe("Alpha"));
+  });
+
+  // CONTROL: `setGroups([])` before the rethrow in `load`'s list_groups catch → the sidebar empties → red.
+  it("a re-read on groups:changed that fails changes nothing: the sidebar and the table stay", async () => {
+    await mountWithStored("");
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "list_groups") throw new Error("db locked");
+      return base(cmd, args);
+    });
+    await act(async () => {
+      listeners["groups:changed"]?.({ payload: null });
+    });
+    await waitFor(() => expect(screen.getByText(/db locked/)).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Alpha" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Beta" })).toBeTruthy();
+    expect(names().sort()).toEqual(["mol in A", "mol in A1", "mol in B1", "mol nowhere"]);
+  });
+
+  // CONTROL: drop the `gen !== loadGen.current` guard → the older answer, settling last, shows "Alpha old" → red.
+  it("two events with out-of-order answers: the older answer is not applied", async () => {
+    await mountWithStored("");
+    let releaseOld!: (v: Group[]) => void;
+    holdGroups = new Promise<Group[]>((r) => (releaseOld = r));
+    await act(async () => {
+      listeners["groups:changed"]?.({ payload: null }); // the older read: held
+    });
+    groups = [g("A", "Alpha new", null), A1, B, B1];
+    await act(async () => {
+      listeners["groups:changed"]?.({ payload: null }); // the newer read: answers at once
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Alpha new" })).toBeTruthy());
+    await act(async () => releaseOld([g("A", "Alpha old", null), A1, B, B1]));
+    expect(screen.queryByRole("button", { name: "Alpha old" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Alpha new" })).toBeTruthy();
   });
 
   it("takes its token BEFORE asking: a switch while the list is in flight is not judged stale by it (U2 LOW-A)", async () => {

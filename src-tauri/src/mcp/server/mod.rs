@@ -18,6 +18,8 @@
 //!   handler's side: the permit, the gate, and the call as one tracked task.
 //! - [`m3b_tools`] registers `cancel_job`, `create_group` and `wait_for_jobs` (M3b) over their cores
 //!   (`crate::mcp::cancel`, `crate::mcp::create_group`, `crate::mcp::tools::wait`).
+//! - [`organize_tools`] registers `move_jobs`, `rename_group` and `move_group` (B7 amendment) over
+//!   `crate::mcp::organize`.
 //! - [`reads`] is the read count (M4a): the read/write table, each connection's lock-free
 //!   counters, and the lifecycle's ledger of the total since app start.
 //! - [`gate`] is the admission gate over `TaskTracker` generations.
@@ -36,6 +38,7 @@ pub mod lifecycle;
 pub mod listener;
 pub mod lock;
 pub mod m3b_tools;
+pub mod organize_tools;
 pub mod paths;
 pub mod read_tools;
 pub mod reads;
@@ -57,6 +60,8 @@ mod lifecycle_tests;
 mod lock_tests;
 #[cfg(test)]
 mod m3b_tools_tests;
+#[cfg(test)]
+mod organize_tools_tests;
 #[cfg(test)]
 mod paths_tests;
 #[cfg(test)]

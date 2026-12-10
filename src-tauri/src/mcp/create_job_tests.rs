@@ -245,6 +245,141 @@ fn a_group_must_exist_and_files_the_job() {
     assert_eq!(group.as_deref(), Some("g1"));
 }
 
+/// A project, a step and a leaf with a sub-group: the job goes into `leaf`, whose path and sub-group
+/// count the result reports.
+fn filing_tree(w: &World) {
+    w.db.conn
+        .execute_batch(
+            "INSERT INTO groups (id, name, parent_id) VALUES
+                ('root', 'Сультони', NULL), ('step', 'Етап 4', 'root'), ('leaf', '03 TS C–C', 'step'),
+                ('sub', 'a SOLVATOR', 'leaf'), ('other', 'Етап 2', 'root');",
+        )
+        .unwrap();
+}
+
+fn report(r: &CreateJobResult) -> JobGroupReport {
+    r.group.clone().expect("a created job reports its group")
+}
+
+/// B7 amendment, item 10: the result reports the job's group as stored — its id, its path and its
+/// direct sub-groups — for a SUBMITTED and a PROPOSED job; all null for an ungrouped job; and the
+/// fields are absent when no job was created (REFUSED).
+#[test]
+fn the_result_reports_the_jobs_group() {
+    let w = World::new("cj-group-report", 1);
+    filing_tree(&w);
+    let step_b = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let filed = JobGroupReport {
+        group_id: Some("leaf".into()),
+        group_path: Some("Сультони › Етап 4 › 03 TS C–C".into()),
+        group_path_truncated: false,
+        group_subgroup_count: Some(1),
+        group_path_error: None,
+    };
+    let r = run(&w, &step_b, CreateJobArgs { group_id: Some("leaf".into()), ..w.args() }).unwrap();
+    assert_eq!((r.disposition, report(&r)), (Outcome::Submitted, filed.clone()));
+    let json: serde_json::Value = serde_json::from_str(&result_text(&r).unwrap()).unwrap();
+    assert_eq!((json["group_path"].clone(), json["group_subgroup_count"].clone()), (serde_json::json!(filed.group_path), serde_json::json!(1)));
+
+    // A second job while the first is in flight (max_in_flight 1): PROPOSED, and filed the same.
+    let r = run(&w, &step_b, CreateJobArgs { group_id: Some("leaf".into()), ..w.args() }).unwrap();
+    assert_eq!((r.disposition, report(&r)), (Outcome::Proposed, filed));
+
+    let r = run(&w, &step_b, w.args()).unwrap();
+    let ungrouped = report(&r);
+    assert_eq!((ungrouped.group_id, ungrouped.group_path, ungrouped.group_subgroup_count, ungrouped.group_path_error), (None, None, None, None));
+    let json: serde_json::Value = serde_json::from_str(&result_text(&r).unwrap()).unwrap();
+    assert!(json.get("group_id").is_some_and(|v| v.is_null()), "null, not absent, for an ungrouped job: {json}");
+
+    let refused = run(&w, &step_b, CreateJobArgs { header: format!("{HEADER}*\n"), group_id: Some("leaf".into()), ..w.args() }).unwrap();
+    assert_eq!((refused.disposition, refused.group.clone()), (Outcome::Refused, None));
+    let json: serde_json::Value = serde_json::from_str(&result_text(&refused).unwrap()).unwrap();
+    assert!(json.get("group_id").is_none() && json.get("group_path").is_none(), "absent when no job was created: {json}");
+}
+
+/// B7 amendment, items 10 and 14: the reported group is the **stored** one, not the argument. A test
+/// seam (a trigger on step A's audit row, after the in-transaction check passed) moves the job to
+/// `other` before step A commits; the result names `other` and its path. NEGATIVE CONTROL
+/// (`ctl:stored_report`): report the argument instead (`group_id: args.group_id.clone()` over the
+/// stored report in `decide`) → the result says `leaf` → red.
+#[test]
+fn the_reported_group_is_the_stored_one() {
+    let w = World::new("cj-group-stored", 1);
+    filing_tree(&w);
+    w.db.conn
+        .execute_batch(
+            "CREATE TRIGGER refile AFTER INSERT ON mcp_audit WHEN NEW.job_id IS NOT NULL AND NEW.disposition IS NOT NULL
+                 BEGIN UPDATE jobs SET group_id = 'other' WHERE id = NEW.job_id; END;",
+        )
+        .unwrap();
+    let step_b = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let r = run(&w, &step_b, CreateJobArgs { group_id: Some("leaf".into()), ..w.args() }).unwrap();
+    let got = report(&r);
+    assert_eq!(
+        (got.group_id.as_deref(), got.group_path.as_deref(), got.group_subgroup_count),
+        (Some("other"), Some("Сультони › Етап 2"), Some(0)),
+        "[ctl:stored_report] the result must name the stored group"
+    );
+}
+
+/// B7 amendment, item 10: the group read after step A's commit is a report, never a stop. A job filed
+/// in a group whose chain is corrupt (a cycle made after the fact: FK holds, the walk refuses) is
+/// still submitted through steps B and C, with `group_path` null and a bounded `group_path_error`.
+/// NEGATIVE CONTROL (`ctl:report_not_stop`): propagate the read's error out of `decide` (`?`)
+/// → a tool error, step B never runs → red.
+#[test]
+fn a_failing_group_read_never_stops_the_job() {
+    let w = World::new("cj-group-corrupt", 1);
+    filing_tree(&w);
+    w.db.conn.execute("UPDATE groups SET parent_id = 'sub' WHERE id = 'root'", []).unwrap();
+    let step_b = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let r = run(&w, &step_b, CreateJobArgs { group_id: Some("leaf".into()), ..w.args() })
+        .expect("[ctl:report_not_stop] a failing group read stopped create_job");
+    assert_eq!((r.disposition, step_b.calls()), (Outcome::Submitted, 1), "[ctl:report_not_stop] steps B and C ran");
+    let got = report(&r);
+    assert_eq!((got.group_id.as_deref(), got.group_path.as_deref()), (Some("leaf"), None));
+    let why = got.group_path_error.expect("[ctl:report_not_stop] the failure is reported");
+    assert!(why.contains("group hierarchy is corrupt") && why.len() <= STEP_B_MESSAGE_MAX_BYTES, "{why}");
+    assert_eq!(w.mcp_jobs()[0].1, "queued");
+}
+
+/// A group read that panicked still names the stored group (A1 verifier, LOW-4): the id is read again
+/// on its own, the path is null and the error says why.
+#[test]
+fn a_panicked_group_read_keeps_the_stored_group_id() {
+    let w = World::new("cj-group-panic", 1);
+    filing_tree(&w);
+    let step_b = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let r = run(&w, &step_b, CreateJobArgs { group_id: Some("leaf".into()), ..w.args() }).unwrap();
+    let got = report_after_panic(&w.db.conn, r.job_id.as_deref().unwrap());
+    assert_eq!(
+        (got.group_id.as_deref(), got.group_path.as_deref(), got.group_path_error.as_deref()),
+        (Some("leaf"), None, Some("the group read panicked"))
+    );
+}
+
+/// The largest group a job can be filed in: a chain of 10 under a project, every name 5,000 control
+/// characters (6 serialised bytes each). The result's path is cut to 360 bytes and the whole result
+/// stays under the cap. NEGATIVE CONTROL (`ctl:report_cap`): drop the `clip` in
+/// `GroupIndex::path_text` → a ≈ 330 KB path → `create_job`'s cap refuses the result → red.
+#[test]
+fn the_largest_group_report_stays_under_the_cap() {
+    let w = World::new("cj-group-cap", 1);
+    let name = "\u{1}".repeat(5_000);
+    let mut parent: Option<String> = None;
+    for depth in 0..=10 {
+        let id = format!("{depth:-<36}");
+        w.db.conn.execute("INSERT INTO groups (id, name, parent_id) VALUES (?1, ?2, ?3)", rusqlite::params![id, name, parent]).unwrap();
+        parent = Some(id);
+    }
+    let step_b = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let r = run(&w, &step_b, CreateJobArgs { group_id: parent.clone(), ..w.args() }).expect("[ctl:report_cap] the result is served");
+    let got = report(&r);
+    assert_eq!((got.group_id, got.group_path_truncated), (parent, true), "[ctl:report_cap]");
+    let bytes = size_of_text(&result_text(&r).unwrap());
+    assert!(bytes <= RESULT_CAP_BYTES, "[ctl:report_cap] {bytes} bytes");
+}
+
 /// Control (M3 amendment, item 1, M3a): an over-long header accepted. Every argument has its bound
 /// and is refused over it before anything is read or written, with no audit row; at the bound it is
 /// taken. NEGATIVE CONTROL: drop the header's bound → the call is classified and audited → red.
@@ -325,6 +460,15 @@ fn the_largest_result_stays_under_the_cap() {
         }),
         // The resolved target: an id equal to the argument at its bound (W1-M amendment, item 7).
         target: Some("t".repeat(TARGET_MAX_BYTES)),
+        // The group report at its widest (B7 amendment, item 10): an id at the argument's bound of
+        // control characters, the path and the error both at their cuts (never both in one result).
+        group: Some(JobGroupReport {
+            group_id: Some("\u{1}".repeat(GROUP_ID_MAX_BYTES)),
+            group_path: Some(super::tools::clip(&wide, crate::mcp::group_tree::GROUP_PATH_MAX_BYTES).0),
+            group_path_truncated: true,
+            group_subgroup_count: Some(usize::MAX),
+            group_path_error: Some(super::tools::clip(&wide, STEP_B_MESSAGE_MAX_BYTES).0),
+        }),
     };
     let bytes = size_of_text(&result_text(&largest).unwrap());
     assert!(bytes <= RESULT_CAP_BYTES, "RESULT-CAP: the largest result is {bytes} bytes");

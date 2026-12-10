@@ -13,8 +13,8 @@ cores** (M1b) are schema v24, the grant core, steps A and C, the crash reconcili
 takes `&DbState`. The **app wiring** (M1b Part B) is the grant's Tauri commands (`commands/mcp.rs`),
 the guard in the two commands that submit a job by hand, and `SidecarSmiles`, the resolver's SMILES
 call over HTTP. The **transport** (M2a, `server/`) is the lock, the socket, the `rmcp` server with
-19 tools (`get_grant`, the fourteen read tools below, `create_job`, `cancel_job`, `create_group` and
-`wait_for_jobs`), the admission gate, the lifecycle that switches it on and off, and the
+22 tools (`get_grant`, the fourteen read tools below, `create_job`, `cancel_job`, `create_group`,
+`wait_for_jobs`, `move_jobs`, `rename_group` and `move_group`), the admission gate, the lifecycle that switches it on and off, and the
 `orcastudio --mcp` relay. The **read tools** (M2b; W1-M) are the ten read tools of decision 7 and the
 W1-M amendment's four (`compare_geometry`, `get_mode`, `list_molecules`, `get_goat_ensemble`): each core in
 `tools/` is a function over a `&Connection` (or `&DbState`) with its character cap, and
@@ -27,7 +27,9 @@ inside its transaction (`steps::decide_conn`), the real step B over the app's ow
 (`step_b.rs`) and the audit log (`audit.rs`); `server/create_job_tool.rs` registers it in the server,
 and `server/wiring.rs` builds its seams over the app. **The M3b tools** are `cancel_job` (`cancel.rs`),
 `create_group` (`create_group.rs`) and `wait_for_jobs` (`tools/wait.rs`), registered by
-`server/m3b_tools.rs`; see "The M3b tools" below. **Settings → MCP's cores** (M4a) are the read
+`server/m3b_tools.rs`; see "The M3b tools" below. **The organization writes** (ADR-027's B7
+amendment; ADR-030 U4) are `move_jobs`, `rename_group` and `move_group` (`organize.rs`), registered by
+`server/organize_tools.rs`; see "The organization writes" below. **Settings → MCP's cores** (M4a) are the read
 count (`server/reads.rs`: every admitted read call counted per connection, and a total since app start
 in `McpStatus.reads`), "Cancel Claude's jobs" (`claude_jobs.rs`) and the audit view (`audit_view.rs`),
 with their commands in `commands/mcp.rs`; see "Settings → MCP's commands" below. The module stays
@@ -57,7 +59,9 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `claude_jobs.rs` | "Cancel Claude's jobs": `select_claude_jobs_conn -> ClaudeJobsSelection { to_cancel, submitting }` over the one statement `CLAUDE_JOBS_SQL`, `claude_jobs_summary_conn -> ClaudeJobsSummary { to_cancel, submitting }`, `selection_of_rows(Vec<SelectedRow>)` (the rule-#9 post-condition over the statement's rows), `cancel_claude_jobs(&DbState, cancel_one) -> ClaudeCancelReport { jobs, skipped_submitting }`; `ClaudeJobCancel { job_id, outcome }`, `ClaudeJobOutcome` (`Result`/`Error`). Tests in `claude_jobs_tests.rs` |
 | `create_job.rs` | the `create_job` pipeline: `run_create_job(&CreateJobEnv, CreateJobArgs) -> CreateJobResult`, its halves `decide -> Decision` (`Done`/`Charged`) and `submit_charged` (over `submit_charged_with`, whose step C transaction and waits are seams); `audit_args`; the seams `CreateJobEnv { db, smiles, host, step_b, emit }`, `StepB` (→ `StepBOutcome`), `StatusEmit`; the result types `Outcome`, `SetByApp`, `SubmitReport`; the bounds `HEADER_MAX_BYTES`, `SOURCE_MAX_BYTES`, `TARGET_MAX_BYTES`, `GROUP_ID_MAX_BYTES`, `TITLE_MAX_BYTES`, `AUDIT_HEADER_MAX_BYTES`, `STEP_B_MESSAGE_MAX_BYTES`; `STEP_C_RETRY_WAITS` (250 ms, 1 s) |
 | `cancel.rs` | `cancel_job`'s core: `run_cancel_job(&Poller, &CancelJobArgs, dispatch) -> CancelJobResult` (`Refused`/`Requested`/`Failed`), `precheck_conn -> Precheck` (`Refused`/`Proceed`), `outcome_row_conn`, `outcome_reasons`, `requested_reason`, `result_tag`, `audit_args`; `CANCEL_JOB`, `JOB_ID_MAX_BYTES` (64), `NOT_CLAUDES`, `DRAFT_REFUSED`, `SUBMITTING_REFUSED`. Tests in `cancel_tests.rs` |
-| `create_group.rs` | `create_group`'s core: `run_create_group(conn, &CreateGroupArgs) -> CreateGroupResult`, `check_args` (→ the trimmed name), `create_group_audited_conn`, `audit_args`; `CREATE_GROUP`, `GROUP_NAME_MAX_CHARS` (200), `PARENT_ID_MAX_BYTES` (64). Tests in `create_group_tests.rs` |
+| `create_group.rs` | `create_group`'s core: `run_create_group(conn, &CreateGroupArgs { name, parent_id: String }) -> CreateGroupResult`, `check_args` (→ the trimmed name), `create_group_audited_conn`, `audit_args`; the root-set post-condition `root_ids_conn` + `check_roots_unchanged` (`pub(crate)`, for every organization write); `CREATE_GROUP`, `GROUP_NAME_MAX_CHARS` (200), `PARENT_ID_MAX_BYTES` (64), `PARENT_ID_EMPTY`. Tests in `create_group_tests.rs` |
+| `organize.rs` | The organization writes' cores: `run_move_jobs(conn, &MoveJobsArgs { job_ids, group_id: Option<Option<String>> }) -> MoveJobsResult` (`Moved { destination, moved, unchanged }` / `Unchanged` / `Refused(Refusal)`), `run_rename_group(conn, &RenameGroupArgs) -> RenameGroupResult` (`Renamed` / `Unchanged` / `Refused`), `run_move_group(conn, &MoveGroupArgs) -> MoveGroupResult` (`Moved` / `Unchanged` / `Refused`); `missing_jobs_message`, `move_jobs_audit_args`; `MOVE_JOBS`, `RENAME_GROUP`, `MOVE_GROUP`, `MOVE_JOBS_MAX` (100), `ID_MAX_BYTES` (64), `MISSING_SHOWN` (5), `MISSING_ID_ECHO_BYTES` (40), `UNDER_ITSELF`. Tests in `organize_tests.rs` |
+| `group_tree.rs` | The group tree as the tools read it (pure): `GroupIndex::new(&[Group])` with `chain_at`/`chain` (the bounded walk root → group; `TreeError::DanglingParent`/`Cycle` "group hierarchy is corrupt", `Unknown`), `project_id(chain)`, `path_text(chain)` (joined by `PATH_SEPARATOR` `" › "`, cut to `GROUP_PATH_MAX_BYTES` 360), `child_count`; the path search `search_form` (NFKC + lower case), `query_tokens`, `matches_tokens`, `matches_path_query`. Tests (parity with `src/groups/destination.test.ts`) in `group_tree_tests.rs` |
 | `step_b.rs` | the real step B: `RealStepB<W: SubmitWorld>` (`StepB`), `local_step_b`, `remote_step_b` over `RemoteParts { db, in_flight, remote, memory, sink, data_dir, runner }`, the pure `closing_reason(exiting, gate_open)`; `APP_CLOSING`, `MCP_SWITCHING_OFF` |
 | `create_job_tests.rs`, `step_a_tests.rs`, `step_b_tests.rs`, `create_job_test_support.rs` | the pipeline's tests, step A's and the audit's, the real step B's (over a scratch `SubmitWorld` and the `ssh_backend` fake runners), and their shared world (a profile with known memory facts, a grant on it, a converged source job, `FakeStepB`, `RecordingEmit`) |
 | `resolve.rs` | `SourceRef::parse`, `resolve_source(&DbState, reference, &dyn SmilesTo3d)`, `resolve_db_conn`, `header_of_input`; the `SmilesTo3d` seam and `SmilesStructure` |
@@ -76,7 +80,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `tools/mode.rs` | `get_mode`'s core: the DB read `mode_job_conn -> ModeJob`, the file read `hess_masses`, `get_mode_of(ReadModeJob, …, compare) -> GetModeView`; the pure `mode_column`, `mode_view(freq, mode_index, groups, include_vector) -> ModeView`, `compare_modes(ModeSide { frequencies, final_geometry, mode_index, masses }, …, atoms) -> ModeComparison` (mass-weighted), `check_mass_weighted_orthogonality`, `outside_hess_frame(input)` (NEB / UseSym), `imaginary_mode_indices`; `MASS_WEIGHTED_ORTHOGONALITY_TOL` (1e-6), `MODE_NORM_TOL` (1e-6), `ATOM_SHARE_FLOOR` (0.001), `ATOM_SHARES_MAX` (100), `GROUPS_MAX` (20), `VECTOR_DECIMALS` (6). Tests in `tools/mode_tests.rs` |
 | `tools/goat.rs` | `get_goat_ensemble`'s core: `goat_job_conn` (the DB read), `goat_ensemble_at(job_id, dir, input, offset, limit)` (no lock) over `goat_ensemble_view`; `comment_members`, `scan_final_ensemble_block`, `check_against_block -> PopulationCheck`, the ports `delta_e_kcal` / `boltzmann_weights`, `named_unit_ratio`; `GoatRefusal`; `GOAT_MEMBERS_MAX` (200), `GAS_CONSTANT_KCAL_MOL_K`, `ROOM_TEMPERATURE_K`, the tolerances. Tests in `tools/goat_tests.rs` |
 | `tools/memory.rs` | `memory_estimate(db, meminfo, data_dir, header, target) -> MemoryEstimateView` (takes no lock of its own) |
-| `tools/groups.rs` | `list_groups(conn, name_contains, name_equals, offset, limit) -> GroupsPage` over `list_groups_conn` |
+| `tools/groups.rs` | `list_groups(conn, &GroupsQuery { name_contains, name_equals, project, path_contains, offset, limit }) -> GroupsPage` over `list_groups_conn` and `group_tree`; `group_place_conn(conn, id) -> GroupPlace { path, path_truncated, subgroup_count }` (`create_job`'s report); `GROUPS_MAX` (50), `PROJECT_ID_MAX_BYTES` (64), `PATH_FILTER_MAX_CHARS` (200) |
 | `tools/molecules.rs` | `list_molecules(conn, name_contains, offset, limit) -> MoleculesPage`, `like_substring`, `hill_formula`; `MOLECULES_DEFAULT` (50), `MOLECULES_MAX` (80), `MOLECULE_NAME_MAX_BYTES` (120), `FORMULA_MAX_BYTES` (32). Tests in `tools/molecules_tests.rs` |
 | `tools/wait.rs` | `wait_for_jobs(&WaitArgs, closed, &dyn StatusReader, &dyn WaitClock, tick) -> WaitEnd` (`Answered(WaitResult)`/`ConnectionClosed`), `check_args -> WaitRequest`, the pure `changes`, `read_statuses_conn`; the seams `StatusReader` (the app's `DbStatusReader`) and `WaitClock` (the app's `TokioClock`), `SeamFuture`; `WaitResult`, `StatusChange`; `WAIT_MAX_S` (600), `WAIT_TICK` (2 s), `KNOWN_MAX` (50), `JOB_ID_MAX_BYTES` (64), `GONE`. Tests in `tools/wait_tests.rs` |
 | `tools/*_tests.rs`, `tools/test_support.rs` | one test file per tool file plus `budget_tests.rs`; `test_support` (`pub(crate)`) has the unit-name walk (`unitless_numeric_keys`), `assert_fits`, row builders, and the fixtures that drive each core to its cap (`largest_get_job`, `largest_list_jobs`, `results_json`, `grid_molecule`, `output_job`, `largest_tail_lines`/`largest_search_lines`, `index_manual`/`largest_manual`, `largest_profiles`, `largest_groups`), shared with the end-to-end tests |
@@ -94,6 +98,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `server/gate.rs` | `AdmissionGate` (`open`, `close`, `spawn`, `task_count`, `wait_all`), `GateClosed` ("MCP is shutting down") |
 | `server/create_job_task.rs` | `create_job_call(&ConnState, &AdmissionGate, Arc<CreateJobEnv>, CreateJobArgs)`: the handler's side — the permit, the gated spawn of the one task, the await; `WriteSeams { smiles, step_b, emit, cancel }` (the write tools' seams, what the lifecycle environment carries) and `WriteWiring { gate, env, cancel }` (what each connection's service gets). Tests in `server/create_job_task_tests.rs` |
 | `server/create_job_tool.rs` | `create_job` registered (`#[tool_router(router = create_job_router)]`): `CREATE_JOB_DESCRIPTION`, `CreateJobToolArgs` (`deny_unknown_fields`). Tests in `server/create_job_tool_tests.rs` |
+| `server/organize_tools.rs` | `move_jobs`, `rename_group` and `move_group` registered (`#[tool_router(router = organize_tools_router)]`): `MOVE_JOBS_DESCRIPTION`, `RENAME_GROUP_DESCRIPTION`, `MOVE_GROUP_DESCRIPTION`, the argument structs (`MoveJobsToolArgs` with the `present` deserializer and the `group_id_required_nullable` schema transform, `RenameGroupToolArgs`, `MoveGroupToolArgs`). Tests in `server/organize_tools_tests.rs` |
 | `server/m3b_tools.rs` | `cancel_job`, `create_group` and `wait_for_jobs` registered (`#[tool_router(router = m3b_tools_router)]`): `CANCEL_JOB_DESCRIPTION`, `CREATE_GROUP_DESCRIPTION`, `WAIT_FOR_JOBS_DESCRIPTION`, the argument structs (`CancelJobToolArgs`, `CreateGroupToolArgs`, `WaitForJobsToolArgs`; `deny_unknown_fields`); the seam `CancelWorld` (`run(CancelCall)`), `Dispatch`, `cancel_in`, `wait_answer`, `CONNECTION_CLOSED`. Tests in `server/m3b_tools_tests.rs` |
 | `server/lifecycle.rs` | `McpLifecycle` (`tick_step`, `set_enabled`, `status`, `on_exit_requested`, `gate`, `is_exiting`), the pure `decide` and `pass_through`; `LifecycleEnv` (`production(db, host, write_seams)`, `production_at(db, paths, host, write_seams)`; its `host` reaches every connection's service, and with `db` and `write_seams` it makes the one `CreateJobEnv`), `Hooks`, `Observed`, `Action`, `Why`, `McpStatus` (with `reads`), `ExitDecision`, `Executor` (`BlockingPool`), `ExitSteps`, `StopHandle`; `with_busy_timeout`, `RECONCILE_BUSY_TIMEOUT` (250 ms) |
 | `server/wiring.rs` | the app's side: `ManagedDb` (the `DbSource` over the managed `DbState`), `wired_lifecycle(db, paths, host, write_seams)`, `app_lifecycle(app, data_dir)`, `start_ticks`; the write tools' app seams `app_write_seams(app)`: `AppSubmitWorld` (`SubmitWorld`), `AppEmit` (`StatusEmit`: `job:status` and `groups:changed`, `GROUPS_CHANGED`), `AppSmiles` (`SmilesTo3d`), `APP_NOT_READY`; `cancel_job`'s world `AppCancelWorld` (`CancelWorld`: `poller_is_managed`, then `with_poller` + `commands::jobs::dispatch_cancel`), `CANCEL_NOT_READY`; `exit_requested`, `handle_exit_request`, the pure `prevents_exit`, `guarded_steps`, `backstop`/`run_backstop`/`backstop_steps` → `Backstop` (`Hung`/`Died`/`StillAlive`), `hard_end` (`libc::_exit(1)`), `BackstopTimings`, `EXIT_FLOW_DEADLINE` (60 s), `EXIT_GRACE` (10 s), `BACKSTOP_STEPS_DEADLINE` (20 s); `is_relay_invocation`, `relay_main` |
@@ -324,7 +329,11 @@ ranks would ask for 18–27 GiB of a 15 GB machine. `submit_job` enforces it (`r
   internal (decision 4). Then it writes the disposition **and its audit row** in the same transaction:
   REFUSED → the row only; PROPOSED → an uncharged MCP `draft` with its reasons, and the row; SUBMITTED
   → a `draft` charged to the grant through `charge_in_tx` (below), and the row with the job and the
-  grant. An unknown `group_id` is an error before any write (an argument error: no row). So two step
+  grant. An unknown `group_id` is an error before any write (an argument error: no row). **The group
+  post-condition** (rule #9; B7 amendment, item 10): the insert files the job (`UPDATE jobs SET
+  group_id`) and at once re-reads the stored `group_id` (`check_stored_group`); one that is not the
+  argument (`None` ↔ NULL) is an internal error and step A rolls back — no job, no charge, no row —
+  so nothing has to stop a charged job between steps B and C. So two step
   As are ordered by the write lock in one process and across instances: with `max_in_flight = 1` the
   second is PROPOSED; at 49 proposals the second PROPOSED call reads 50 and is REFUSED (R8); a revoke
   that commits first is seen. A step-C refund may take the count above 50; that only makes the next
@@ -499,7 +508,16 @@ one, so a SUBMITTED call step C refunded is `proposed`), `job_id`, `reasons` (at
 400 bytes, a last `"more"` reason counting the rest) and `reasons_count`, `set_by_app` (`maxcore_mib`,
 `maxcore_source`, `charge`, `multiplicity`, `charge_mult_from`, `atom_count`: decision 4's "set by the
 app"; absent on a REFUSED call), and `submit` (`step_b`'s message cut to 600 bytes, `refunded`,
-`job_status`, `step_c_error`). A step C that fails (for example `SQLITE_BUSY` from another instance
+`job_status`, `step_c_error`), and the job's group as stored (`JobGroupReport`, flattened into the
+result; B7 amendment, item 10): `group_id` (the **stored** `jobs.group_id`, not the argument),
+`group_path` (root → group joined by `" › "`, cut to 360 bytes), `group_path_truncated`,
+`group_subgroup_count` (the group's direct sub-groups: the job sits beside them, not in them) and
+`group_path_error`. The fields are absent on a REFUSED call (no job) and null for an ungrouped job.
+`stored_group_report` reads them under step A's lock right after its commit, over `group_place_conn`;
+it cannot fail and cannot panic out (a caught panic re-reads the stored `group_id` on its own,
+`report_after_panic`, so the id is still named): a failing read (a DB error, a corrupt hierarchy) is a null
+`group_path` with `group_path_error` (cut to 600 bytes), never a tool error, because nothing may stop a
+charged job from reaching steps B and C. The check is step A's; this read is a report. A step C that fails (for example `SQLITE_BUSY` from another instance
 after the 5 s busy timeout) is reported in `step_c_error`, and the job stays `submitting` until the
 next lock holder's reconciliation. The result is bounded by construction and checked against the
 40,000-byte cap as its post-condition; a breach is refused with the disposition and the job id.
@@ -533,13 +551,18 @@ above), PROPOSED or SUBMITTED: a proposed draft runs on that target or not at al
 - the reconciliation's outcome for each row it touches — inside its transaction;
 - `cancel_job`'s pre-check row (a refusal or the pre-row) — inside the pre-check's transaction — and
   its outcome row, in its own transaction after the cancel core;
-- `create_group`'s row — inside the transaction that inserts the group.
+- `create_group`'s row — inside the transaction that inserts the group;
+- the organization writes' rows (B7 amendment, items 7 and 8) — inside the change's transaction: one
+  row per moved job (`move_jobs`, F4), one per rename or re-parent, and one `refused` row for a policy
+  refusal (a project renamed or moved, a move across projects).
 
 A call that ends before classification (or, for the M3b tools, before the pre-check or the insert) has
 no row: a busy refusal, "MCP is shutting down", an argument error, an unknown group, job or parent,
-`SQLITE_BUSY` at step A, a failure of the memory preflight. `wait_for_jobs` is a read and has no row.
+`SQLITE_BUSY` at step A, a failure of the memory preflight. `wait_for_jobs` is a read and has no row. An
+organization write's argument error, internal error or `unchanged` outcome has no row either.
 
-Every row has `tool` (`create_job`, `cancel_job` or `create_group`), `args` (the call's argument text,
+Every row has `tool` (`create_job`, `cancel_job`, `create_group`, `move_jobs`, `rename_group` or
+`move_group`), `args` (the call's argument text,
 a JSON object, so it stays below the 8192-character CHECK; a text over the CHECK is cut and marked,
 never refused): for `create_job` the five arguments, each cut to its bound in serialised bytes and the
 header to 6,000 with `header_bytes` and `header_cut`; for `cancel_job` `{"job_id"}`; for
@@ -563,6 +586,10 @@ like the result's), `job_id` and `grant_id`. **How each row is encoded:**
 | `cancel_job` outcome | NULL | `[{"row":"cancel","message":"<CancelResult tag>"},{"row":"detail","message":"<the CancelResult as compact JSON>"}]` | the job / its grant, if any |
 | `cancel_job` core error | NULL | `[{"row":"cancel_error","message":"<the error>"}]` | the job / its grant, if any |
 | `create_group` | NULL | `[{"row":"group","message":"created <group id>"}]` | — / — |
+| `move_jobs`, one per moved job | NULL | `[{"row":"moved","message":"from <old group id \| none> to <new group id \| none>"}]`; `args` `{"job_id","group_id","call_job_count"}` | the job / — |
+| `rename_group` | NULL | `[{"row":"group","message":"renamed <id>"}]`; `args` `{"group_id","name","previous_name"}`, each name cut to 1,200 bytes | — / — |
+| `move_group` | NULL | `[{"row":"group","message":"moved <id> from <old parent> to <new parent>"}]`; `args` `{"group_id","new_parent_id","previous_parent_id"}` | — / — |
+| an organization write's policy refusal | `refused` | `[{"row":"project","message":"<id> is in project <root>; the destination is in <root>"}]` or `"<id> is a project; projects are Anton's"`, at most 20 and a counted `"more"`; `args` the whole call | — / — |
 
 `<status>` is `JobStatus::as_str` (`queued`, `running`, …). The finer state of a remote submit — waiting
 for the server's slot ("pending"), "not on the server", `Unknown`, `FailedAfterClaim`, the
@@ -613,13 +640,23 @@ cut to 400 bytes, and it is checked against `RESULT_CAP_BYTES`. A PROPOSED job t
 
 **`create_group`** (`run_create_group(conn, &CreateGroupArgs)`, over a connection the caller has
 locked):
+- **Projects are Anton's** (ADR-030 §1, §7; B7 amendment, items 2 and 3). A project is a top-level
+  group, and `create_group` never makes one: `parent_id` is **required**. Omitted, it is serde's
+  "missing field `parent_id`" from the `Parameters` layer; an explicit `null` is serde's "invalid type:
+  null, expected a string". Either is an argument error before anything is read, with no row and no
+  emit; the tool description is where the client learns why.
 - **The bounds.** `name` is at most **200 characters**, counted on the name as given. It must not be
-  empty after trimming, and it is stored trimmed. `parent_id`, if given, must be non-empty and at most
-  64 bytes.
-- **One transaction.** One `BEGIN IMMEDIATE` (`create_group_audited_conn`) runs the insert through
-  `commands::groups::create_group_conn` (`pub(crate)` for this; the same core as the Groups panel) and
-  writes the audit row. So a group without its row cannot commit. A `parent_id` that does not exist is
-  the core's `NotFound`: the transaction rolls back, and the call is refused with no row.
+  empty after trimming, and it is stored trimmed. `parent_id` is 1–64 bytes; an empty one is refused
+  with `PARENT_ID_EMPTY` ("a group goes under an existing group; projects (top-level groups) are
+  Anton's").
+- **One transaction.** One `BEGIN IMMEDIATE` (`create_group_audited_conn`) reads the project ids,
+  runs the insert through `commands::groups::create_group_conn` (`pub(crate)` for this; the same core as
+  the Groups panel), writes the audit row, and runs the **root-set post-condition** (rule #9): the
+  project ids read again just before the commit equal the first read, else an internal error and the
+  whole transaction rolls back — no group, no row, no emit. It is a tripwire over the core, not the
+  guard (the guard is the required parent). So a group without its row cannot commit. A `parent_id`
+  that does not exist is the core's `NotFound`: the transaction rolls back, and the call is refused
+  with no row. No filesystem.
 
 **`wait_for_jobs`** (`wait_for_jobs(&WaitArgs, closed, &dyn StatusReader, &dyn WaitClock, tick)`,
 async). It is decision 8's one bounded long-poll. It reads **any** job (not only Claude's), writes
@@ -656,8 +693,8 @@ nothing, and has no audit row.
   each sleep in the tests.
 
 **Registration** (`server/m3b_tools.rs`, router `m3b_tools_router`). Each tool takes one argument
-struct with `deny_unknown_fields`. The schema carries the core's bounds: `job_id` and `parent_id` at
-most 64, `name` at most 200, `known` 1–50 properties whose names are 1–64 characters and whose
+struct with `deny_unknown_fields`. The schema carries the core's bounds: `job_id` at most 64,
+`create_group.parent_id` **required**, 1–64 bytes, `name` at most 200, `known` 1–50 properties whose names are 1–64 characters and whose
 values are the nine job statuses (an enum pinned to `JobStatus::ALL`). `timeout_s` has no maximum,
 because a larger value is capped, not refused. Each description carries the recovery sentence. `wait_for_jobs`'
 description says three things: a mistyped id is answered at once as `"gone"`, `timeout_s` is capped
@@ -705,6 +742,107 @@ which `m3b_tools_tests::every_m3b_tools_work_runs_on_the_blocking_pool` checks t
     The answer (an error naming the closed connection) goes nowhere.
   - **The read count.** `wait_for_jobs` is a read: each admitted call counts once in the
     connection's read count (below, "The read count"), however long it waits.
+
+## The organization writes (`organize.rs`; registered by `server/organize_tools.rs`)
+
+ADR-027's B7 amendment (items 1–9); ADR-030 §7; unit U4. Organization is metadata (ADR-019 Decision 0):
+these tools write no coordinates, charge or multiplicity, spend nothing and need no grant. **No
+filesystem:** each is an update of `groups` or `jobs.group_id` through the app's own cores
+(`commands::groups::move_job_conn`, `rename_group_conn`, `move_group_conn`; `pub(crate)` for this, the
+Tauri commands unchanged). Each runs under `DbState`, locked once on the blocking pool, as one
+`BEGIN IMMEDIATE` transaction, so an agent's write and Anton's are serialized and the last commit wins.
+
+**Projects stay Anton's** (item 2). A project is a top-level group.
+- `rename_group` and `move_group` refuse a project.
+- `move_group`'s `new_parent_id` is a required string (no `null`), so it cannot make a project.
+- A job or a group cannot change project in one call (F2).
+- Every write transaction — a change's and a policy refusal's (`refuse_with_row`) alike — ends with the
+  **root-set post-condition** (`check_roots_unchanged`, shared with `create_group`): the project ids read
+  at its start are re-read just before the commit, else an internal error and a rollback.
+
+**Three kinds of "no".**
+- **Argument error**: a bound, an unknown id, `move_group`'s cycle. It is a tool error, with no row.
+- **Policy refusal**: a project renamed or moved, or a move across projects. The result is successful:
+  `{outcome: "refused", reasons, reasons_count}`. Its transaction commits **one** `refused` audit row
+  (`job_id` NULL, `args` the whole call) and nothing else.
+- **Internal error**: a corrupt hierarchy, a failed post-condition, a core's error. It is a tool error;
+  the transaction rolls back and no row is written.
+
+`unchanged` writes nothing. The result is checked against the 40,000-byte cap **before** the commit:
+an oversized result rolls back, so a change never commits without its answer.
+
+**`move_jobs(job_ids, group_id)`** (item 4).
+- **Arguments.** `job_ids` holds 1–100 distinct ids, each 1–64 bytes. `group_id` is required and
+  nullable. The tool field is `Option<Option<String>>` with `#[serde(default, deserialize_with =
+  "present")]`, so an omitted key is `None` and is refused ("`group_id` must be given"), while an
+  explicit `null` is `Some(None)` and takes the jobs out of every group. A struct-level schemars
+  transform puts `group_id` in the schema's `required` with `type: ["string", "null"]`.
+- **One transaction, in order**:
+  - (a) the destination exists;
+  - (b) every job exists. A missing id is refused with the **count first**, then at most 5 ids, each cut
+    to 40 bytes, then "and N more; no job was moved", which fits the 600-byte refusal cut;
+  - (c) F2. A job filed in another project than the destination's is a policy refusal, one reason per
+    offending job naming its project. A job in no group may go anywhere, and `null` is always allowed
+    (F5: the two-call route A → `null` → B is deliberate and leaves two rows per job). F1: there is no
+    origin check, so Anton's jobs move too;
+  - (d) for each job not already there, in argument order, `move_job_conn` and its row (F4);
+  - (e) the post-conditions: every named job's `group_id` is re-read and must equal the destination,
+    the root set is unchanged, and the result fits the cap;
+  - (f) commit.
+- **All or nothing.** Any refusal in (a)–(c) or any error in (d)–(e) moves no job.
+- **The result.**
+  - `outcome: "moved"` gives `group_id`, `group_path` and `group_path_truncated` (the destination's
+    path, cut to 360 bytes), `group_subgroup_count` (its direct sub-groups: the jobs sit beside them,
+    not in them), `moved` (`[{job_id, from_group_id}]`) and `unchanged` (`[job_id]`). The destination
+    fields are null for `null`.
+  - `outcome: "unchanged"`, when every job was already there, gives the same fields without `moved`;
+    it writes no row and emits nothing.
+
+**`rename_group(group_id, name)`** (item 5).
+- The name is bounded like `create_group`'s (`checked_name`: at most 200 characters as given, not
+  blank) and stored trimmed. Names need not be unique.
+- In one transaction:
+  - the group exists, otherwise an argument error;
+  - a project is a policy refusal;
+  - a trimmed name equal to the stored one is `unchanged`;
+  - otherwise `rename_group_conn` and its row. The row's `args` keep `previous_name`, so a rename can be
+    undone by hand.
+- Post-conditions: the stored name, re-read, equals the trimmed argument; the root set.
+- The result is `outcome: "renamed"` with `group_id`, `name`, `path` and `path_truncated`.
+
+**`move_group(group_id, new_parent_id)`** (item 6).
+- In one transaction, in this order:
+  - both exist, otherwise an argument error;
+  - a project `group_id` is a policy refusal;
+  - a `new_parent_id` in another project is a policy refusal (F2);
+  - **the cycle check runs here, before the core**: a new parent equal to the group, or beneath it (the
+    group is on the new parent's bounded chain), is an argument error ending in "a group cannot go under
+    itself or its own sub-group". It is not left to `move_group_conn`, whose `Backend` error would
+    surface as an internal error. The core's own guard stays as a second line;
+  - the current parent is `unchanged`;
+  - otherwise `move_group_conn` and its row.
+- Post-conditions: the stored parent is the new one; a bounded walk from the group reaches a project,
+  the one it had before; the root set.
+- The result is `outcome: "moved"` with `group_id`, `parent_id`, `previous_parent_id`, `project_id`,
+  `path` and `path_truncated`.
+- A corrupt chain is an internal error, never a pass.
+
+**`groups:changed` means "the organization changed"** (item 9, F6). Each of `create_group`,
+`move_jobs`, `rename_group` and `move_group` emits the payload-free event once, after its commit and with
+`DbState` released, through `announce_groups_changed`. It does so only when it changed a row (`moved`,
+`renamed`, a created group); a policy refusal, an `unchanged` outcome and any error emit nothing. The
+frontend side (ADR-030 U4 Part B) re-reads on it: the Jobs and Molecules screens (and so the project
+sidebar), `useGroupPicker`'s five spawn sites and New Job — a failed re-read keeps the previous list and
+only the latest answer applies (`modules/groups-ui.md` §The pickers' `groups:changed` re-read).
+
+**Registration** (`server/organize_tools.rs`, router `organize_tools_router`).
+- Arguments use `deny_unknown_fields`. The schema bounds are: `move_jobs.job_ids` 1–100, `uniqueItems`,
+  items 1–64; `move_jobs.group_id` required, string 1–64 or `null`; `rename_group.group_id` 1–64;
+  `rename_group.name` 1–200; `move_group.group_id` and `move_group.new_parent_id` 1–64 each, both
+  required strings.
+- The descriptions are the amendment's item 11, word for word, each with the recovery sentence.
+  `move_jobs`' is 783 bytes, longer than the ~700 the other tools keep. The server's `INSTRUCTIONS`
+  name the three tools beside `create_group`.
 
 ## The grant commands (`commands/mcp.rs`)
 
@@ -1091,8 +1229,9 @@ switch-off. A transition reads the row, asks the pure `decide`, and acts, all un
 **The read count** (`reads.rs`; ADR-027 M4 amendment, item 2).
 - **What counts.** A call `call_tool` admits — after its permit is taken — to one of the sixteen read
   tools: `get_grant`, the fourteen read tools and `wait_for_jobs`. A call that then fails argument parsing
-  still counts. A busy refusal, an unknown tool and the three write tools (`create_job`, `cancel_job`,
-  `create_group`; audited instead) do not. One table, `TOOL_KINDS`, classifies every tool; a parity
+  still counts. A busy refusal, an unknown tool and the six write tools (`create_job`, `cancel_job`,
+  `create_group`, `move_jobs`, `rename_group`, `move_group`; audited instead) do not. `TOOL_KINDS` has 22
+  rows, the reads first (`READ_TOOL_COUNT` 16). One table, `TOOL_KINDS`, classifies every tool; a parity
   test pins it equal to the service's tool list.
 - **Per connection**, `ReadCounts` in `ConnState`: a total and one counter per read tool, all atomics.
   Counting takes no lock on the call path.
@@ -1249,7 +1388,7 @@ resolver's messages quote it whole; so no refusal quotes more than 200 bytes of 
 | `read_output` | tail: last 256 KiB of the file, 100 lines by default, at most 400, each cut to 400 bytes, stopped at 36,000 bytes of line text; search: 20 matches by default, at most 50, context at most 3 lines, stopped at 36,000 bytes, `next_offset`; query at most 200 characters |
 | `search_manual` | 10 hits by default, at most 20; snippet 400, title/file/anchor 160, at most 6 breadcrumb entries of 80; query at most 500 |
 | `list_run_targets` | at most 50 profiles (newest first), names cut to 120 |
-| `list_groups` | 50 by default, at most 100; names cut to 120; the filters apply before paging |
+| `list_groups` | page 50 by default, at most 50 (a larger `limit` is clamped, and `limit` says so); names cut to 120, paths to 360 serialised bytes; the filters apply before paging |
 | `compare_geometry` | at most 600 **compared** atoms (a larger source compares through `atoms`); each changed-pair list at most 50, with its `_count` |
 | `get_mode` | the source refused above 600 atoms; at most 100 per-atom shares, 20 groups; the vector at 6 decimals on request |
 | `list_molecules` | 50 by default, at most 80; names cut to 120, formulas to 32 |
@@ -1438,12 +1577,34 @@ classifier's verdict (`verdict_of`). A header with its own `%maxcore` is refused
 `app_maxcore` is `{ mib, source, clamped }`; for a header with `%pal`/`PALn` its `mib` is the
 mask-count P, not one fitted to the header's ranks (ADR-024 o27.13.1).
 
-**`list_groups`** pages `list_groups_conn` (`created_at, id`).
+**`list_groups`** pages `list_groups_conn` (`created_at, id`) through `group_tree` (B7 amendment,
+item 10):
+- **Per group**, besides `id`, `name`, `parent_id` and `created_at_utc`: `project_id` (the root of its
+  chain; a project's own id), `path` (the names root → group joined by `" › "`, `formatGroupPath`'s
+  separator, cut by `clip` to 360 serialised bytes — root first, so a cut keeps the project, and `name`
+  still carries the leaf) and `path_truncated`.
+- **The walk** runs over the one read, bounded by the group count. A dangling parent or a cycle anywhere
+  refuses the call ("group hierarchy is corrupt", an internal error naming the group) rather than serve a
+  wrong path. The TS `pathFrom` treats a dangling parent as a root: a deliberate divergence on corrupt
+  data only (FK enforcement is on).
+- **Filters**, ANDed before paging, so `total_count` counts the matches: `name_contains` and
+  `name_equals` (below), `project` (1–64 bytes; a project's id; an id that is not a project is refused
+  naming its project, an unknown one is refused), and `path_contains` (at most 200 characters; F3, the
+  picker's rule — a port of `matchesPathQuery`: whitespace tokens, each a substring of a segment after
+  NFKC + lower case, segment indices non-decreasing, greedy; an empty query matches everything). Parity
+  with the TS is claimed on `destination.test.ts`' fixtures only (`group_tree_tests`): the WebView's ICU
+  and `unicode-normalization` may differ in Unicode version, and the whitespace sets differ (measured
+  with `node` and `rustc`): JS `\s` splits on U+FEFF and Rust's `split_whitespace` does not; Rust splits
+  on U+0085 (NEL) and JS `\s` does not.
+- **The page is 50** (`GROUPS_MAX`): a row with its 360-byte path is ≈ 735 bytes, so 100 rows would be
+  ≈ 73 KB, over the cap. `the_largest_list_groups_page_fits_under_the_cap` serves 300 leaves under a
+  depth-10 chain of 5,000-control-character names (every path at its cut) and measures 100 rows at
+  72,671 bytes.
 
 ### The W1-M reads (ADR-027 W1-M amendment)
 
 `compare_geometry`, `get_mode`, `list_molecules` and `get_goat_ensemble` are registered in
-`read_tools.rs` and take the read slots of `TOOL_KINDS` (sixteen reads, nineteen tools); `get_results`,
+`read_tools.rs` and take the read slots of `TOOL_KINDS` (sixteen reads; twenty-two tools with the B7 writes); `get_results`,
 `read_output`, `get_grant`, `list_groups`, `create_job.target` and `memory_estimate.target` are the
 changed rows. Every result passes `within_cap` in its core and `served_text` at the boundary; the
 end-to-end tests read each at its cap with 36-byte ids (`the_largest_result_of_every_tool_fits_as_the_client_receives_it`).
@@ -1555,7 +1716,7 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
 | `search_manual` | `query` (≤ 500), `limit` (1–20) |
 | `list_run_targets` | none |
 | `memory_estimate` | `header` (≤ 20,000), `target` (`"local"`, a profile id or a unique profile name, ≤ 200) |
-| `list_groups` | `name_contains`, `name_equals` (each ≤ 200), `offset`, `limit` (1–100) |
+| `list_groups` | `name_contains`, `name_equals`, `path_contains` (each ≤ 200), `project` (1–64), `offset`, `limit` (1–50; a larger one is clamped by the core) |
 | `compare_geometry` | `a`, `b` (each ≤ 200, sources as in `get_geometry`), `atoms` (1–600 0-based indices, optional) |
 | `get_mode` | `source` (`job:<id>`, ≤ 200), `mode_index`, `groups` (≤ 20 lists of 0-based indices), `include_vector` (default false), `compare_to` `{source (≤ 200), mode_index, atoms (1–600)}` |
 | `list_molecules` | `name_contains` (≤ 200), `offset`, `limit` (1–80) |
@@ -1691,7 +1852,9 @@ refresh).
 `cargo test -p orcastudio --lib mcp::` runs the module's tests (`create_job`'s pipeline
 `mcp::create_job_tests`, its step A, step C and audit `mcp::step_a_tests`, its real step B
 `mcp::step_b_tests`, its task `mcp::server::create_job_task_tests`, the tool end to end
-`mcp::server::create_job_tool_tests`; the M3b tools' cores `mcp::cancel_tests`, `mcp::create_group_tests` and
+`mcp::server::create_job_tool_tests`; the M3b tools' cores `mcp::cancel_tests`, `mcp::create_group_tests`, the organization writes'
+`mcp::organize_tests` and, end to end, `mcp::server::organize_tools_tests`, and the group tree's
+`mcp::group_tree_tests` (the parity with `destination.test.ts`) and
 `mcp::tools::wait_tests`, and the M3b tools end to end `mcp::server::m3b_tools_tests` (with
 `every_m3b_tool_answers_through_respond`; the app's cancel world is pinned in `wiring_tests`); the exit flag's are `local_backend::tests`; the transport's are
 `mcp::server::`, the wiring's `mcp::server::wiring_tests`, the read tools' cores `mcp::tools::` and
@@ -1714,4 +1877,5 @@ their entries (2026-11-21; the scripts that re-run them are named there), and th
 Part B lists in their entries (2026-11-21), the M4a Part A list in its entry (2026-11-21; script
 `m4a_parta_controls.py`) and the M4a Part B list in its entry (2026-11-21; script
 `m4a_partb_controls.py`) and the M4b Part A list in its entry (2026-11-22; script
-`m4b_parta_controls.py`), and the W1-M Part A list in its entry (2026-12-06). The ASE pin is `pytest sidecar/tests/test_geometry.py` (in the sidecar venv).
+`m4b_parta_controls.py`), and the W1-M Part A list in its entry (2026-12-06), and the ADR-030 U4 A1 and A2 lists in their entries
+(2026-12-10). The ASE pin is `pytest sidecar/tests/test_geometry.py` (in the sidecar venv).

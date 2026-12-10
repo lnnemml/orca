@@ -415,6 +415,56 @@ fn an_unknown_group_writes_nothing() {
     assert!(audit_rows_conn(&db.conn).unwrap().is_empty());
 }
 
+/// The group post-condition inside step A's insert (B7 amendment, items 10 and 14): a test seam — a
+/// trigger that stamps another group right after step A files the job (or files an ungrouped job) —
+/// makes the stored `group_id` differ from the argument, and step A rolls back on both insert paths
+/// before anything commits: no job, no charge, no audit row. Without the seam the same calls commit.
+/// NEGATIVE CONTROL (`ctl:stored_group`): drop `check_stored_group` from the insert closure → the job
+/// commits filed in `g2` (and charged) → red.
+#[test]
+fn a_job_filed_elsewhere_rolls_step_a_back() {
+    let db = TestDb::new("decide-stored-group");
+    let g = grant(&db.conn, 5, 2);
+    db.conn.execute_batch("INSERT INTO groups (id, name) VALUES ('g1', 'study'), ('g2', 'other');").unwrap();
+    db.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER stamp_other AFTER UPDATE OF group_id ON jobs WHEN NEW.group_id = 'g1'
+                 BEGIN UPDATE jobs SET group_id = 'g2' WHERE id = NEW.id; END;
+             CREATE TEMP TRIGGER file_ungrouped AFTER INSERT ON jobs WHEN NEW.title = 'ungrouped'
+                 BEGIN UPDATE jobs SET group_id = 'g2' WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+    let nothing_written = |what: &str| {
+        let jobs: i64 = db.conn.query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0)).unwrap();
+        assert_eq!(jobs, 0, "[ctl:stored_group] {what}: a job committed");
+        assert_eq!(db.charged(&g.id), 0, "[ctl:stored_group] {what}: a charge committed");
+        assert!(audit_rows_conn(&db.conn).unwrap().is_empty(), "[ctl:stored_group] {what}: an audit row committed");
+    };
+    let filed = |outcome: Result<Decided, AppError>, expected: &str, what: &str| {
+        assert!(
+            matches!(&outcome, Err(AppError::Internal(m)) if m.contains(&format!("in group g2 instead of {expected}"))),
+            "[ctl:stored_group] {what}: {outcome:?}"
+        );
+    };
+
+    let submitted = Case::submitted();
+    let proposed = Case::proposed();
+    filed(decide_with(&db.conn, StepAInput { group_id: Some("g1"), ..submitted.input() }, || Ok(()), fixed_clock), "g1", "submitted");
+    nothing_written("submitted");
+    filed(decide_with(&db.conn, StepAInput { group_id: Some("g1"), ..proposed.input() }, || Ok(()), fixed_clock), "g1", "proposed");
+    nothing_written("proposed");
+    filed(decide_with(&db.conn, StepAInput { title: "ungrouped", ..submitted.input() }, || Ok(()), fixed_clock), "none", "ungrouped");
+    nothing_written("ungrouped");
+
+    db.conn.execute_batch("DROP TRIGGER stamp_other; DROP TRIGGER file_ungrouped;").unwrap();
+    let Decided::Charged { job, .. } = decide_with(&db.conn, StepAInput { group_id: Some("g1"), ..submitted.input() }, || Ok(()), fixed_clock).unwrap()
+    else {
+        panic!("not charged")
+    };
+    let stored: Option<String> = db.conn.query_row("SELECT group_id FROM jobs WHERE id = ?1", [&job.id], |r| r.get(0)).unwrap();
+    assert_eq!((stored.as_deref(), db.charged(&g.id)), (Some("g1"), 1), "without the seam the job is filed and charged");
+}
+
 /// The audited step C writes each outcome in its transaction: kept (the state and step B's message,
 /// disposition NULL) and gone.
 #[test]

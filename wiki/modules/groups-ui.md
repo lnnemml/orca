@@ -15,8 +15,9 @@ project; one active project, shared by both screens, scopes the sidebar, the tab
 `src/groups/active-project.ts` (+`.test.ts`, the active-project store), `src/groups/spawn-sites.project.test.tsx`
 (the five spawn sites pass the verified root to their picker),
 `src/groups/GroupPicker.tsx` (+`.test.tsx`, the picker), `src/groups/recent-destinations.ts` (+`.test.ts`,
-the last-used I/O), `src/groups/useGroupPicker.ts` (+`.test.tsx`, the derived-spawn hook, `useJobGroupId`,
-`createSubgroup`), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/groups/direct-counts.ts` (`readDirectCounts`),
+the last-used I/O), `src/groups/useGroupPicker.ts` (+`.test.tsx`, `.groups-changed.test.tsx`; the derived-spawn
+hook, `useJobGroupId`, `createSubgroup`), `src/groups/group-list-reload.ts` (+`.test.ts`, the `groups:changed`
+re-read shared by the pickers), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/groups/direct-counts.ts` (`readDirectCounts`),
 `src/jobs/CopyId.tsx` (+`.test.tsx`),
 `src/jobs/job-id.ts`, `src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`,
 `JobsScreen.move.test.tsx`, `JobsScreen.project.test.tsx`, `JobsScreen.counts.test.tsx`),
@@ -190,14 +191,14 @@ A Zustand store, `useActiveProject`, over the cores above (tests in `active-proj
   discarded — the user's switch stands. Otherwise it is judged against the last loaded list, so a read that
   answers after a list loaded is still checked.
 - **`revalidate(list, token)`** — called on **every** load of the group list: `JobsScreen.load`,
-  `MoleculesScreen.load`, New Job's mount load, `useGroupPicker`'s load (`{ ok: false }` when the load failed). Each load takes its token from
+  `MoleculesScreen.load`, New Job's group load and `useGroupPicker`'s (both through `createGroupListReader`; `{ ok: false }` when the load failed). Each load takes its token from
   `beginGroupLoad()` **before** it asks (`{ rev, seq }`: the switch revision and the load's order). `ok: false`
   changes nothing. A list older (`seq`) than the remembered one changes nothing. A list whose load began before
   the last `setActive` (`rev`) is remembered and may confirm the chosen id, but never declares it stale — it may
   predate the project ("＋ New project" switches right after its create, while an earlier reload is in flight).
   Otherwise a loaded list that makes the stored id stale gives all projects, writes `""`, and sets
   `notice = projectNotice(…)` — never another root. That a caller takes its token **before** `list_groups` is
-  pinned for the Molecules load, New Job's mount load and `useGroupPicker` (a switch while the list is in
+  pinned for the Molecules load, New Job's group load and `useGroupPicker` (a switch while the list is in
   flight must stay `unverified`; a token taken after the await goes red): the "… token BEFORE asking …" tests
   in `MoleculesScreen.groups.test.tsx`, `NewJobScreen.draft.test.tsx`, `useGroupPicker.test.tsx`.
 - **Accepted narrow window** (U2 verifier round 2, LOW-B): a list whose load began before a switch to X, and
@@ -314,14 +315,22 @@ list) and passes it to the sidebar as `directCounts`. That is one extra read per
 every `job:status` too — accepted: the query is one grouped `SELECT` over the groups, and a delete
 confirmation must never word stale counts (verifier note, U3 LOW-5).
 
-`groups:changed` (ADR-027 M4 amendment, item 7): Claude's `create_group` tool creates a group while the
-screen is open, and Rust emits the payload-free `groups:changed` once it is committed. The subscription
+`groups:changed` (ADR-027 M4 amendment item 7, redefined by the B7 amendment item 9): Claude's
+`create_group`, `move_jobs`, `rename_group` and `move_group` tools change groups or job membership while the
+screen is open, and Rust emits the payload-free `groups:changed` once the change is committed — it means
+"groups or job membership changed: re-read groups (and jobs, where shown)". The subscription
 is `subscribeGroupsChanged` (`src/jobs/groups-changed.ts`), used through `subscribeJobsReload`
 (`src/jobs/jobs-reload.ts`; see `modules/frontend.md` §Claude's jobs): the screen reloads its `load()`
 (`list_jobs` and `list_groups`) on `groups:changed` and on `job:status`, reads its list once both
 listeners are attached, and disposes them on unmount; a failed registration is shown in the error
-banner, never an unhandled rejection. The app's own `create_group` command emits nothing: its caller
-already reloads.
+banner, never an unhandled rejection. So a job the agent moved re-renders in its new group, the delete
+confirmation's `group_direct_counts` are re-read, and a group the agent moved appears under its new parent in
+the sidebar without a click. A re-read whose `list_groups` fails keeps the previous jobs and groups (the
+rejection skips every `set…`; only the error banner shows), and the generation counter applies only the
+latest answer. The Molecules screen does the same in its own `load()` (`MoleculesScreen.tsx`'s
+`subscribeGroupsChanged`). Tests: `JobsScreen.groups-changed.test.tsx`, `JobsScreen.claude.test.tsx` "the
+reloads", `MoleculesScreen.groups.test.tsx` "the group list load". The app's own group commands emit
+nothing: their caller already reloads.
 
 ## Search / status filter, composed on the group filter (`search.ts`, Phase 4.7.4)
 
@@ -506,8 +515,9 @@ The same `<GroupPicker>` (compact) sits at the **five result-derived spawn sites
 **source** job's group — a refined or re-opt child belongs with the job it came from, the same rule as
 Rust's source-group stamp.
 
-`useGroupPicker(seedGroupId)` is thin glue: `groups` via `list_groups` (each answer passed to
-`useActiveProject.revalidate`), `projectRootId` (the verified root, for the picker), the recents via
+`useGroupPicker(seedGroupId)` is thin glue: `groups` via `useGroupListReload` (below) — read on mount and
+again on every `groups:changed`, so the closed picker's path follows a group the agent renamed or moved —
+`projectRootId` (the verified root, for the picker), the recents via
 `loadRecentDestinations`, `pickedGroupId` + `groupTouched` with the follow-the-seed-until-touched sync (a
 seed that arrives after an async `useJobGroupId` fetch still lands), `onCreateSubgroup`, and
 `assignPicked(jobId)`, which the site calls after each child's create: `resolveGroupAssignment` → `move_job`,
@@ -524,7 +534,34 @@ group is the picker's suggestion #1.
 | `screens/JobDetailScreen.tsx` — Re-optimize top-k | `job.group_id` (in hand) | **all k** fan-out children |
 
 An untouched picker over an **ungrouped** source is a no-op, so the child keeps Rust's stamp; an explicit
-"No group" pick moves it out. Tests: `useGroupPicker.test.tsx`.
+"No group" pick moves it out. The pick (an id) is kept across a re-read; the hook revalidates no pick (the
+agent deletes no group, so a held id stays valid). Tests: `useGroupPicker.test.tsx`,
+`useGroupPicker.groups-changed.test.tsx`.
+
+## The pickers' `groups:changed` re-read (`group-list-reload.ts`)
+
+A view that holds its own group list for a picker — `useGroupPicker` (the five spawn sites) and New Job's group
+load — re-reads `list_groups` on `groups:changed` through one helper (ADR-027 B7 amendment, item 9):
+
+- **`createGroupListReader({ read, apply, failed })`** — the pure core. Each `load()` takes the active-project
+  token (`beginGroupLoad`) **before** `read()` asks, and passes every answer to `revalidate` (`{ ok: false }`
+  for a failure or a non-list answer). Only the **latest** load's answer reaches `apply` (a generation
+  counter); a superseded one, success or failure, changes nothing locally. A **failed** read never calls
+  `apply` — the previous list stays (ADR-026 item 9, "a failed list changes nothing") — and reaches `failed`.
+  After `dispose()` nothing is asked and nothing applies.
+- **`useGroupListReload(read, apply, failed?, bridge = tauriBridge)`** — subscribes the reader to
+  `groups:changed` (`subscribeGroupsChanged`) for the component's life: the first read waits for the listener
+  to attach ("listen first, then ask"); a registration that fails is logged and the list is read anyway; the
+  listener and the reader are disposed on unmount. The latest `read`/`apply`/`failed` are used; `bridge` must
+  be stable. `readGroupsOnly` is the `read` of a view that needs the list only.
+
+New Job's `read` is `list_groups` with the last-used destinations — read with the **first** list only; a
+re-read keeps the held ones (`recentRef`), so a re-read in flight across New Job's own create cannot put back
+the list from before it. Its `apply` runs `revalidateGroup` on every new list; its `failed` reads the recents
+only if none are held. An agent's change records nothing in `recent_group_destinations`. The Jobs and
+Molecules screens keep the same three rules (latest wins, a failure keeps the list, the token before asking)
+inside their own `load()`, which reads the rows with the groups. Tests: `group-list-reload.test.ts`,
+`useGroupPicker.groups-changed.test.tsx`, `NewJobScreen.groups-changed.test.tsx`.
 
 ## The one Rust touch
 

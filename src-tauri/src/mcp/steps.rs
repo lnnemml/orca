@@ -380,13 +380,15 @@ pub(crate) fn decide_with(
     };
     // The insert of a PROPOSED or a SUBMITTED job. It stores the target here, in step A's
     // transaction, from `input.target`: the value `create_job` fitted `%maxcore` for and the
-    // classifier just judged (ADR-027 M4c amendment, item 2).
+    // classifier just judged (ADR-027 M4c amendment, item 2). The job is filed here too, and its
+    // group checked before anything is charged (B7 amendment, item 10).
     let insert = |assembled: &Assembled| -> Result<Job, AppError> {
         let job = create_job_conn(&tx, input.title, &assembled.input, None, None)?;
         stamp_mcp_target(&tx, &job.id, input.target)?;
         if let Some(group) = input.group_id {
             tx.execute("UPDATE jobs SET group_id = ?1 WHERE id = ?2", params![group, job.id])?;
         }
+        check_stored_group(&tx, &job.id, input.group_id)?;
         Ok(job)
     };
 
@@ -418,6 +420,22 @@ pub(crate) fn decide_with(
     };
     tx.commit()?;
     Ok(decided)
+}
+
+/// The group post-condition of step A's insert (rule #9; B7 amendment, item 10): the job's stored
+/// `group_id`, re-read inside the transaction, is the one the call named (`None` ↔ NULL). Otherwise
+/// step A errs and rolls back before any charge commits, so nothing has to stop a charged job
+/// between steps B and C.
+fn check_stored_group(conn: &Connection, job_id: &str, expected: Option<&str>) -> Result<(), AppError> {
+    let stored: Option<String> = conn.query_row("SELECT group_id FROM jobs WHERE id = ?1", [job_id], |r| r.get(0))?;
+    if stored.as_deref() == expected {
+        return Ok(());
+    }
+    Err(AppError::Internal(format!(
+        "step A: job {job_id} was filed in group {} instead of {}; rolled back",
+        stored.as_deref().unwrap_or("none"),
+        expected.unwrap_or("none")
+    )))
 }
 
 /// What step C did.

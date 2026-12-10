@@ -723,7 +723,10 @@ accordion, busy flags and the draft notice are not touched.
     records and releases nothing; its error names the job and, for Create & Run, says it was not run.
 - **Re-validation on mount.** Both helpers act only on a **successful** list (`ListResult`; a failed
   read is never an empty list) and only on a **touched** pick. They return a patch plus a notice, or
-  `{changed:false}`.
+  `{changed:false}`. The group list is read through `useGroupListReload` (`modules/groups-ui.md`), so it is
+  re-read on every `groups:changed` (the agent renamed or moved a group: the closed picker and "Will be
+  created in" follow) and `revalidateGroup` runs on each new list; a failed re-read keeps the previous
+  list and the untouched default, only the latest answer applies, and the pick (an id) is kept.
   - `revalidateRunTarget(prefs, profiles, settings)`: a gone or disabled target is replaced by
     `resolveRunTarget`, and touched is reset. It never writes `last_run_target`. An untouched target
     stays `loadRunTarget`'s job and follows its preselect silently. New Job calls it from
@@ -1360,10 +1363,17 @@ payload does not positively name as Claude's is not Claude's, and a missing fiel
   Jobs row, `planBulkDelete` and the detail's toolbar all read that one answer; Rust refuses the delete
   as well (`modules/tauri-core.md`).
 - `subscribeGroupsChanged(bridge, onChanged)` (`groups-changed.ts`) listens for the payload-free
-  `groups:changed` that Claude's `create_group` tool emits (`GROUPS_CHANGED_EVENT`, pinned against Rust's
-  constant) through `createListenerScope`, so a registration that resolves after `dispose()` is dropped
-  at once. It returns `{ready, dispose}`; `ready` resolves once the listener is attached, for a view
-  that reads its groups after it ("listen first, then ask", o16.7).
+  `groups:changed` that Claude's organization tools emit (`create_group`, `move_jobs`, `rename_group`,
+  `move_group`; ADR-027 B7 amendment item 9: "groups or job membership changed: re-read groups (and jobs,
+  where shown)"; `GROUPS_CHANGED_EVENT`, pinned against Rust's constant) through `createListenerScope`, so
+  a registration that resolves after `dispose()` is dropped at once. It returns `{ready, dispose}`;
+  `ready` resolves once the listener is attached, for a view that reads its groups after it ("listen
+  first, then ask", o16.7). **Who listens:** the Jobs screen (`subscribeJobsReload`, jobs + groups +
+  counts), the Molecules screen (its own `load()`), and every group picker that holds its own list —
+  `useGroupPicker` (the five spawn sites) and New Job — through `useGroupListReload`
+  (`src/groups/group-list-reload.ts`, `modules/groups-ui.md`). Everywhere a failed re-read keeps the
+  previous list, only the latest answer applies, and the listener is disposed on unmount. The project
+  sidebar follows from its host screen's reload.
 - `subscribeJobsReload(bridge, reload, onError)` (`jobs-reload.ts`) is what the Jobs screen subscribes
   with: `reload` on every `job:status` and every `groups:changed` (through `subscribeGroupsChanged`),
   until `dispose()`. `job:status` carries no `mcp_state`, so "Claude is submitting" clears only because

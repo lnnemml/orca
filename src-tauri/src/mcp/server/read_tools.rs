@@ -45,7 +45,7 @@ use crate::mcp::tools::geometry::{get_geometry, measure};
 use crate::mcp::tools::goat::{goat_ensemble_at, goat_job_conn, GoatEnsembleView};
 use crate::mcp::tools::mode::{get_mode_of, hess_masses, mode_job_conn, outside_hess_frame, CompareTo, GetModeView, ReadModeJob};
 use crate::mcp::tools::molecules::list_molecules;
-use crate::mcp::tools::groups::list_groups;
+use crate::mcp::tools::groups::{list_groups, GroupsQuery};
 use crate::mcp::tools::jobs::{get_job, list_jobs, JobFilter};
 use crate::mcp::tools::manual::search_manual;
 use crate::mcp::tools::memory::memory_estimate;
@@ -158,10 +158,12 @@ const MEMORY_ESTIMATE: &str = concat!(
 );
 
 const LIST_GROUPS: &str = concat!(
-    "Job groups in creation order, one page at a time (default 50, at most 100): id, name, ",
-    "parent_id (null at the root) and creation time (UTC). name_contains filters by substring ",
-    "(ASCII case-insensitive), name_equals by the exact name (a duplicate check in one call); ",
-    "total_count counts the matches. ",
+    "Job groups in creation order, one page at a time (default 50, at most 50): id, name, parent_id ",
+    "(null for a project, a top-level group), project_id, path (the names from the project down, ",
+    "cut at 360 bytes, path_truncated) and creation time (UTC). Filters: name_contains (ASCII ",
+    "case-insensitive substring), name_equals (exact name: a duplicate check in one call), project (a ",
+    "project's id), path_contains (words in path order, each inside a segment at or after the ",
+    "previous word's, case- and NFKC-insensitive: k+ finds K⁺). total_count counts the matches. ",
     recovery_sentence!()
 );
 
@@ -327,10 +329,17 @@ pub struct ListGroupsArgs {
     /// Only groups with exactly this name. At most 200 characters.
     #[schemars(length(max = 200))]
     pub name_equals: Option<String>,
+    /// Only the groups of this project (a top-level group's id, from project_id).
+    #[schemars(length(min = 1, max = 64))]
+    pub project: Option<String>,
+    /// Only groups whose path matches these words in order (see the description). At most 200
+    /// characters.
+    #[schemars(length(max = 200))]
+    pub path_contains: Option<String>,
     /// Groups to skip (default 0): the previous page's next_offset.
     pub offset: Option<usize>,
-    /// Groups in this page (default 50, at most 100).
-    #[schemars(range(min = 1, max = 100))]
+    /// Groups in this page (default 50, at most 50; a larger value is clamped).
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
 }
 
@@ -616,7 +625,17 @@ impl McpService {
 
     #[tool(description = LIST_GROUPS)]
     async fn list_groups(&self, Parameters(a): Parameters<ListGroupsArgs>) -> Result<CallToolResult, ErrorData> {
-        let read = move |c: &Connection| list_groups(c, a.name_contains.as_deref(), a.name_equals.as_deref(), a.offset, a.limit);
+        let read = move |c: &Connection| {
+            let query = GroupsQuery {
+                name_contains: a.name_contains.as_deref(),
+                name_equals: a.name_equals.as_deref(),
+                project: a.project.as_deref(),
+                path_contains: a.path_contains.as_deref(),
+                offset: a.offset,
+                limit: a.limit,
+            };
+            list_groups(c, &query)
+        };
         Ok(respond("list_groups", self.with_db(read).await))
     }
 

@@ -106,6 +106,7 @@ import {
 } from "../groups/destination";
 import { loadRecentDestinations, rememberDestination } from "../groups/recent-destinations";
 import { createSubgroup } from "../groups/useGroupPicker";
+import { useGroupListReload } from "../groups/group-list-reload";
 import { useActiveProject, useActiveProjectRootId, verifiedRootId } from "../groups/active-project";
 import { MemoryPreflightRow, useMemoryEstimate } from "../memory/MemoryPreflightRow";
 import { createAllowed } from "../memory/preflight";
@@ -262,31 +263,37 @@ export function NewJobScreen({
   const defaultInput = draftDefaultInput({ pendingNeb, content, iterSource }, recent ?? [], projectRootId);
   const destinationReady = groupsLoaded && recent !== null;
   const defaultGroupId = destinationReady ? resolveDefaultDestination({ ...defaultInput, groups }) : null;
-  // On a successful list, a touched pick whose group was deleted while away goes back to the
+  // The group list is read on mount and again on every `groups:changed` (the agent renamed or moved
+  // a group: the closed picker and the Create line follow; the pick, an id, is kept — ADR-027 B7
+  // item 9). On a successful list, a touched pick whose group was deleted while away goes back to the
   // default, with a notice (ADR-026 item 9, ADR-030 §2). The same list judges the active project
-  // first, so the default is computed for the project as it now stands. A failed list changes nothing.
+  // first, so the default is computed for the project as it now stands. A failed list changes
+  // nothing — the previous list and the untouched default stay — and only the latest read applies.
+  // The last-used destinations are read with the first list only: a re-read keeps the held ones, so
+  // a re-read in flight across this screen's own create cannot put back the list from before it.
+  const recentRef = useRef<string[] | null>(null);
   useEffect(() => {
-    const token = useActiveProject.getState().beginGroupLoad();
-    void Promise.all([invoke<Group[]>("list_groups"), loadRecentDestinations()])
-      .then(([list, rec]) => {
-        setGroups(list);
-        setGroupsLoaded(true);
-        setRecent(rec);
-        useActiveProject.getState().revalidate({ ok: true, items: list }, token);
-        const root = verifiedRootId(useActiveProject.getState().active);
-        const d = useNewJobDraft.getState();
-        const r = revalidateGroup(d, { ok: true, items: list }, draftDefaultInput(d, rec, root));
-        if (r.changed) {
-          useNewJobDraft.setState(r.patch);
-          setDraftNotice(r.notice);
-        }
-      })
-      .catch(() => {
-        setGroups([]);
-        useActiveProject.getState().revalidate({ ok: false }, token);
-        void loadRecentDestinations().then(setRecent);
-      });
-  }, []);
+    recentRef.current = recent;
+  }, [recent]);
+  useGroupListReload<string[]>(
+    () => Promise.all([invoke<unknown>("list_groups"), recentRef.current ?? loadRecentDestinations()]),
+    (list, rec) => {
+      const held = recentRef.current ?? rec;
+      setGroups(list);
+      setGroupsLoaded(true);
+      setRecent((prev) => prev ?? rec);
+      const root = verifiedRootId(useActiveProject.getState().active);
+      const d = useNewJobDraft.getState();
+      const r = revalidateGroup(d, { ok: true, items: list }, draftDefaultInput(d, held, root));
+      if (r.changed) {
+        useNewJobDraft.setState(r.patch);
+        setDraftNotice(r.notice);
+      }
+    },
+    () => {
+      void loadRecentDestinations().then((rec) => setRecent((prev) => prev ?? rec));
+    },
+  );
   // The untouched picker holds the default, recomputed as its inputs change (a seed, a NEB
   // generate, a create that just recorded a last-used destination).
   useEffect(() => {

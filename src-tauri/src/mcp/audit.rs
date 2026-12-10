@@ -12,13 +12,17 @@
 //!   and its outcome row in its own transaction after the cancel core
 //!   ([`super::cancel::outcome_row_conn`]); `create_group`'s row in the transaction that inserts the
 //!   group ([`super::create_group::create_group_audited_conn`]). `wait_for_jobs` is a read: no row.
+//! - the organization writes' rows (B7 amendment, items 7 and 8; [`super::organize`]), each in the
+//!   change's transaction: one per moved job (`move_jobs`, F4), one per rename or re-parent, and one
+//!   `refused` row per policy refusal (a project renamed or moved, a move across projects).
 //!
 //! A call that ends before classification (for the M3b tools, before the pre-check or the insert) is
 //! not a disposition and has no row: a busy refusal, "MCP is shutting down", an argument error (an
 //! unknown job, group or parent included), `SQLITE_BUSY` at step A, or a failure of the memory
 //! preflight.
 //!
-//! **The columns.** `tool` (`create_job`, `cancel_job`, `create_group`), `args` (the call's bounded argument text, a JSON object;
+//! **The columns.** `tool` (`create_job`, `cancel_job`, `create_group`, `move_jobs`, `rename_group`,
+//! `move_group`), `args` (the call's bounded argument text, a JSON object;
 //! the v24 CHECK caps it at [`MCP_AUDIT_ARGS_MAX_CHARS`] characters), `disposition` (`refused`,
 //! `proposed`, `submitted`, or NULL for an outcome that is not a disposition), `reasons` (a JSON array
 //! of [`McpReason`], at most [`AUDIT_REASONS_MAX`] of them), `job_id`, `grant_id`.

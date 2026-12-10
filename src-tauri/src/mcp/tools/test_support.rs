@@ -328,15 +328,28 @@ pub fn largest_profiles(conn: &Connection) {
     }
 }
 
-/// The largest `list_groups` page (`groups_tests`): 300 groups with 36-character ids and
-/// 5,000-character names under one root.
+/// The largest `list_groups` page (`groups_tests`; B7 amendment, item 10): a project with a chain of
+/// 10 groups under it and 300 leaves under the chain's end, every id 36 characters and every name
+/// 5,000 control characters (6 serialised bytes each), so every leaf's `path` reaches the 360-byte
+/// cut and its `name` the 120-byte one. The chain is dated after the leaves, so the first pages are
+/// all leaves: the page cap, not the fixture, is what keeps a page under the result cap.
 pub fn largest_groups(conn: &Connection) {
-    let parent = id36("root");
-    // An explicit earlier time: `datetime('now')` has whole seconds, so the root could otherwise sort
-    // after a child created in the same second (`created_at, id`).
-    conn.execute("INSERT INTO groups (id, name, created_at) VALUES (?1, 'root', '2000-01-01 00:00:00')", [&parent]).unwrap();
-    for i in 0..300 {
-        conn.execute("INSERT INTO groups (id, name, parent_id) VALUES (?1, ?2, ?3)", params![id36(&format!("g{i}")), "N".repeat(5_000), parent])
+    let name = "\u{1}".repeat(5_000);
+    let mut parent: Option<String> = None;
+    for depth in 0..=10 {
+        let id = id36(&format!("c{depth}"));
+        conn.execute(
+            "INSERT INTO groups (id, name, parent_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, name, parent, format!("2999-01-01 00:00:{depth:02}")],
+        )
+        .unwrap();
+        parent = Some(id);
+    }
+    for i in 0..LARGEST_GROUPS_LEAVES {
+        conn.execute("INSERT INTO groups (id, name, parent_id) VALUES (?1, ?2, ?3)", params![id36(&format!("g{i}")), name, parent])
             .unwrap();
     }
 }
+
+/// The leaves of [`largest_groups`] (its chain adds 11 groups).
+pub const LARGEST_GROUPS_LEAVES: usize = 300;

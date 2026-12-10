@@ -15754,3 +15754,232 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
 - **Next:** L1, the grammar and the resolvers (Rust, no schema, opus): `LineageRef`, the canonical `Display`,
   the F2 gate and fallback, the `Mode` resolver, the shared comparison helper, `SourceStamp` and `stamp_for`,
   and every §3 control. Then L2 → L3 → L4 → L5. New Job lineage stays with ADR-029.
+
+## [2026-12-10] feat | ADR-030 U4 A1 — list_groups paths and filters, create_group requires a parent, create_job reports its group
+- **What** (ADR-027's B7 amendment, items 2, 3, 10, and the A1 parts of 11, 13 and 14; uncommitted, implementer A1):
+  - **`mcp/group_tree.rs`** (new, pure). `GroupIndex` over one `list_groups_conn` read:
+    - the chain walk root → group, bounded by the group count; a dangling parent or a cycle is
+      `TreeError` "group hierarchy is corrupt", never a path;
+    - `project_id`, and `path_text` (joined by `" › "`, `clip` to 360 bytes), `child_count`;
+    - the F3 port of `matchesPathQuery`: `search_form` = NFKC + lower case, ordered tokens, greedy.
+    - `unicode-normalization` is declared only: it is already in the graph, 0.1.26 via `rmcp` (`cargo tree -i`).
+  - **`list_groups`** (`tools/groups.rs`; signature now `list_groups(conn, &GroupsQuery)`):
+    - each row gains `project_id`, `path` and `path_truncated`;
+    - new filters `project` (a project's id; a non-root is refused naming its root; an unknown id is refused) and
+      `path_contains` (≤ 200 characters), both ANDed before paging;
+    - `GROUPS_MAX` goes 100 → 50 (a larger `limit` is clamped and `limit` says so);
+    - a corrupt hierarchy is an internal error for the whole call.
+    - The new description is 604 bytes; the schema gains `project` (1–64) and `path_contains` (≤ 200), and `limit` is 1–50.
+  - **`create_group`**:
+    - `parent_id: String` is required. Omitted, it is serde's "missing field `parent_id`" (no read, no row, no emit).
+    - An empty one is refused with `PARENT_ID_EMPTY`; the description changed (item 11).
+    - The transaction reads the root ids first and runs `check_roots_unchanged` just before the commit; a change
+      is an internal error and a rollback. `root_ids_conn` and `check_roots_unchanged` are `pub(crate)` for A2.
+  - **`create_job`**:
+    - `steps::check_stored_group` runs in step A's `insert` closure right after the `UPDATE`. The stored
+      `group_id` must equal the argument (`None` ↔ NULL), else an internal error and step A rolls back before
+      any charge.
+    - After step A's commit, under the same lock, `stored_group_report` (over `group_place_conn`) adds
+      `group_id`, `group_path`, `group_path_truncated`, `group_subgroup_count` and `group_path_error` to the
+      result (flattened; absent for REFUSED, null when ungrouped). It is infallible and `catch_unwind`-wrapped:
+      a failure is `group_path_error` (≤ 600 bytes), never a tool error.
+  - **No filesystem**: `grep std::fs|job_dir` over the new files and the added lines of the changed non-test
+    files finds nothing.
+- **Tests.** `cargo test --lib mcp::`: 512 passed, 0 failed, 0 ignored. Full `cargo test --lib`: 1684 passed,
+  0 failed, 33 ignored (`-j 2 --test-threads=2`). 17 tests are new:
+  - `group_tree_tests` (6): parity with `destination.test.ts` for `formatGroupPath` on the depth-4 `sol`,
+    `projectRootOf`/`childCount`, `matchesPathQuery`'s 11 cases plus `k+`/`dmf)n`/NFD↔NFC `й`, and the
+    `searchGroupsByPath` sets; also the corrupt refusals and the 360-byte cut.
+  - `groups_tests` (+4): project/path, the `project` filter, `path_contains` before paging, corrupt refuses.
+  - `create_group_tests` (+1), `m3b_tools_tests` (+1), `step_a_tests` (+1), `create_job_tests` (+4).
+  - Existing tests that made top-level groups through `create_group` now seed a project by SQL. The largest
+    `list_groups` fixture became a depth-10 chain of 5,000-control-character names with 300 leaves.
+- **Negative controls** (each applied by a scripted literal edit, the tests run, the file restored and checked
+  byte-identical):
+  - `ctl:parent_required`: the tool's `parent_id` is `Option<String>` + `unwrap_or_default()` →
+    `create_group_without_a_parent_is_refused_before_anything_is_read` red: "[ctl:parent_required] `parent_id`
+    is empty: … are Anton's" (no missing-field error). A full revert to an optional parent would also meet the
+    root-set tripwire (a new root changes the root set); that is reasoned, not run.
+  - `ctl:root_set`: `check_roots_unchanged` dropped → `a_changed_set_of_projects_rolls_create_group_back` red
+    ("the root-set post-condition did not fire: Ok(…)") and `create_group_announces_nothing_for_a_refused_or_failed_insert`
+    red ("[ctl:root_set] {…"doomed"…}"). The seam is a trigger that nulls `k`'s parent on the insert.
+  - `PARENT-EMPTY`: the empty check dropped → `the_bounds_refuse_before_anything_is_written` red
+    (left "group  does not exist", right `PARENT_ID_EMPTY`).
+  - `ctl:nfkc`: `search_form` without `.nfkc()` → `path_query_parity_with_the_ts_fixtures` red
+    ("[ctl:nfkc] 'k+' finds K⁺") and `path_contains_filters_by_ordered_tokens_before_paging` red (left `[]`).
+  - `ctl:groups_cap`: `GROUPS_MAX` back to 100 → `the_largest_list_groups_page_fits_under_the_cap` red
+    (`TooLarge { bytes: 72671, cap: 40000 }`).
+  - `ctl:stored_group`: `check_stored_group` dropped → `a_job_filed_elsewhere_rolls_step_a_back` red
+    ("[ctl:stored_group] submitted: Ok(Charged …)"). The seam is a trigger that stamps `g2` after the `UPDATE`;
+    it also covers the PROPOSED and ungrouped paths.
+  - `ctl:stored_report`: report the argument (`group_id: args.group_id.clone()`) → `the_reported_group_is_the_stored_one`
+    red (left `Some("leaf")`, right `Some("other")`). The seam is a trigger on step A's audit row that refiles
+    the job after the check.
+  - `ctl:report_not_stop`: propagate `group_path_error` out of `decide` → `a_failing_group_read_never_stops_the_job`
+    red ("Refused(\"internal error: group hierarchy is corrupt: … (a cycle)\")").
+  - `ctl:report_cap`: `path_text` without `clip` → `the_largest_group_report_stays_under_the_cap` red
+    ("create_job's result is 330544 bytes, over the cap of 40000").
+- **Audit grep** (item 3, on a copy of `orcastudio.db.bak-2026-12-10-pre-u3`): of 116 `create_group` rows,
+  **5** have `"parent_id":null`. Two are live-check groups (rows 10, 14). **Three are sultone stage roots made
+  by the agent**: row 17 "Сультони · Етап 1 · мінімуми Дікмана", row 687 "… Етап 2 · TS основного шляху" and
+  row 757 "… Етап 4 · K⁺ і розчинник". This contradicts the amendment's "the sultone run created its roots by
+  hand", so it is flagged for Anton. A research agent that makes top-level groups now gets the missing-field
+  error. The research folder's prompts are not in this repo and were not checked.
+- **Wiki:** `modules/mcp-server.md`, present tense: the files table (`group_tree.rs`), step A's group
+  post-condition, the `create_job` result fields, `create_group`'s required parent and root-set check, the
+  `list_groups` paragraph, the caps and registration rows, and a note that `move_jobs`, `rename_group` and
+  `move_group` land in A2.
+- **Next:** verifier CODE, then A2: `move_jobs`, `rename_group`, `move_group`, `TOOL_KINDS` ×22, descriptions
+  and `INSTRUCTIONS`, and their `groups:changed` emits.
+
+## [2026-12-10] feat | ADR-030 U4 A2 — move_jobs, rename_group, move_group (MCP organization writes)
+- **Anton's decision (2026-12-10)** on the A1 audit grep. 5 of the 116 `create_group` rows have
+  `"parent_id":null`: 3 are sultone stage roots the agent made (rows 17, 687, 757) and 2 are live-check
+  groups. This refutes item 3's premise that the roots were made by hand. Anton confirmed that projects stay
+  his: `create_group` keeps requiring `parent_id`, an agent files a new stage under an existing project, and
+  Anton creates projects in the UI. A dated note was added under the B7 amendment's item 3; the item itself
+  is not rewritten.
+- **What** (B7 amendment items 4–9 Rust side, 11–14; uncommitted, implementer A2):
+  - **`mcp/organize.rs`** (new) holds `run_move_jobs`, `run_rename_group` and `run_move_group`. Each is one
+    `BEGIN IMMEDIATE` over the app's cores (`move_job_conn`, `rename_group_conn`, `move_group_conn`, now
+    `pub(crate)`; the Tauri commands are unchanged).
+    - Policy refusals (a project renamed or moved, F2 across projects) return `{outcome: "refused", reasons,
+      reasons_count}` and commit exactly one `refused` row (`job_id` NULL, `args` the whole call).
+    - Argument errors, internal errors and `unchanged` write nothing.
+    - Each change row goes in the change's transaction: one per moved job (F4), one per rename or re-parent.
+    - Post-conditions run before the commit: the re-read of the jobs / the name / the parent, the project
+      kept, the root set (`check_roots_unchanged`), and the result cap.
+    - The missing-id message gives the count first and at most 5 ids, each cut to 40 bytes.
+    - `move_group`'s cycle check is in the MCP layer, as an argument error.
+    - F1: any origin.
+  - **`server/organize_tools.rs`** (new) holds the three shells and the item-11 descriptions word for word
+    (`move_jobs`' is 783 bytes).
+    - `MoveJobsToolArgs.group_id` is `Option<Option<String>>` with `deserialize_with = "present"`, plus a
+      struct-level schemars `transform`: `required` and `type: ["string","null"]`.
+    - `groups:changed` is emitted once per `moved`/`renamed` call, after the commit and the lock.
+  - **Counts and parity.** `TOOL_KINDS` has 22 rows (`READ_TOOL_COUNT` stays 16); `INSTRUCTIONS` names the
+    three tools; the reads parity test and the service tool list are corrected; the docs say 22 tools.
+  - **A1 LOWs.**
+    - LOW-1: an explicit null parent is "invalid type: null".
+    - LOW-2: the caps-table row is fixed.
+    - LOW-3: U+0085 is named. Measured: `node` `/\s/` matches FEFF but not NEL; `rustc` `split_whitespace`
+      splits NEL but not FEFF.
+    - LOW-4: `report_after_panic` re-reads the stored `group_id`, with a new test.
+  - **No filesystem**: `grep std::fs|fs::|job_dir` over `organize.rs` and `organize_tools.rs` finds nothing.
+- **Tests.** `cargo test --lib mcp::`: 536 passed, 0 failed, 0 ignored. Full `cargo test --lib`: 1708 passed,
+  0 failed, 33 ignored (`-j 2 --test-threads=2`). New: `organize_tests` (19), `organize_tools_tests` (4),
+  `create_job_tests::a_panicked_group_read_keeps_the_stored_group_id`. The `served` fixture in
+  `m3b_tools_tests` is `pub(super)` for reuse.
+- **Negative controls.** Each is a scripted literal edit; the file is restored and checked byte-identical.
+  The specs are `a01`…`a16` plus `a10b/c` and `a11b/c` with `control.py` in the session scratchpad.
+  - `ctl:f2`: drop `move_jobs`' project check → `a_move_across_projects_is_refused_with_one_row` red:
+    "not refused: Ok(Moved { … moved: [j0, j99] …".
+  - `ctl:policy_row`: `refuse_with_row` returns a tool error → 4 tests red. Among them:
+    "not refused: Err(Refused(\"j99 is in project p; …\"))", and the emit test's refused-row count
+    (left 0, right 2).
+  - `ctl:all_or_nothing`: `COMMIT; BEGIN IMMEDIATE` after each move → `a_failure_at_the_hundredth_job_moves_none`
+    red: left `(99, 99)` (moved, rows), right `(0, 0)`.
+  - `ctl:move_reread`: the re-read skipped → `a_skipped_move_fails_the_re_read` red: "Ok(Moved { … j2 … })".
+  - `ctl:rename_root`: the project check dropped → `a_project_is_not_renamed` red:
+    "Renamed { group_id: \"p\", name: \"mine now\" … }".
+  - `ctl:rename_reread`: the name re-read dropped → `a_rename_stored_otherwise_rolls_back` red:
+    "Ok(Renamed { … path: \"Сультони ›  Етап 5 \" })".
+  - `ctl:move_group_f2`: the project check dropped → red: "Err(App(Internal(\"move_group: group a left
+    project p …\")))". The project post-condition is the second line.
+  - `ctl:cycle`: the MCP-layer cycle check dropped → red: "Err(App(Backend(\"cannot move a group under its
+    own descendant …\")))".
+  - `ctl:move_group_reread`: the parent re-read dropped → red: "Ok(Moved { … path: \"Сультони › 03 TS\" })"
+    (the job is under `p`, not `b`).
+  - `ctl:org_root_set`: `check_roots_unchanged` dropped → red at each leg, separately: "move_jobs: Ok(\"\")",
+    "rename_group: Ok(\"\")", "move_group: Ok(\"\")".
+  - `ctl:org_row_in_tx`: the change row's audit error ignored → red at each leg: "move_jobs / rename_group /
+    move_group: Ok(\"\")".
+  - `ctl:schema_required`: the transform dropped → `the_organization_writes_are_listed_with_their_schemas`
+    red: `group_id` is not in `required`.
+  - `ctl:omitted_vs_null`: a plain `Option<String>` → red: the omitted call answered `{"outcome":"moved",
+    "group_id":null,…}`.
+  - `ctl:org_emit`: emit on every `Ok` → red: the F2-refused call was announced (`GroupsSeen { lock_free:
+    true, … all_audit_committed: 1 }`).
+  - `TOOL_KINDS` parity: a row renamed to `move_groups` → `the_read_write_table_is_the_services_tool_list` red.
+  - Registration: the router dropped from the service → `[ctl:registered]` and the organize listing are red.
+- **Wiki.**
+  - `modules/mcp-server.md`, present tense: a new "The organization writes" section; files rows; 22 tools; the
+    read count's six writes; the audit rows and what is audited; `groups:changed` redefined; the LOWs.
+  - ADR-027 B7 item 3 gets its dated note.
+  - Code docs: `audit.rs`, `wiring::GROUPS_CHANGED`, `StatusEmit::groups_changed`, `commands/groups.rs`.
+- **Next:** verifier CODE, then U4 Part B: the frontend listeners of item 9, then Anton's live gate.
+
+## [2026-12-10] feat | ADR-030 U4 Part B — every group picker re-reads on groups:changed
+
+ADR-027 B7 amendment item 9, the frontend side: `groups:changed` now means "groups or job membership
+changed: re-read groups (and jobs, where shown)", and every view that holds a group list re-reads on it.
+Uncommitted; on top of U4 A1+A2 (verified PASS WITH FINDINGS at tree `2e3bcc1`).
+
+- **One shared helper, `src/groups/group-list-reload.ts`.** `createGroupListReader({ read, apply, failed })`
+  is the pure core: the active-project token is taken before `read()` asks, every answer goes to
+  `revalidate` (`{ ok: false }` for a failure or a non-list), only the latest load reaches `apply` (a
+  generation counter), a failure never calls `apply` (the previous list stays — ADR-026 item 9), and nothing
+  is asked or applied after `dispose()`. `useGroupListReload(read, apply, failed?, bridge)` subscribes it to
+  `groups:changed` for the component's life ("listen first, then ask"; a failed registration is logged and
+  the list read anyway) and disposes both on unmount.
+- **`useGroupPicker`** (the Connectivity, Scan profile, 2D surface, NEB band panels and Job detail's re-opt)
+  reads its list through it: the closed picker's path follows a rename or a move; the pick (an id) is kept;
+  no revalidation (the agent deletes no group). Today's `setGroups([])` on error is gone.
+- **New Job's group load** reads through it: `revalidateGroup` runs on every new list; a failed re-read
+  keeps the list and the untouched default (today's `setGroups([])` on error is gone). The last-used
+  destinations are read with the first list only — a re-read keeps the held ones (`recentRef`), so a
+  re-read in flight across New Job's own create cannot put back the list from before it.
+- **Jobs and Molecules** already re-read on the event inside their own `load()` (jobs/molecules + groups +
+  `group_direct_counts`, a generation counter, a rejection that skips every `set…`): confirmed with tests,
+  code unchanged. The project sidebar follows from the hosts' reload. Nothing writes
+  `recent_group_destinations` on an agent change.
+- **Verifier LOWs on A1+A2.** LOW-1: `refuse_with_row` now runs `check_roots_unchanged` before the
+  refusal's commit (takes the start's `roots`), so "every write transaction" holds; new test
+  `a_changed_set_of_projects_rolls_a_refusal_back_too` (a TEMP TRIGGER on `mcp_audit` inserts nulls `c`'s
+  parent; each of the four refusal sites → internal error, no row, `c` still under `q`); module page
+  reworded. LOW-2: the "fourteen read tools" doc moved back onto `READ_TOOLS`, `ORGANIZE_TOOLS` has its own.
+  LOW-3: the parity test's doc says six writes, 22 tools.
+- **Tests.** New: `group-list-reload.test.ts` (6), `useGroupPicker.groups-changed.test.tsx` (5, a spawn-site
+  harness rendering the real `<GroupPicker>`), `NewJobScreen.groups-changed.test.tsx` (8),
+  `JobsScreen.groups-changed.test.tsx` (4, incl. the sidebar); `MoleculesScreen.groups.test.tsx` +3 (the
+  sidebar, a failed re-read, out of order). Rust: `organize_tests` +1.
+  Counts: `tsc --noEmit` 0 errors; vitest 141 files / 2054 tests; `cargo test --lib mcp::` 537 passed;
+  `cargo test --lib` 1709 passed, 33 ignored.
+- **Negative controls** (each a literal edit, run, restored and checked byte-identical):
+  - C1a picker subscription removed (a stable no-op bridge passed to `useGroupListReload`) → 5/5 red in
+    `useGroupPicker.groups-changed.test.tsx`, e.g. the path stays "Alpha › Step 1".
+  - C1b New Job subscription removed (same) → 6/8 red, e.g. "a group the agent renamed or moved: the picker
+    and the Create line follow".
+  - C2a core: `apply([])` on failure → "a failed read keeps the previous list" red.
+  - C2b picker: `failed = () => setGroups([])` → red: Expected "Alpha › Step 1", Received "A1 — group not found".
+  - C2c New Job: `setGroups([])` on failure → red: Expected "Project › Step 1", Received "No group" (the
+    untouched default recomputed over an empty list).
+  - C3 latest-wins guard dropped (`current = !disposed`) → 4 red across the three files: "Alpha old › Step 1"
+    / "Project old › Step 1" received; the core's late failure reported (`[Error: late]`).
+  - C4a no `sub.dispose()` in the hook's cleanup → both unmount tests red (`unlistened` false).
+  - C4b reader `dispose` a no-op → red: `['Z']` applied after dispose.
+  - C5a Jobs: the `groups:changed` handler in `subscribeJobsReload` a no-op → 4/4 red, the sidebar: expected
+    null to be 'Alpha'. C5b Molecules: same → 5 red.
+  - C6a/b Jobs/Molecules `setGroups([])` in the `list_groups` catch → the failed re-read test red ("Unable to
+    find … name \"Alpha\"").
+  - C7a/b Jobs/Molecules `gen !== loadGen.current` guard dropped → the out-of-order test red ("Alpha old"
+    shown).
+  - C8 New Job apply calls `rememberDestination` → "records nothing as last-used" red.
+  - C9 New Job re-reads and sets the recents on every read → red: Expected "Project › Step 1", Received "Other".
+  - `ctl:org_root_set_refusal`: `check_roots_unchanged` dropped from `refuse_with_row` → red:
+    "[ctl:org_root_set_refusal] move_jobs across projects: Ok(\"\")".
+- **Wiki.** `modules/groups-ui.md` (a new "The pickers' `groups:changed` re-read" section; who listens,
+  failure keeps the list, latest wins; files), `modules/frontend.md` (who listens; New Job's re-validation),
+  `modules/mcp-server.md` (item 9's UI side landed; LOW-1 wording).
+- **Live-gate checklist (Anton).** With MCP on and an agent session connected, open New Job (a touched and an
+  untouched destination), a spawn panel (e.g. Scan profile's Refine picker or Job detail's re-opt), Jobs and
+  Molecules, then have the agent:
+  1. `rename_group` the group shown in New Job's picker → the closed picker and "Will be created in" show the
+     new name without a click; the pick is the same group.
+  2. `move_group` that group under another group of the same project → New Job's and the spawn picker's paths
+     show the new parent; the Jobs and Molecules sidebars show it under the new parent without a click.
+  3. `move_jobs` a job into another group while Jobs shows the old group selected → the job leaves the view;
+     selecting the new group shows it; a delete confirmation's counts match.
+  4. A refused call (rename a project) → nothing re-renders, nothing changes.
+  5. Settings → `recent_group_destinations` unchanged by the agent's moves.
+- **Next:** verifier CODE → Anton's live gate → commit.

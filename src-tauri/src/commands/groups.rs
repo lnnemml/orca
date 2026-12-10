@@ -105,8 +105,9 @@ pub(crate) fn list_groups_conn(conn: &Connection) -> Result<Vec<Group>, AppError
     Ok(groups)
 }
 
-/// Rename a group; [`AppError::NotFound`] if absent. Returns the updated group.
-fn rename_group_conn(conn: &Connection, id: &str, name: &str) -> Result<Group, AppError> {
+/// Rename a group; [`AppError::NotFound`] if absent. Returns the updated group. `pub(crate)` for
+/// MCP's `rename_group` (`mcp::organize`), which runs it inside its audited transaction.
+pub(crate) fn rename_group_conn(conn: &Connection, id: &str, name: &str) -> Result<Group, AppError> {
     if !group_exists(conn, id)? {
         return Err(AppError::NotFound(format!("group {id}")));
     }
@@ -117,8 +118,9 @@ fn rename_group_conn(conn: &Connection, id: &str, name: &str) -> Result<Group, A
 /// Move a group under a new parent (`None` = to root). **Cycle guard (RISK 1):**
 /// refuses a self-parent or a descendant-parent so a node can never become its own
 /// ancestor. The check walks UP the new parent's chain, bounded by the group count
-/// so a pre-existing corrupt cycle can't hang it either.
-fn move_group_conn(
+/// so a pre-existing corrupt cycle can't hang it either. `pub(crate)` for MCP's `move_group`
+/// (`mcp::organize`), which checks the cycle itself first and keeps this guard as a second line.
+pub(crate) fn move_group_conn(
     conn: &Connection,
     id: &str,
     new_parent_id: Option<&str>,
@@ -173,8 +175,9 @@ fn move_group_conn(
 
 /// Move a job into a group (`None` = ungroup / to root). Job and (if `Some`) the
 /// target group must exist ([`AppError::NotFound`] else). One-row `UPDATE` — NO
-/// filesystem op (the job keeps its `job_dir`, ADR-019 Decision 0).
-fn move_job_conn(
+/// filesystem op (the job keeps its `job_dir`, ADR-019 Decision 0). `pub(crate)` for MCP's
+/// `move_jobs` (`mcp::organize`), which runs it per job inside one audited transaction.
+pub(crate) fn move_job_conn(
     conn: &Connection,
     job_id: &str,
     group_id: Option<&str>,

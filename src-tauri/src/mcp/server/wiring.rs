@@ -182,8 +182,9 @@ impl SmilesTo3d for AppSmiles {
 /// (`local_backend::emit_status`), and the payload-free `groups:changed` ([`GROUPS_CHANGED`]).
 pub struct AppEmit(pub AppHandle);
 
-/// The event `create_group` emits once its group is committed. It carries no payload: the Jobs screen
-/// reloads `list_groups`, the same read it runs on mount.
+/// "The organization changed" (B7 amendment, item 9): `create_group`, `move_jobs`, `rename_group` and
+/// `move_group` emit it once their change is committed. It carries no payload: a listener re-reads
+/// `list_groups` (and the jobs, where shown).
 pub const GROUPS_CHANGED: &str = "groups:changed";
 
 impl StatusEmit for AppEmit {

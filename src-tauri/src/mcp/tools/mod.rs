@@ -15,7 +15,7 @@
 //! | `search_manual` | [`manual::search_manual`] | `manual::index::search_manual` |
 //! | `list_run_targets` | [`targets::list_run_targets`] | `list_server_profiles_conn`, `RunTargetStatus::of` |
 //! | `memory_estimate` | [`memory::memory_estimate`] | `mcp_maxcore`, `memory_estimate_with` |
-//! | `list_groups` | [`groups::list_groups`] | `list_groups_conn`, paged |
+//! | `list_groups` | [`groups::list_groups`] | `list_groups_conn`, `mcp::group_tree` (project, path, path search), paged |
 //! | `wait_for_jobs` | [`wait::wait_for_jobs`] (async; M3b, registered by `server::m3b_tools`) | a DB re-read per tick ([`wait::read_statuses_conn`]) |
 //! | `compare_geometry` | [`compare::compare_geometry`] | `resolve_db_conn` (no whole-source cap), [`superpose`], `measure_atoms`, `perception_radius_angstrom` |
 //! | `get_mode` | [`mode::mode_job_conn`], [`mode::hess_masses`], [`mode::get_mode_of`] | `read_job_results`, `HessFile::masses_for`, [`superpose`] |
@@ -25,7 +25,9 @@
 //! The changed rows (W1-M): `get_results` lists [`mode::imaginary_mode_indices`]; `list_groups` filters by
 //! name; `read_output`'s search window starts at its offset; `create_job.target` and
 //! `memory_estimate.target` go through [`targets::resolve_target_conn`]; `get_grant`'s RFC 3339 view is
-//! `commands::mcp::current_grant_for_mcp_conn` over the time helpers in `mcp::grant`.
+//! `commands::mcp::current_grant_for_mcp_conn` over the time helpers in `mcp::grant`. B7 amendment,
+//! item 10: `list_groups` serves each group's `project_id` and `path`, filters by `project` and
+//! `path_contains`, and pages at 50.
 //!
 //! **Units (rule #11).** Every number a tool returns names its unit in its field name: `_eh`,
 //! `_ang`, `_deg`, `_cm1`, `_km_mol`, `_kcal_mol`, `_k`, `_s`, `_mib`, `_kib`, `_bytes`. A count ends in

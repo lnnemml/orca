@@ -30,8 +30,8 @@ fn tools(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
 
 /// Control PARITY (item 8: "the read/write table diverging from the tool list"): every tool the
 /// service lists is classified, and the table names no tool the service lacks. Decision 7's kinds
-/// and the W1-M amendment's: sixteen reads (the fifteen read tools, `get_grant` among them, plus
-/// `wait_for_jobs`) and three writes. NEGATIVE CONTROL (`ctl:tool_kinds_missing`): `get_mode` left out
+/// and the W1-M and B7 amendments': sixteen reads (the fifteen read tools, `get_grant` among them,
+/// plus `wait_for_jobs`) and six writes — 22 tools. NEGATIVE CONTROL (`ctl:tool_kinds_missing`): `get_mode` left out
 /// of `TOOL_KINDS` → red.
 #[test]
 fn the_read_write_table_is_the_services_tool_list() {
@@ -55,7 +55,12 @@ fn the_read_write_table_is_the_services_tool_list() {
         assert!(reads.contains(&w1m), "PARITY: {w1m} is a read");
     }
     assert_eq!(reads, TOOL_KINDS[..READ_TOOL_COUNT].iter().map(|(n, _)| *n).collect::<Vec<_>>(), "PARITY: the reads come first");
-    assert_eq!(writes, ["create_job", "cancel_job", "create_group"], "PARITY: decision 7's three writes");
+    assert_eq!(
+        writes,
+        ["create_job", "cancel_job", "create_group", "move_jobs", "rename_group", "move_group"],
+        "PARITY: decision 7's three writes and the B7 amendment's three"
+    );
+    assert_eq!(TOOL_KINDS.len(), 22, "PARITY: twenty-two tools");
     assert!(reads.contains(&"get_grant") && reads.contains(&"wait_for_jobs"), "PARITY: {reads:?}");
 }
 
@@ -245,7 +250,8 @@ fn the_count_takes_admitted_reads_only() {
 
     c.call(4, "no_such_tool", json!({}));
     assert!(c.response(4).expect("an answer to an unknown tool").get("error").is_some());
-    let (text, is_error) = c.call_and_wait(5, "create_group", json!({ "name": "reads" }));
+    s.db.lock().unwrap().execute("INSERT INTO groups (id, name) VALUES ('p', 'study')", []).unwrap();
+    let (text, is_error) = c.call_and_wait(5, "create_group", json!({ "name": "reads", "parent_id": "p" }));
     assert!(!is_error, "{text}");
     assert_eq!(s.only_entry().reads, 2, "E2E-NOT: an unknown or write tool counted");
 

@@ -40,7 +40,7 @@ pub enum ToolKind {
 
 /// Every tool the service lists, classified (decision 7; the W1-M amendment adds four reads). The read
 /// tools come first, in the order of [`ReadCounts`]'s per-tool counters.
-pub const TOOL_KINDS: [(&str, ToolKind); 19] = [
+pub const TOOL_KINDS: [(&str, ToolKind); 22] = [
     ("get_grant", ToolKind::Read),
     ("list_jobs", ToolKind::Read),
     ("get_job", ToolKind::Read),
@@ -53,7 +53,8 @@ pub const TOOL_KINDS: [(&str, ToolKind); 19] = [
     ("memory_estimate", ToolKind::Read),
     ("list_groups", ToolKind::Read),
     ("wait_for_jobs", ToolKind::Read),
-    // ADR-027 W1-M amendment: four reads, in the read slots (sixteen reads, nineteen tools).
+    // ADR-027 W1-M amendment: four reads, in the read slots. Sixteen reads, twenty-two tools with the
+    // B7 amendment's three writes (`move_jobs`, `rename_group`, `move_group`).
     ("compare_geometry", ToolKind::Read),
     ("get_mode", ToolKind::Read),
     ("list_molecules", ToolKind::Read),
@@ -61,6 +62,9 @@ pub const TOOL_KINDS: [(&str, ToolKind); 19] = [
     ("create_job", ToolKind::Write),
     ("cancel_job", ToolKind::Write),
     ("create_group", ToolKind::Write),
+    ("move_jobs", ToolKind::Write),
+    ("rename_group", ToolKind::Write),
+    ("move_group", ToolKind::Write),
 ];
 
 /// How many read tools [`TOOL_KINDS`] lists (its first entries).
