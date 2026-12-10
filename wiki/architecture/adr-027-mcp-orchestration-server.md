@@ -2451,3 +2451,21 @@ carries a pointer here on acceptance):
     `wiki/index.md`'s ADR-027 line names the amendment; ROADMAP's wave-2 line notes it.
     `wiki/modules/mcp-server.md` is updated by U4 when the code lands (present tense, the current
     state), not now.
+
+## Amendment (2026-12-10) — ADR-031: 2D scan frames and the lineage fields (pointer)
+
+Decided in [ADR-031](adr-031-geometry-lineage.md) §9. Accepted 2026-12-10. This section names the two changes;
+the decision-4 and read-tool text above changes when each one lands.
+
+1. **2D scan frames (ADR-031 F2, unit L1).**
+   - `job:<id>/scan:<k>` also resolves a point of a 2D relaxed surface, from `read_scan_surface`, point
+     `k+1`. This applies only when the `.dat` has exactly three columns, so a 1D scan with no stored profile
+     stays refused.
+   - `create_job`, `get_geometry`, `measure` and `compare_geometry` gain it alike.
+   - The classification is unchanged (`ScanFrame`, `converged: None`). The syntax is unchanged.
+   - `SourceRef::parse` does not accept ADR-031's lineage-only `mode:` kind.
+2. **Lineage fields (ADR-031 F4, unit L5).**
+   - `get_job` and `list_jobs` return `source_ref` and `source_note`, as nullable strings, clipped per row
+     and passed through `guard.text`.
+   - `create_job` stamps `source_ref` in step A. It writes `source_job_id` only if the source job still
+     exists in step A's transaction.
