@@ -15681,3 +15681,20 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
 - **Live gate adds:** "(mixed)" in the bulk picker and that Enter does nothing until ↓ (WebKitGTK keyboard);
   "Move selected (N, K hidden)…"; Refresh; Save to Library disabled for a moment on first open.
 - **Next:** verifier CODE re-check → Anton's live gate → commit.
+
+## [2026-12-10] milestone | ADR-030 U3 live gate passed; committed `3c5ea7e`
+- Anton's live gate in WebKitGTK (2026-12-10): "Все працює" — the real DB migrated v25 → v26 at first launch
+  (backup `orcastudio.db.bak-2026-12-10-pre-u3`), the Molecules two-pane screen with the shared sidebar and project
+  switcher, bulk "Move selected…" (mixed → no active row; "K hidden"), per-row Move…, Refresh, the Add Molecule /
+  import destination, New Job "Save to Library" with its banner path, the molecule-seed suggestion, the delete
+  dialogs naming jobs and molecules on both screens.
+- Verifier CODE: Part A PASS WITH FINDINGS (4 LOW); A+B round 1 PASS WITH FINDINGS (1 MED: a mixed bulk move
+  committed by a reflex Enter — Anton chose "no active row", Clarifications at U3 item 7; 5 LOW — fixed); round 2
+  PASS WITH FINDINGS (3 LOW) at tree `e3dea95`; committed with the tree-hash binding (`HEAD^{tree}` = `e3dea95`).
+- **Carried** (LOW, round 2): (A) the handler-level `destinationReady` guards of "Save to Library" and Add
+  Molecule have no test of their own (the disabled button is tested); (B) the U3 Part B fix entry's count reads
+  "2028 passed" — the run was 2026 passed + 2 skipped; (C) if New Job's `list_groups` fails, "Save to Library" stays
+  disabled with no reason and no retry short of leaving the screen.
+- **Next:** U4 — MCP B7 (the ADR-027 amendment is accepted on branch `claude/heuristic-gates-976cf5`, not yet in
+  `main`); ADR-031 (lineage) is accepted on `claude/zen-easley-e1ee2b`, not yet in `main` — both branches append to
+  `wiki/log.md` and `ROADMAP.md`, so merging them conflicts trivially with these entries.
