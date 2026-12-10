@@ -258,7 +258,10 @@ multiplicity, so the ADR-027 invariants hold. The amendment will:
 - extend the reads: `list_groups` returns each group's `path` and accepts `project` (a root id) and
   `path_contains`; `CreateJobResult` gains the stored group's path.
 
-The amendment goes through verifier DESIGN on its own.
+The amendment goes through verifier DESIGN on its own. *(Written and accepted 2026-12-10: ADR-027's
+[B7 amendment](adr-027-mcp-orchestration-server.md) — forks F1 any job origin, F2 no move across
+projects in one call, F3 the §2.2 search rule in Rust, F4 one audit row per moved job, F5 the two-call
+route named, F6 every picker re-reads on `groups:changed`; the agent does not rename a project.)*
 
 ## Units
 

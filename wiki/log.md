@@ -15698,3 +15698,29 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
 - **Next:** U4 — MCP B7 (the ADR-027 amendment is accepted on branch `claude/heuristic-gates-976cf5`, not yet in
   `main`); ADR-031 (lineage) is accepted on `claude/zen-easley-e1ee2b`, not yet in `main` — both branches append to
   `wiki/log.md` and `ROADMAP.md`, so merging them conflicts trivially with these entries.
+
+## [2026-12-10] decision | ADR-027 B7 amendment accepted — MCP organization writes (ADR-030 §7)
+- Design only, in a worktree, in parallel with U2 (no code, no test runs). Scope: ADR-030 §7. Anchors at
+  `ef33e27`: `commands/groups.rs` cores (`move_job_conn`, `rename_group_conn`, `move_group_conn`),
+  `mcp/create_group.rs`, `server/m3b_tools.rs`, `server/reads.rs` `TOOL_KINDS`, `tools/groups.rs`,
+  `create_job.rs`/`steps.rs`, `src/groups/destination.ts`, `useGroupPicker.ts`, `NewJobScreen.tsx`.
+- New writes `move_jobs` (1–100 ids → one group or `null`, all or nothing, one audit row per moved job with its
+  previous group), `rename_group`, `move_group` (cycle check in the MCP layer); policy refusals are an
+  `outcome: "refused"` result with one `refused` row; `unchanged` writes nothing and emits nothing. Projects
+  stay Anton's: `create_group` requires `parent_id` (a behaviour change), `move_group` neither makes nor moves
+  a root, `rename_group` refuses a root, no `delete_group`; a root-set post-condition in every write.
+  `list_groups` gains `project_id`, `path` (clip 360 B), `project`, `path_contains`; its page 100 → 50 (the
+  path would overflow the 40,000-byte cap at 100). `create_job`'s result gains the stored group's path; the
+  group post-condition moves inside step A. `groups:changed` now means "the organization changed": every group
+  picker re-reads on it, keeping the old list on a failed re-read. 22 tools, still 16 reads.
+- Forks (Anton, each the orchestrator's lean): F1 any job origin may be moved; F2 no move across projects in
+  one call; F3 `path_contains` = ADR-030 §2.2's ordered-token NFKC rule, a Rust port with a parity test
+  (`unicode-normalization`, already transitive); F4 one audit row per moved job. After DESIGN r1: F5 the
+  two-call route across projects (A → null → B) is named, not blocked; F6 the pickers listen. Acceptance
+  confirmed the reading that the agent does not rename a project.
+- DESIGN: r1 PASS WITH FINDINGS (0 HIGH, 6 MED, 6 LOW, 1 INFO), r2 narrow PASS WITH FINDINGS (0 HIGH, 4 MED,
+  4 LOW); all applied.
+- Pointers added: ADR-027 decision 7, M3 items 1 and 3, M4 items 2 and 7, W1-M (count, item 7); ADR-030 §7;
+  ROADMAP wave 2; `wiki/index.md`. `modules/mcp-server.md` changes with U4's code, not now.
+- **Next:** ADR-030 U4 (after U2, U3): implementer Part A (the cores and their checks, item 14) → verifier
+  CODE → Part B (the tool shells, the picker listeners) → verifier CODE → Anton's live gate.
