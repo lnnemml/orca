@@ -479,6 +479,10 @@ stands in for it.
 *(Qualified by the W1-M amendment, 2026-12-06: four new read tools — `compare_geometry`,
 `get_mode`, `list_molecules`, `get_goat_ensemble` — and changed rows for `get_results`,
 `read_output`, `get_grant`, `list_groups` and `create_job`.)*
+*(Qualified by the B7 amendment, 2026-12-10: three new write tools — `move_jobs`, `rename_group`,
+`move_group` — and changed rows for `create_group` (`parent_id` required), `list_groups` (path,
+`project`, `path_contains`, page 50) and `create_job` (the stored group's path); a group's rename is
+now exposed.)*
 
 | tool | kind | reuses | notes |
 |---|---|---|---|
@@ -1310,7 +1314,8 @@ The decision text above stands, except where an item below says it replaces or q
            one-shot check. It reads any job, not only `mcp` ones.
          - **Bounds.** A group name is at most 200 characters and not empty after trimming, and it
            is stored trimmed. `known` has at most 50 entries, and each job id at most 64 bytes.
-         - **`create_group`.** An optional `parent_id` must exist. The insert and its NULL-disposition
+         - **`create_group`.** An optional `parent_id` must exist *(B7 amendment, 2026-12-10:
+           `parent_id` is required, item 3)*. The insert and its NULL-disposition
            row are one transaction, with no `grant_id`.
          - **The read count (decided by Anton, 2026-11-21).** Decision 9's per-connection in-memory
            read count is not built in M2b or M3b. It is built in M4, together with its display. Until
@@ -1357,7 +1362,8 @@ The decision text above stands, except where an item below says it replaces or q
      - the JavaScript argument spelling `invoke` expects (its default argument-name conversion).
 
      If any of them fails, stop and bring it to Anton. No other mechanism is added.
-3. **The audit scope (decided by Anton).**
+3. **The audit scope (decided by Anton).** *(B7 amendment, 2026-12-10, item 8: the organization
+   writes' rows and their policy refusals are added.)*
    - **What it records.** The audit log records **dispositions**, not tool errors:
      - each SUBMITTED, PROPOSED and REFUSED from the classifier;
      - step C's outcome (a refund to PROPOSED with its reason, or no refund with the job's state);
@@ -1415,7 +1421,8 @@ The code anchors are at `91daa94`.
    - **The deny rule.** Anton adds **this repository's** `.claude/settings.json` deny rule on
      `mcp__orcastudio__*` himself, before M5 ("Honest limits"; M0 amendment, item 8). It is not part
      of M4. The research folder is where Claude must be able to use the tools.
-2. **The read count (decided by Anton).** This carries out the M3 amendment's deferral (item 1) and
+2. **The read count (decided by Anton).** *(B7 amendment, 2026-12-10, item 12: twenty-two tools,
+   still sixteen reads.)* This carries out the M3 amendment's deferral (item 1) and
    adds a running total.
    - **What counts.** Every call `call_tool` admits, meaning after its permit is taken, to one of
      decision 7's twelve `read` tools *(sixteen since the W1-M amendment)*: the eleven read tools, `get_grant` among them, plus
@@ -1580,7 +1587,8 @@ The code anchors are at `91daa94`.
      `jobs`; a delete from outside `src-tauri/src`; a migration that deletes jobs by other means (a
      migration is reviewed as one). **False positive:** the dot folding joins any `word . word`, so
      a prose string like "…delete from Settings. Jobs…" fails the pin (fail-safe); reword it.
-7. **The groups refresh (M4b).**
+7. **The groups refresh (M4b).** *(B7 amendment, 2026-12-10, item 9: four tools emit it, it means
+   "the organization changed", and every group picker re-reads on it.)*
    - **The event.** The MCP `create_group` tool emits a payload-free `groups:changed` after its
      commit, and only after a successful insert.
      - **The path.** The service has no `AppHandle`, so the event goes through the emit seam it
@@ -1873,7 +1881,7 @@ anchors are at `998fe20`. **What this qualifies** (each carries a pointer here o
   `get_goat_ensemble`) and five changed rows (`get_results`, `read_output`, `get_grant`,
   `list_groups`, `create_job`).
 - **The M4 amendment, item 2** ("decision 7's twelve read tools"): there are now sixteen read tools,
-  nineteen tools in all; the new reads take the first `READ_TOOL_COUNT` slots of `TOOL_KINDS`
+  nineteen tools in all (twenty-two since the B7 amendment, item 12); the new reads take the first `READ_TOOL_COUNT` slots of `TOOL_KINDS`
   (`mcp/server/reads.rs`). The stale counts in `reads.rs`, `reads_tests.rs`, `server/mod.rs`,
   `read_tools.rs`, `service.rs` and `wiki/modules/mcp-server.md` are corrected in the same change.
 - **The M2 amendment, item 7** (the result cap): unchanged, and every new tool is sized to it.
@@ -2058,7 +2066,8 @@ B14) are ADR-029 (to be written), wave 3.
      the grant's expiry is the one time the research session compares with its own clock — and
      `expires_in_s` is added — null unless the grant is
      active, computed from the same `now_utc_conn` read as the status.
-   - `list_groups`: gains `name_contains` and `name_equals` (an exact match, for the duplicate check in
+   - `list_groups` *(B7 amendment, 2026-12-10, item 10: the page becomes 50; `path`, `project`,
+     `path_contains` added)*: gains `name_contains` and `name_equals` (an exact match, for the duplicate check in
      one call). The page stays at `GROUPS_MAX` = 100 (the M2 cap; the largest-page test unchanged).
    - `create_job.target` (a write tool's argument, not a new capability): resolved once, at argument
      parsing, into a `Target`, in this order — `local`; an exact profile id; then a byte-exact name
@@ -2104,3 +2113,341 @@ B14) are ADR-029 (to be written), wave 3.
     and `TOOL_KINDS` carry a pointer here; `wiki/modules/mcp-server.md` describes the tools (present
     tense); `wiki/log.md` gains a `decision` entry; ROADMAP's wave-1 line names W1-M and moves B10 to
     A7.
+
+## Amendment (2026-12-10) — B7: organization writes (scoped by ADR-030 §7)
+
+**Status:** Accepted (Anton, 2026-12-10), with the orchestrator's reading of ADR-030 §7 that a project
+is not renamed by the agent (item 2). Anton decided forks F1–F4 on 2026-12-10, each the orchestrator's
+lean: F1 any job, F2 the project boundary stays his, F3 the picker's search rule, F4 one audit row per
+moved job.
+- DESIGN round 1: PASS WITH FINDINGS (0 HIGH, 6 MED, 6 LOW, 1 INFO), all applied. Two were forks,
+  decided by Anton the same day, each the orchestrator's lean: F5 name the two-call route across
+  projects (item 4), F6 every group picker re-reads on `groups:changed` (item 9).
+- DESIGN round 2 (narrow): PASS WITH FINDINGS (0 HIGH, 4 MED, 4 LOW), all applied.
+
+The decision text above stands, except where an item below says it qualifies a sentence. The code
+anchors are at `ef33e27`. Scope: [ADR-030](adr-030-organization-workspace.md) §7 (accepted with the
+orchestrator's lean F7, 2026-12-07). Implementation is ADR-030 unit U4. **What this qualifies** (each
+carries a pointer here on acceptance):
+- **Decision 7's tool table:** three new write rows (`move_jobs`, `rename_group`, `move_group`) and
+  three changed rows (`create_group`, `list_groups`, `create_job`).
+- **Decision 7's "Not exposed in Stage 1: delete, rename and retry":** a group's rename is exposed now
+  (item 5). A job's delete, rename and retry, and any group delete, stay unexposed.
+- **The M3 amendment, item 1** (`create_group`: "an optional `parent_id`"): `parent_id` becomes
+  required (item 3).
+- **The M4 amendment, item 7** (the groups refresh): three more tools emit `groups:changed`, the
+  event means "the organization changed", and the group pickers listen too (item 9).
+- **The M3 amendment, item 3** (what the audit records): the organization writes' rows and their
+  policy refusals are added (item 8).
+- **The W1-M amendment, item 7** (`list_groups`: "the page stays at `GROUPS_MAX` = 100"): the page
+  becomes 50 (item 10).
+- **The M4 amendment, item 2 / the W1-M amendment's count** ("sixteen read tools, nineteen tools in
+  all"): sixteen reads, **twenty-two** tools (item 12).
+
+1. **What this is, and what stays true.** Organization is metadata (ADR-019 Decision 0; ADR-030 §0). An
+   agent that moves a job or renames a group writes no coordinates, charge or multiplicity, gets no new
+   source-reference form, and spends nothing, so decisions 3–6 are untouched and **no grant is needed**
+   (as for `create_group`, M3 amendment item 1). The new cores are the app's own
+   (`commands/groups.rs`: `move_job_conn` `:167`, `rename_group_conn` `:99`, `move_group_conn` `:111`
+   with its bounded cycle walk), made `pub(crate)` as `create_group_conn` already is; the Tauri
+   commands are unchanged. **No new code path touches a file** (domain rule #3; ADR-030 §0): the units
+   state it as a post-condition and grep for it. Why now (measured): the sultone run filed 585 `mcp`
+   jobs into 116 groups, and every refile was Anton's hand (research handoff B7, `log.md` 2026-12-05).
+2. **Projects stay Anton's (ADR-030 §1, §7).** A project is a root group (`parent_id IS NULL`). No
+   agent write creates, removes, renames or dissolves one:
+   - `create_group` requires `parent_id` (item 3), so it cannot make a root;
+   - `move_group` takes a required, non-null `new_parent_id`, so it cannot make a root; and it refuses
+     to move a group that **is** a root, which would turn a project into a folder (item 6);
+   - `rename_group` refuses a root (item 5; this reads §7's "projects are Anton's" as covering the name,
+     which §7 does not list — the orchestrator's reading, stated for Anton at acceptance);
+   - there is no `delete_group`.
+
+   **Post-condition (rule #9), in every write transaction of this amendment and in `create_group`'s:**
+   the set of root ids read at the start of the transaction equals the set read just before commit;
+   otherwise the transaction rolls back and the tool returns an internal error (no row, no emit). This
+   is a tripwire over the cores above, not the guard itself — the guards are the refusals.
+3. **`create_group` (changed row).** `parent_id` becomes a **required** string (1–64 bytes, as
+   today's bound). Omitted, it is serde's "missing field `parent_id`" from the `Parameters` layer — an
+   argument error before anything is read, with no row (M3 amendment, item 3); so the explanation
+   lives in the tool description (item 11), and `check_args` keeps refusing an empty one, its message
+   changed to "`parent_id` is empty: a group goes under an existing group; projects (top-level groups)
+   are Anton's". **A behaviour change of an existing tool:** a client that omitted it to make a
+   top-level group gets this error. The research folder's agent prompts are checked for that use when
+   U4 lands (the sultone run created its roots by hand; to be confirmed by a grep of the audit:
+   `create_group` rows whose `args` has `"parent_id":null`). Everything else of M3b stays (the insert
+   and its row in one transaction, the trimmed name, `groups:changed` after commit).
+4. **`move_jobs(job_ids, group_id)` — new write.**
+   - **Arguments.** `job_ids`: 1–100 distinct ids, each 1–64 bytes. `group_id`: **required, nullable**
+     — a group id (1–64 bytes), or an explicit `null` for "no group". An omitted `group_id` is an
+     argument error, never "ungroup". Mechanism: the tool-args field is `Option<Option<String>>` with
+     `#[serde(default, deserialize_with = …)]` (a helper that wraps any present value, `null`
+     included, in `Some`), so absent = `None` → refused, `null` = `Some(None)`; the schema gets
+     `group_id` into `required` with `type: ["string", "null"]` by a struct-level schemars transform
+     (schemars 1.x, rmcp's), and a test asserts the published schema (control: drop the transform →
+     `group_id` leaves `required` → red).
+   - **Order, all in one `BEGIN IMMEDIATE` transaction** (the `create_group` pattern,
+     `mcp/create_group.rs:89`): (a) the target group exists (unless `null`); (b) every job exists —
+     the message puts the **missing count first**, then at most 5 missing ids, each cut by `clip` to
+     40 bytes, so it fits `ToolError::refused`'s 600-byte cut (`tools/mod.rs:140`) even with 64-byte,
+     escape-heavy ids; (c) F2's project check over every job (F1: no origin check); (d) for each
+     job whose `group_id` differs from the target, `move_job_conn` and its audit row (F4); a job
+     already there is listed `unchanged` and writes nothing; if **every** job is already there, the
+     outcome is `"unchanged"` (no row, no emit), otherwise `"moved"`; (e) the post-conditions; (f) commit. **All or
+     nothing:** any refusal in (a)–(c), and any error in (d) or (e), moves no job.
+   - **Refusals and the result.** (a), (b) and the bounds are argument errors: a tool error, no row
+     (M3 amendment, item 3). A **policy refusal** of (c) — the one class this amendment adds — is a
+     successful result `{outcome: "refused", reasons}` (`cancel_job`'s precedent, the `Refused`
+     variant of `cancel.rs:73`), and writes **one** `refused` row in the same `BEGIN IMMEDIATE`
+     transaction, which then commits that row and nothing else (as `cancel_job`'s pre-check,
+     `cancel.rs:113`): `job_id` NULL, `args` the whole call (≤ 100 × 67 + 80 ≈ 6.8 k characters, under
+     the 8,192-character CHECK), `reasons` one per offending job — `{row: "project", message: "<job id>
+     is in project <its root id>; the destination is in <the target's root id>"}`, at most 20 and a
+     counted `"more"` (`bounded_reasons`), so jobs from several projects are each named with theirs.
+     Anton sees in the audit view that the agent tried.
+   - **Post-conditions (rule #9), before commit:** every named job's `group_id` equals the target
+     (re-read: it fails if a move was skipped or went elsewhere); the root set (item 2).
+   - **Returns** on success: `outcome: "moved"`, `group_id`, `group_path` and `group_path_truncated`
+     (item 10's path, of the target; null for `null`), `group_subgroup_count` (the target's direct
+     sub-groups — ADR-030 §2.4's warning, as a number: "the jobs sit beside them, not in them"; a
+     warning, not a refusal), `moved` (`[{job_id, from_group_id}]`, in argument order), `unchanged`
+     (`[job_id]`). Bounded: 100 entries of ≈ 105 bytes ≈ 11 KB, under the cap, tested at 100 ids.
+   - **F1 — which jobs (decided by Anton, 2026-12-10: (a)).** (a) **any job, whatever its origin**:
+     a move is metadata, reversible, and audited per job with its previous group (F4), and a study's
+     leaves mix origins (Anton's own GOAT and re-ranking runs sit beside `mcp` jobs; a filter to `mcp`
+     would leave half a leaf unmovable, which is what B7 asked to fix). Rejected: (b) only
+     `origin = 'mcp'` jobs, as `cancel_job` — Anton would keep refiling his own jobs by hand. So (c)
+     has no origin check.
+   - **F2 — across projects (decided by Anton, 2026-12-10: (a)).** (a) **refuse a move that changes
+     a filed item's project in one call**: a job (or group, item 6) whose current group lies in project
+     A cannot go to a group of project B. Moving a job **from no group into a project**, and **to no
+     group** (`null`, ADR-030 §7's "or none": un-filing, which is what `create_job` without `group_id`
+     already produces), are allowed. Why: identical leaf names repeat by design (`b SP r2SCAN-3c
+     (переранжування)` 16 times); the likeliest agent error is the right name in the wrong project, and
+     an agent works inside one study. Rejected: (b) allow any destination and rely on the result's
+     `group_path`. A project root is read by a bounded walk; a dangling parent or a cycle is an
+     internal error, never a pass.
+   - **F5 — the two-call route (decided by Anton, 2026-12-10, after DESIGN round 1: name it).** A job
+     can still leave project A for project B in two calls (A → `null`, then `null` → B). F2 is a guard
+     against the **one-call mistake**, not a wall: the two-call route is deliberate and leaves two audit
+     rows per job, both naming the job. So the project boundary of **groups** is entirely Anton's (item
+     2, item 6), and that of **jobs** is guarded against the likely error only. Rejected: refusing `null`
+     for a job already in a project (it would narrow ADR-030 §7's "or none").
+5. **`rename_group(group_id, name)` — new write.** `name`: `create_group`'s bounds and trimming (at
+   most 200 characters as given, not blank after trimming; stored trimmed). Names stay non-unique
+   (ADR-019); no duplicate check. In one transaction: the group exists (argument error otherwise); a
+   root is a policy refusal (item 2), `{outcome: "refused", reasons}` with its `refused` row as in item
+   4; a **trimmed** name equal to the stored one is `{outcome: "unchanged"}` — no write, no row, no
+   emit;
+   otherwise `rename_group_conn` and one audit row: NULL disposition, `args` = `{"group_id", "name",
+   "previous_name"}`, each name cut by `clip` to `AUDIT_NAME_MAX_BYTES` (1,200 serialised bytes — all
+   200 characters of any width, so a previous name the MCP bound could have written is kept whole and
+   a rename is undoable by hand; a longer name, which the app's own `create_group_conn` /
+   `rename_group_conn` allow (no length bound, `commands/groups.rs:69,99`), is clipped and marked
+   `…`; the row stays under 8,192 characters; the constant, private today at `create_group.rs:38`,
+   becomes `pub(crate)`), `reasons` = `{row: "group", message: "renamed <id>"}`.
+   Post-conditions: the stored name equals the trimmed argument; the root set (item 2). Returns
+   `outcome: "renamed"` and the group as stored (`group_id`, `name`, `path`, `path_truncated`).
+6. **`move_group(group_id, new_parent_id)` — new write.** Both required strings (1–64 bytes); there is
+   no `null` (item 2). In one transaction:
+   - both exist — argument error otherwise;
+   - a root `group_id` is a policy refusal ("<id> is a project; projects are Anton's");
+   - a `new_parent_id` in another project is a policy refusal (F2) — both with the item-4 result and
+     row;
+   - **the cycle check runs in the MCP layer, before the core**: `new_parent_id` equal to `group_id`
+     or a descendant of it (the bounded walk up from `new_parent_id`) is an argument error
+     (`ToolError::refused`, no row) — not left to `move_group_conn`, whose refusals are
+     `AppError::Backend` and would surface as internal errors (`from_app`); a walk that exceeds the
+     group count (a corrupt chain) is an internal error;
+   - `new_parent_id` equal to the current parent is `{outcome: "unchanged"}` — no write, no row, no
+     emit;
+   - otherwise `move_group_conn` (its own guard stays, as a second line) and one audit row: NULL
+     disposition, `args` = `{"group_id", "new_parent_id", "previous_parent_id"}`, `reasons` =
+     `{row: "group", message: "moved <id> from <old parent id> to <new parent id>"}`.
+
+   Post-conditions: the moved group's parent equals `new_parent_id`; a bounded walk from it reaches a
+   root; its root is the root it had before (F2); the root set (item 2). Returns `outcome: "moved"` and
+   the group with its new `path`.
+7. **The audit shape — F4 (decided by Anton, 2026-12-10: (a)).** `mcp_audit.job_id` is one column per
+   row (v24), and no schema change is wanted.
+   - (a) **one row per moved job**: tool `move_jobs`, NULL disposition, `job_id` = the job, `args` =
+     `{"job_id", "group_id", "call_job_count"}` (the part of the call this row records, not the 100
+     ids again), `reasons` = `{row: "moved", message: "from <old group id | none> to <new group id |
+     none>"}`. So "what did Claude do to this job" stays one query by `job_id`, as for `create_job` and
+     `cancel_job`, and every move carries its previous group (undo by hand). Cost: a 100-job move is
+     100 rows (two pages of the audit view).
+   - Rejected: (b) one row per call: `job_id` NULL, the ids in `args`, the previous groups in
+     `reasons` — but `reasons` keeps at most 20 entries (`AUDIT_REASONS_MAX`), so the previous group of
+     most jobs in a large move is lost.
+   - A policy refusal writes one row per call (item 4); `rename_group` and `move_group` one row per
+     change (items 5, 6).
+8. **What is audited, and the race.** This **extends M3 item 3's list** of what the audit records:
+   the organization writes' change rows (F4, items 5, 6) and their policy refusals (item 4). Argument
+   errors, internal errors and `unchanged` outcomes write no row, as before. Every write runs under
+   `DbState` like the app's own `move_job`, so an agent's write and Anton's are serialized; whichever
+   commits last wins, and both are visible (the audit for the agent's, the UI for Anton's).
+9. **`groups:changed` means "the organization changed" (F6, decided by Anton, 2026-12-10, after DESIGN
+   round 1).** Each of the four group writes (`create_group` as today, and the three new tools) emits
+   the payload-free `groups:changed` once, after its commit and after `DbState` is released, through
+   `announce_groups_changed` (M4 amendment, item 7) — and only when it changed a row: a refused call, a
+   failed one, or an `unchanged` outcome emits nothing. The event is redefined: no longer "a group was
+   created" but **"groups or job membership changed: re-read groups (and jobs, where shown)"**.
+   Listeners:
+   - **the Jobs screen**, which already re-reads jobs and groups on it
+     (`JobsScreen.claude.test.tsx:235`), so a moved job re-renders;
+   - **every group picker**: `useGroupPicker` (`src/groups/useGroupPicker.ts:80`, today a mount-only
+     load — its five call sites: the Connectivity, Scan profile, 2D surface and NEB band panels and Job
+     detail's re-opt, `JobDetailScreen.tsx:173`) and New Job's own group load (`NewJobScreen.tsx:262`)
+     subscribe and re-read `list_groups`, so the closed picker's path and the Create confirmation line
+     (ADR-030 §2.1) never show a path the agent has since renamed or moved. The pick itself (an id) is
+     kept. In New Job, ADR-026's `revalidateGroup` (`NewJobScreen.tsx:268`) runs on the new list as on
+     any load; `useGroupPicker` has no revalidation today and gets none here (the agent deletes no
+     group, so a held id stays valid). **A re-read triggered by the event that fails keeps the
+     previous list** (today both loads set `[]` on error, `useGroupPicker.ts:83`,
+     `NewJobScreen.tsx:274`; on a re-read that would blank every path and, in New Job, recompute the
+     untouched default over an empty list — against ADR-026 item 9, "a failed list changes nothing"),
+     and when events arrive in quick succession **only the latest response is applied**. Controls:
+     remove a picker's subscription → after an emitted event the rendered path is stale → red; make
+     the event's re-read fail → the list, the paths and New Job's untouched pick are unchanged (control:
+     restore today's `[]` on error → red);
+   - **ADR-030 U2's project sidebar**, which U4 checks (a group moved by the agent appears under its
+     new parent without a click).
+
+   The Molecules screen does not listen until molecules are in the tree (ADR-030 U3) and the agent can
+   move them (not in this amendment). An agent move is not a "last-used destination" (ADR-030 §2): it
+   records nothing in `recent_group_destinations`.
+10. **Reads (changed rows).**
+    - **`list_groups`** returns per group, besides today's fields: `project_id` (the root of its chain;
+      a root's own id), `path` (the names root → group joined by `" › "`, the separator of
+      `src/groups/destination.ts`'s `formatGroupPath`, cut by `clip` to **360** serialised bytes —
+      root first, so a cut keeps the project and `name` still carries the leaf) and `path_truncated`.
+      The walk runs over the one `list_groups_conn` read, bounded by the group count; a dangling
+      parent or a cycle refuses the call ("group hierarchy is corrupt") rather than serve a wrong path
+      (rule #9).
+    - **New filters**, applied with the existing ones (AND) before paging, so `total_count` counts the
+      matches: `project` (a root id, 1–64 bytes; an id that is not a root is refused naming its root;
+      an unknown one is refused), and `path_contains` (at most 200 characters).
+    - **F3 — the `path_contains` rule (decided by Anton, 2026-12-10: (a)).** (a) **ADR-030 §2.2's
+      ordered-token rule**: whitespace tokens, each a substring of a segment after NFKC + lower case,
+      segment indices non-decreasing, greedy — a Rust port of `matchesPathQuery` with a **parity test**
+      over the cases of `src/groups/destination.test.ts` (`2 03 sol` finds, `sol 03` does not, `k+`
+      finds `K⁺`, `dmf)n` finds `(DMF)ₙ`, NFD/NFC `й`). The agent and Anton then get the same hits for
+      the same query. NFKC comes from `unicode-normalization`, already in `Cargo.lock` (0.1.26,
+      transitive); U4 confirms with `cargo tree -i unicode-normalization` that it is in `src-tauri`'s
+      graph and only adds the declaration, as for `flate2` and `sha2`. Limit stated: the WebView's ICU
+      and the crate may differ in Unicode version, so parity is claimed on the fixtures only. Rejected:
+      (b) a plain substring of the joined path, ASCII case-insensitive like `name_contains` — no new
+      declaration, but `k+` does not find `K⁺`, and Cyrillic is case-sensitive.
+    - **The page becomes 50** (`GROUPS_MAX` 100 → 50; `GROUPS_DEFAULT` 50 unchanged; a larger `limit`
+      is clamped, not refused, and the result's `limit` says so). Why (arithmetic, checked by the
+      largest-page test, not assumed; DESIGN round 1 recomputed it): today's worst row is ≈ 290 bytes
+      (36-byte ids, a 120-byte name, the date); `project_id` and a 360-byte `path` with its flag add
+      ≈ 445, so a row is ≈ 735 bytes: 100 rows ≈ 73.5 KB, over `RESULT_CAP_BYTES` (40,000), and 50
+      rows ≈ 36.8 KB, under it with ≈ 3 KB to spare. The W1-M duplicate check is unchanged
+      (`name_equals` is one call whatever the page). The largest-page test (`groups_tests`, escape-heavy
+      5,000-character names) gains **at least 100 rows whose `path` reaches the 360-byte clip** (a
+      depth-10 chain of such names with ≥ 100 leaves under it), so the page cap — not the fixture's
+      size — is what keeps it under the cap.
+    - The Rust walk refuses a dangling parent, where TS `pathFrom` (`destination.ts:34`) treats it as a
+      root: a deliberate divergence on corrupt data only (FK enforcement is on); parity is claimed on
+      well-formed fixtures.
+    - **`create_job`'s result** gains `group_id`, `group_path`, `group_path_truncated` and
+      `group_subgroup_count`, read from the **stored** `jobs.group_id` (not the argument) under the same
+      lock, right after step A's commit; absent when no job was created (REFUSED) and null when the job
+      has no group (ADR-030 §3: `create_job` without `group_id` stays ungrouped). **That read can never
+      stop the job:** if it fails (a DB error, a corrupt-hierarchy walk), `group_path` is null with
+      `group_path_error` set (bounded, as `step_c_error`), never a tool error before step B — nothing
+      may stop a charged job from reaching steps B and C (`create_job.rs:364`). **Post-condition,
+      inside step A's transaction** (in the `insert` closure, `mcp/steps.rs:384-390`, right after the
+      `UPDATE`): the stored `group_id` re-read equals the argument, else the closure errs and step A
+      rolls back — before any charge commits, so nothing has to stop a charged job between steps B and
+      C (`create_job.rs:364`). The path read after the commit is a report, not a check. The result's
+      worst case grows by ≈ 450 bytes; the cap post-condition stays.
+11. **Tool descriptions** (each ends with the recovery sentence, `recovery_sentence!()`):
+    - `move_jobs`: "File jobs under one group (metadata only: no file, coordinate or charge changes;
+      spends nothing). job_ids: 1 to 100 ids from list_jobs. group_id: a group id from list_groups,
+      or null to take the jobs out of every group; it must be given. Any job can be moved, Anton's
+      included. All or nothing: one unknown id, or a job already in another project than the
+      destination's, moves no job (a job in no group may go into any project); a move across projects
+      is refused with outcome refused and its reasons. A group directly at the top is a project; a job
+      may sit in it. The result gives the destination's path and how many sub-groups it has (jobs sit
+      beside them, not in them), and each moved job's previous group. Written to the audit log."
+    - `rename_group`: "Rename a group (metadata only). group_id from list_groups; name: at most 200
+      characters, stored trimmed; names need not be unique. A project (a top-level group) is Anton's
+      and cannot be renamed. Written to the audit log with the previous name."
+    - `move_group`: "Move a group, with everything under it, under another group (metadata only).
+      new_parent_id must be a group: a group cannot be made a project, a project cannot be moved,
+      and a group cannot leave its project; a group cannot go under itself or its own
+      sub-group. Written to the audit log."
+    - `create_group` (changed): "… parent_id: required — an id from list_groups; a new group always
+      goes under an existing one. Projects (top-level groups) are Anton's; an omitted parent_id is
+      refused. …" (the only place an omitted `parent_id` is explained: serde's missing-field error comes
+      first, item 3).
+    - `list_groups` (changed): adds the path, `project_id`, `project` and `path_contains` (its rule in
+      one sentence), and the page of 50.
+    - The server's `INSTRUCTIONS` name the three new tools beside `create_group`.
+12. **`TOOL_KINDS`** (`mcp/server/reads.rs:43`): three `ToolKind::Write` rows appended after
+    `create_group` — `move_jobs`, `rename_group`, `move_group` — so the table is `[_; 22]` and
+    `READ_TOOL_COUNT` stays 16 (writes are audited, never counted; the reads keep the first slots).
+    `reads_tests`' parity test, the stale counts ("nineteen" at `reads.rs:56` and `mcp-server.md:1446`,
+    "19 tools" at `mcp-server.md:16`) and
+    the tool lists in `read_tools.rs`, `server/mod.rs:19` and `service.rs:21,63` are corrected in the
+    same change.
+13. **Argument-bounds rows** (`mcp-server.md`'s table; refused before anything is read, no row):
+    `move_jobs.job_ids` 1–100 distinct, each 1–64 bytes; `move_jobs.group_id` required, null or 1–64
+    bytes; `rename_group.group_id` 1–64 bytes; `rename_group.name` 1–200 characters, not blank after
+    trimming; `move_group.group_id`, `move_group.new_parent_id` 1–64 bytes each; `create_group.parent_id`
+    required, 1–64 bytes; `list_groups.project` 1–64 bytes; `list_groups.path_contains` at most 200
+    characters.
+14. **Checks the implementation owes (each with a negative control that goes red):**
+    - **The project boundary:** `create_group` without `parent_id` refused (control: make it optional
+      again → a root is created → red); `move_group` of a root refused and `move_group` to a root
+      impossible by schema (control: accept `null` → red); the
+      root-set post-condition (control: a test seam that nulls a parent inside the transaction → the
+      write rolls back, no row, no emit), and `rename_group` of a root refused (control: drop the root
+      check → a project is renamed → red).
+    - **`move_jobs`:** all or nothing — the pre-checks (an unknown or cross-project 100th job moves
+      none) and, separately, a failure **inside** (d)/(e): a TEMP TRIGGER `BEFORE UPDATE OF group_id ON
+      jobs WHEN NEW.id = <the 100th>` that raises (or the re-read seam failing at the 100th) → the
+      first 99 are unmoved and no row is written (control: commit per job → the first 99 stay moved →
+      red); the missing-id message starts with the count and names at most 5 clipped ids, within 600
+      bytes, tested with 64-byte escape-heavy ids; all jobs already in the target → `outcome:
+      "unchanged"`, no row, no emit; an
+      omitted `group_id` refused, an explicit `null` ungroups (control: plain `Option` → an omitted key
+      ungroups → red), and the published schema lists `group_id` in `required` (item 4's control); `unchanged` writes nothing and emits nothing; the
+      re-read post-condition (control: skip the update for the last id → red); F2's refusal (control:
+      drop the project check → a cross-project move succeeds → red); F1 — a non-`mcp` job moves.
+    - **`move_group`:** the cycle refusals surface as argument errors (`refused`, not internal) with no
+      row (control: drop the MCP-layer check → the core's `Backend` error surfaces as internal → red);
+      F2's refusal across projects (control: drop it → red); same parent → `unchanged`, no row.
+    - **`rename_group` / `move_group` post-conditions:** the stored name re-read (control: a seam that
+      stores the untrimmed name → red); the stored parent re-read (control: a seam that writes another
+      parent → red).
+    - **Policy refusals:** the result is `outcome: "refused"` with reasons, and exactly one `refused`
+      row commits, nothing else (control: return a tool error instead → no row → red).
+    - **Audit:** each change writes its row(s) in the change's transaction (control, as
+      `create_group_tests.rs:45`: a TEMP TRIGGER that refuses the audit insert → the move, rename or
+      re-parent is rolled back too; writing the row after commit instead → the change survives → red);
+      an argument error and an `unchanged` outcome write none.
+    - **`groups:changed`:** once per changing call, after commit and release; none on a refusal, a
+      failure or an `unchanged` outcome (the M4 item 7 recording seam, `groups_changed()` beside
+      `AppEmit`); every picker re-reads on it, and a failed re-read changes nothing (item 9's
+      controls).
+    - **Reads:** the path of a depth-4 fixture equals `formatGroupPath` of the same groups (parity
+      with the TS); a corrupt hierarchy refuses; `project` refuses a non-root; F3's parity test (control:
+      drop NFKC → `k+` misses `K⁺` → red); the largest `list_groups` page and the largest `move_jobs` and
+      `create_job` results under `RESULT_CAP_BYTES` (control: `GROUPS_MAX` back to 100 → over the cap →
+      red).
+    - **`create_job`:** the in-transaction group post-condition (control: a seam that stamps another
+      group → step A rolls back, no job, no charge, no row → red if it commits); the result's group is
+      the stored one (control: return the argument instead and change the stored row → red).
+    - **No filesystem:** the new and changed code holds no `std::fs` and no `job_dir` (grep, as
+      `commands/groups.rs`' own doc comment states).
+    - `TOOL_KINDS` / service-list parity with the three new rows.
+15. **Not in this amendment.** `delete_group` and project creation (Anton's, ADR-030 §7); job rename,
+    delete or retry; moving **molecules** (ADR-030 U3 gives them a `group_id`; an MCP move for them is a
+    later amendment if the research run asks for it); lineage (ADR-031); the allowlist by grant (B8).
+16. **Acceptance.** On acceptance decision 7's table and the sentences of M3 items 1 and 3, M4 items 2
+    and 7, and W1-M item 7 (and its tool count) carry a pointer here, as does ADR-030 §7; `wiki/log.md` gains a `decision` entry and
+    `wiki/index.md`'s ADR-027 line names the amendment; ROADMAP's wave-2 line notes it.
+    `wiki/modules/mcp-server.md` is updated by U4 when the code lands (present tense, the current
+    state), not now.

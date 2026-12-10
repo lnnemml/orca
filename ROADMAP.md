@@ -1734,7 +1734,8 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
               UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import (W1-U ✅ `998fe20`, live gate 2026-12-06)
         - [ ] **Wave 2 — job organization, design first:** projects (C1), placement (C3) + MCP
               move/rename (B7), molecules in the tree — **ADR-030 accepted 2026-12-07** (units U1 picker,
-              U2 projects, U3 molecules, U4 MCP B7); source chain (C5) → **ADR-031** (Draft, designed on
+              U2 projects, U3 molecules, U4 MCP B7 — its **ADR-027 B7 amendment accepted 2026-12-10**);
+              source chain (C5) → **ADR-031** (Draft, designed on
               its own); real start/end times (A10), SI export (B12), profile table (B11); A8 auto-retry,
               B13 reconnect
         - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
