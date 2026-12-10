@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => true), 
 vi.mock("../export/save", () => ({ exportGroup: vi.fn() }));
 
 import type { Group } from "../types";
+import { GroupPicker } from "./GroupPicker";
 import { GroupSidebar } from "./GroupSidebar";
 import type { GroupSelection } from "./tree";
 
@@ -171,6 +172,69 @@ describe("GroupSidebar — Move to (the destination picker, ADR-030 §2)", () =>
       fireEvent.click(screen.getByRole("option", { name: "(new project)" }));
     });
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("move_group", { id: "s4k", newParentId: null });
+  });
+});
+
+describe("GroupSidebar — Move to lists in tree order (U2 follow-up)", () => {
+  // Anton's live case: a root `Sultones` with ONE child `Етап 1` holding many leaves; the group being
+  // moved is the other root `Етап 2` (with a child of its own, which is excluded as a descendant).
+  const leaves = Array.from({ length: 6 }, (_, i) => g(`l${i}`, `b SP ${i}`, "e1"));
+  const fixture: Group[] = [
+    g("sul", "Sultones", null),
+    g("e1", "Етап 1", "sul"),
+    ...leaves,
+    g("e2", "Етап 2", null),
+    g("e2a", "inner", "e2"),
+    g("zeta", "Zeta", null),
+    g("zl", "z leaf", "zeta"),
+  ];
+  const optionTexts = () => within(screen.getByRole("listbox")).getAllByRole("option").map((o) => o.textContent ?? "");
+  // A row's text is the path followed by the "N sub-group(s)" meta, so match on the path prefix.
+  const isSultonesRow = (t: string) => t.startsWith("Sultones") && !t.includes("›");
+
+  function mountMove() {
+    render(
+      <GroupSidebar
+        groups={fixture}
+        selection={{ kind: "all" }}
+        onSelect={() => {}}
+        onChanged={() => {}}
+        onError={() => {}}
+        projectRootId={null}
+        onSwitchProject={() => {}}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Етап 2" }).parentElement!.querySelector('[title="Move to…"]')!,
+    );
+  }
+
+  it("the empty-query list shows `Sultones` before its leaves", () => {
+    mountMove();
+    const texts = optionTexts();
+    expect(texts[0]).toBe("(new project)");
+    expect(isSultonesRow(texts[1])).toBe(true); // right after the root option, before every leaf
+    expect(texts[2].startsWith("Sultones › Етап 1")).toBe(true);
+    expect(texts[3].startsWith("Sultones › Етап 1 › b SP 0")).toBe(true);
+    // The moved group and its descendants stay excluded.
+    expect(texts.some((t) => t.includes("Етап 2") || t.includes("inner"))).toBe(false);
+  });
+
+  it("the query `sult` puts `Sultones` first, ahead of its descendants", () => {
+    mountMove();
+    fireEvent.change(screen.getByRole("combobox", { name: "Search groups by path" }), { target: { value: "sult" } });
+    const texts = optionTexts();
+    expect(isSultonesRow(texts[0])).toBe(true);
+    expect(texts.slice(0, 3).every((t) => t.startsWith("Sultones"))).toBe(true);
+  });
+
+  it("a job-filing picker over the same groups still lists the leaves first", () => {
+    render(<GroupPicker groups={fixture} value={null} onChange={() => {}} aria-label="Group" autoOpen />);
+    const texts = optionTexts();
+    const sultonesAt = texts.findIndex(isSultonesRow);
+    expect(sultonesAt).toBeGreaterThan(texts.findIndex((t) => t.startsWith("Sultones › Етап 1 › b SP 5")));
+    // The first group rows are childless leaves.
+    expect(texts[1]).not.toMatch(/sub-group/);
   });
 });
 

@@ -15456,3 +15456,45 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
     ScanSurface2dPanel, ConnectivityPanel, JobDetailScreen) → that site's test: `expected 'absent' to be
     'root-sentinel'`.
 - **Next:** verifier CODE re-check → Anton's live gate → commit.
+
+## [2026-12-10] milestone | ADR-030 U2 live gate passed; committed `3995bbb`
+- Anton's live gate in WebKitGTK (2026-12-10): "Все працює" — the project switcher and "＋ New project", the
+  project tree with the root as its top node and its row actions, "No project", the delete-a-project dialog, the
+  stale-project notice, "Search all projects" in the picker with the keyboard, Tab off the panel, the small-window
+  panel, focus after "New sub-group", the scoped pickers at the spawn sites and New Job's default following the
+  project.
+- Verifier CODE: Part A PASS WITH FINDINGS (1 MED, 4 LOW — fixed in Part B); A+B round 1 PASS WITH FINDINGS
+  (1 MED: an out-of-order group list could stale a just-created project; 3 LOW — fixed); round 2 PASS WITH
+  FINDINGS (2 LOW) at tree `4d15a95`; committed with the tree-hash binding (`git rev-parse HEAD^{tree}` =
+  `4d15a95`).
+- **Carried into U3** (LOW, round 2): (A) no test guards that New Job and `useGroupPicker` take their
+  `beginGroupLoad()` token *before* `list_groups` (moving it after the await stays green); (B) a list begun before
+  a switch to X that shows X moved under a group is dropped, not deferred — the notice waits for the next load
+  begun after the switch (narrow window).
+- **Next:** Anton re-files the three `Сультони · Етап N` roots under a new `Сультони` root (sidebar "Move to",
+  "Search all projects"). Then U3 — molecules in the tree (schema: stop `tauri dev`, back up the DB first), U4 —
+  MCP B7 (ADR-027 amendment first). ADR-031 (lineage) is a Draft designed on its own.
+
+## [2026-12-10] fix | ADR-030 U2 follow-up — the group Move-to picker lists in tree order
+- **Symptom (Anton, live):** moving a group from the Jobs sidebar ("⇄ Move to") could not find the target
+  `Sultones`: it sat after ~100 leaves, in the empty-query "All groups" list and for the query `sult` (every
+  descendant matches the first segment too).
+- **Cause:** `searchGroupsByPath` lists childless groups before groups with children (ADR-030 §2.2 — right for
+  filing a *job* into a leaf), so a parent sorts last. No row cap; just the order. Moving a group targets a
+  parent by nature, so this order hides exactly the right answer.
+- **Fix:** `searchGroupsByPath(groups, query, { projectRootId, order? })`, `order: "leaves-first"` (default,
+  unchanged for every existing caller) or `"tree"` (by path alone via the existing `comparePaths`, a parent
+  immediately before its descendants). `<GroupPicker order>` passes it to both searches; only the sidebar's
+  group Move to sets `order="tree"`. ADR-030 "Clarifications at U2" item 7; `wiki/modules/groups-ui.md` updated.
+- **Tests:** `destination.test.ts` — two `order: "tree"` tests (full empty-query sequence; `root` before every
+  descendant incl. leaves that sort later; query `сульт` leads with `root`; default equals `"leaves-first"` and
+  still lists childless first — pinned by the existing "lists childless groups before groups with children"
+  test). `GroupSidebar.test.tsx` — over Anton's fixture (root `Sultones` › `Етап 1` › 6 leaves, the moved root
+  `Етап 2`, another root `Zeta`): empty-query list shows `Sultones` right after "(new project)"; the query
+  `sult` leads with `Sultones`; a job-filing `<GroupPicker>` over the same groups still lists leaves first.
+- **Negative controls (each red, restored byte-identical):** `searchGroupsByPath` ignoring `order` → 4 red:
+  `destination.test.ts` `AssertionError: expected [ Array(12) ] to deeply equal [ 'isrib', 'isrib-a', 'root', …(9) ]`
+  and `expected 'sp3' to be 'root'`, plus both sidebar tree-order tests (`expected false to be true`); the
+  sidebar not passing `order="tree"` → 2 red: both sidebar tree-order tests (`expected false to be true`), the
+  job-site test stays green as it must.
+- **Next:** verifier CODE → Anton's live gate (the picker's list in WebKitGTK) → commit.

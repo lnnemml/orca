@@ -407,3 +407,9 @@ named §1 passages; the rest of §1 stands.
    `projectRootOf` and `buildGroupTree`, so a group with a dangling `parent_id` (an orphan) is a root and a
    project. No second `parent_id === null` check.
    §1's `parent_id IS NULL` means a parent chain of length 1 (equivalent while foreign keys are on).
+7. **The sidebar's group "Move to" lists in tree order.** Moving a group targets a parent by nature, so its
+   picker lists groups in tree order (`order: "tree"`: by path alone, a parent immediately before its
+   descendants) instead of §2.2's childless-first order, which buries a parent after every leaf. §2.2's
+   childless-first order stays for every job-filing site (New Job, the Jobs "Move…", the five spawn panels),
+   where a job is meant to sit in a leaf. (Found at the U2 live use: `Sultones` sorted after ~100 leaves, in
+   the empty-query list and for the query `sult`.)

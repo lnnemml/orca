@@ -301,7 +301,8 @@ export function GroupSidebar({
           <div className="group-move" style={{ paddingLeft: 8 + depth * 14 + 20 }}>
             <span className="muted">Move to:</span>
             {/* The current location is the value; the root is "(new project)" (ADR-030 §1). A
-                parent is a normal target for a group, so no sub-group warning. */}
+                parent is a normal target for a group, so no sub-group warning and a
+                tree order (a parent before its descendants, not after every leaf). */}
             <GroupPicker
               compact
               autoOpen
@@ -312,6 +313,7 @@ export function GroupSidebar({
               excludeIds={[...descendantGroupIds(groups, group.id)]}
               rootOptionLabel="(new project)"
               warnOnSubgroups={false}
+              order="tree"
               onChange={(target) => submitMove(group.id, target)}
               onDismiss={() => setMovingId(null)}
             />

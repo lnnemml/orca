@@ -17,6 +17,7 @@ import {
   groupPath,
   searchGroupsByPath,
   suggestDestinations,
+  type DestinationOrder,
   type SuggestionReason,
 } from "./destination";
 
@@ -49,6 +50,10 @@ export interface GroupPickerProps {
   /** Say under the field when the chosen group has sub-groups. True for a job's destination;
    *  false for moving a group, where a parent is a normal target. Default true. */
   warnOnSubgroups?: boolean;
+  /** The order of the search matches and the "All groups" list. `"leaves-first"` (default): childless
+   *  groups first, for filing a job into a leaf. `"tree"`: a parent right before its descendants — the
+   *  sidebar's group move, whose target is a parent that leaves-first would bury after every leaf. */
+  order?: DestinationOrder;
   /** The VERIFIED active project's root (`useActiveProjectRootId`); search, the "All groups" list and
    *  the recents are scoped to it, and a "Search all projects" box widens search and list. `null` = all. */
   projectRootId?: string | null;
@@ -171,6 +176,7 @@ export function GroupPicker({
   rootOptionLabel,
   excludeIds,
   warnOnSubgroups = true,
+  order = "leaves-first",
   projectRootId = null,
   sourceGroupId,
   recent,
@@ -209,7 +215,7 @@ export function GroupPicker({
     const none: Row[] = allowUngrouped ? [{ kind: "none", section: "none" }] : [];
     const q = query.trim();
     if (q !== "") {
-      const matches: Row[] = searchGroupsByPath(groups, q, { projectRootId: scopeRootId })
+      const matches: Row[] = searchGroupsByPath(groups, q, { projectRootId: scopeRootId, order })
         .filter((r) => !excluded.has(r.group.id))
         .map((r) => ({ kind: "group", section: "match", ...r }));
       return [...matches, ...none];
@@ -230,11 +236,11 @@ export function GroupPicker({
       childCount: childCount(groups, s.groupId),
       reason: s.reason,
     }));
-    const allRows: Row[] = searchGroupsByPath(groups, "", { projectRootId: scopeRootId })
+    const allRows: Row[] = searchGroupsByPath(groups, "", { projectRootId: scopeRootId, order })
       .filter((r) => !excluded.has(r.group.id) && !suggestedIds.has(r.group.id))
       .map((r) => ({ kind: "group", section: "all", ...r }));
     return [...none, ...suggestedRows, ...allRows];
-  }, [groups, query, excludeIds, allowUngrouped, projectRootId, scopeRootId, sourceGroupId, recent, sidebarGroupId]);
+  }, [groups, query, excludeIds, allowUngrouped, order, projectRootId, scopeRootId, sourceGroupId, recent, sidebarGroupId]);
 
   // On open, the current value is highlighted (so Enter keeps it); a new query starts at the top.
   const valueIndex = rows.findIndex((r) => (r.kind === "none" ? value === null : r.group.id === value));

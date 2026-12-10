@@ -87,9 +87,11 @@ ordered by `tree.ts`'s `compareGroups` (exported for this).
 - **Search.** `matchesPathQuery(segments, query)`: whitespace tokens, each a substring of a segment,
   segment indices non-decreasing, greedy left to right (`2 03 sol` matches `…Крок 2…/03 TS C–C/a
   SOLVATOR…`; `sol 03` does not). Both sides are compared in NFKC + lower case (Anton, 2026-12-07): `k+`
-  finds `K⁺`, `dmf)n` finds `(DMF)ₙ`, NFD and NFC `й` match; the shown names are unchanged. `searchGroupsByPath(groups, query, { projectRootId })` keeps groups under
-  that root (`null` = all), lists childless groups before groups with children, then by path segment by
-  segment; each result carries `{ group, path, childCount }`.
+  finds `K⁺`, `dmf)n` finds `(DMF)ₙ`, NFD and NFC `й` match; the shown names are unchanged. `searchGroupsByPath(groups, query, { projectRootId, order? })` keeps groups under
+  that root (`null` = all). `order` is `"leaves-first"` (the default: childless groups before groups with
+  children, then by path segment by segment — a job is meant to sit in a leaf) or `"tree"` (by path alone, so
+  a parent comes immediately before its descendants — moving a group targets a parent); both share one path
+  comparator. Each result carries `{ group, path, childCount }`.
 - **Recents.** Settings key `recent_group_destinations` (`RECENT_DESTINATIONS_KEY`), a JSON array of ids,
   newest first, capped at 50. `parseRecent` never throws (bad JSON, a non-array → `[]`; non-strings
   dropped); `recordRecent` prepends and de-duplicates; `liveRecent` drops ids no longer in the groups;
@@ -209,7 +211,8 @@ WebKitGTK deferred):
 - **Rename** (`✎`) — an inline input (Enter/blur commits, Escape cancels) → `rename_group(id, name)`.
 - **Move to…** (`⇄`) — a `<GroupPicker>` opened at once on the group's current parent, with the group and
   its descendants excluded, the root choice named **"(new project)"** (a root group is a project,
-  ADR-030 §1), no sub-group warning (a parent is a normal target for a group) and the active project's scope
+  ADR-030 §1), no sub-group warning (a parent is a normal target for a group), **tree order** (`order="tree"`: a parent
+  before its descendants, not after every leaf) and the active project's scope
   (so moving the project's own root under another project needs "Search all projects") → `move_group(id,
   target | null)`. Esc, a click outside or ✕ cancels. Moving the active project under a group needs no special
   case: the reload's `revalidate` finds it is no longer a root and shows the notice.
@@ -376,6 +379,8 @@ the host decides what a pick means and owns the group list. It replaces the flat
   "recently used" / "open in the sidebar", then **All groups**; a query lists `searchGroupsByPath` matches,
   then the null choice. Each row shows its path and its number of sub-groups. `excludeIds` are never
   offered.
+  The `order` prop (`"leaves-first"` default, or `"tree"`) is passed to both `searchGroupsByPath` calls (the
+  matches and the "All groups" list); only the sidebar's group Move to sets `"tree"`.
 - **Project scope**: `projectRootId` (the **verified** root, `useActiveProjectRootId`, at all eight sites)
   scopes search, the "All groups" list and the recent suggestions. With a project it shows a **"Search all
   projects"** checkbox under the search field: checked, search and "All groups" cover every group; the

@@ -123,17 +123,26 @@ function comparePaths(a: Group[], b: Group[]): number {
   return a.length - b.length;
 }
 
+/** How {@link searchGroupsByPath} orders its results: `"leaves-first"` (the default — filing a job)
+ * or `"tree"` (a parent right before its descendants — moving a group, where a parent is the target). */
+export type DestinationOrder = "leaves-first" | "tree";
+
 /**
  * Groups whose path matches `query` ({@link matchesPathQuery} over the segment names). With a
  * non-null `projectRootId` only groups beneath that root are kept (the active project; `null` =
- * every group, the pre-U2 state or the "search all projects" toggle). Childless groups come before
- * groups with children — a job is meant to sit in a leaf — then by path, segment by segment.
+ * every group, the pre-U2 state or the "search all projects" toggle). Order, by `opts.order`:
+ *
+ * - `"leaves-first"` (default): childless groups before groups with children — a job is meant to
+ *   sit in a leaf — then by path, segment by segment;
+ * - `"tree"`: by path alone, so a parent comes immediately before its descendants (moving a group
+ *   targets a parent, which leaves-first would bury after every leaf).
+ *
  * Deterministic: `compareGroups` is a total order down to the id.
  */
 export function searchGroupsByPath(
   groups: Group[],
   query: string,
-  opts: { projectRootId: string | null },
+  opts: { projectRootId: string | null; order?: DestinationOrder },
 ): DestinationResult[] {
   const byId = indexById(groups);
   const counts = new Map<string, number>();
@@ -147,9 +156,11 @@ export function searchGroupsByPath(
     if (!matchesPathQuery(path.map((p) => p.name), query)) continue;
     out.push({ group, path, childCount: counts.get(group.id) ?? 0 });
   }
+  const leavesFirst = (opts.order ?? "leaves-first") === "leaves-first";
   return out.sort(
     (a, b) =>
-      Number(a.childCount > 0) - Number(b.childCount > 0) || comparePaths(a.path, b.path),
+      (leavesFirst ? Number(a.childCount > 0) - Number(b.childCount > 0) : 0) ||
+      comparePaths(a.path, b.path),
   );
 }
 

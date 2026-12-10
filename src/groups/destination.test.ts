@@ -172,6 +172,33 @@ describe("searchGroupsByPath", () => {
     expect(r.map((x) => x.childCount)).toEqual([0, 0, 2]);
   });
 
+  it('order "tree": a parent comes immediately before its descendants, not after the leaves', () => {
+    const ids = (order?: "leaves-first" | "tree") =>
+      searchGroupsByPath(tree, "", { projectRootId: null, order }).map((x) => x.group.id);
+    // Path order, segment by segment: ISRIB < Сультони; under it Етап 2 < Етап 4; under Етап 4 Крок 2 < Крок 3.
+    expect(ids("tree")).toEqual([
+      "isrib", "isrib-a", "root", "e2", "sp3", "e4", "k2", "ts", "sol", "sp1", "k3", "sp2",
+    ]);
+    const t = ids("tree");
+    // `root` (a parent) precedes every group beneath it, including leaves that sort later by path.
+    for (const d of ["e2", "sp3", "e4", "sol", "sp1", "sp2"]) {
+      expect(t.indexOf("root")).toBeLessThan(t.indexOf(d));
+    }
+    // The default (and an explicit "leaves-first") is unchanged: the childless groups first, `root` among the last.
+    expect(ids()).toEqual(ids("leaves-first"));
+    expect(ids().indexOf("root")).toBeGreaterThan(ids().indexOf("sp2"));
+    // "tree" is a permutation of the same matches — only the order differs.
+    expect([...t].sort()).toEqual([...ids()].sort());
+  });
+
+  it('order "tree" over a query: the parent matching the first segment leads its own descendants', () => {
+    const r = searchGroupsByPath(tree, "сульт", { projectRootId: null, order: "tree" });
+    expect(r[0].group.id).toBe("root");
+    expect(r.map((x) => x.group.id)).toEqual([
+      "root", "e2", "sp3", "e4", "k2", "ts", "sol", "sp1", "k3", "sp2",
+    ]);
+  });
+
   it("is deterministic regardless of input order", () => {
     const a = searchGroupsByPath(tree, "", { projectRootId: null }).map((x) => x.group.id);
     const b = searchGroupsByPath([...tree].reverse(), "", { projectRootId: null }).map(
