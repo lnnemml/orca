@@ -117,16 +117,18 @@ shows the draft as it was left.
   (→ detail) doesn't also fire (the ReactionsScreen confirm pattern). Energy/Time via the shared
   formatters (`formatEnergy`, `formatWallTime`). Takes `queuePaused` from `App`: a `queued` job's badge reads **`queued (paused)`** with
   a "Queue is paused" tooltip while paused, so a stalled job shows why. **Phase 4.7.3 — group
-  sidebar:** the Jobs view is now **two-pane** — a `GroupSidebar` (tree of folders + "All jobs" /
-  "Ungrouped" roots) beside the table. The table renders `filterJobsByGroup(jobs, selection, groups)`
-  (**deep**: a selected group shows its jobs + all descendants'), and each row gains a **"Move…"**
+  sidebar:** the Jobs view is now **two-pane** — a `GroupSidebar` (the project switcher, then "All jobs"
+  (all projects only) / "No project" and the tree of folders — the active project's subtree, its root the
+  single top node) beside the table. The table renders `filterJobsInProject(jobs, selection, projectRootId,
+  groups)` (**deep**: a selected group shows its jobs + all descendants'; scoped to the active project,
+  ADR-030 §1 — `modules/groups-ui.md`), and each row gains a **"Move…"**
   picker → `move_job`. The active `GroupSelection` is **lifted to `App`** (single source of truth —
   New Job's destination picker offers it as a suggestion, ADR-030 §2). Sidebar mutations compose the 4.7.2 commands; **no drag-and-drop**
   (explicit Move-to picker only). Full contract: `modules/groups-ui.md`. `Job` now carries
   **`group_id`** (v16 FK, null = ungrouped). **Phase 4.7.4 — search/status filter:** a search box
   (case-insensitive substring over **title OR the `!`-line method**, parsed client-side) + seven
   status **chips** (nine, `cancelling` and `lost` among them) + Clear, **local** to `JobsScreen`. Composed AFTER the group filter — the rendered
-  rows are `filterJobsBySearch(filterJobsByGroup(...))`, so search narrows within the selected group's
+  rows are `filterJobsBySearch(filterJobsInProject(...))`, so search narrows within the selected group's
   subtree. Three-way empty-state: "No jobs yet" / "No jobs in this group" / "No jobs match this
   filter". Frontend-only (no backend/FTS5). **Remote jobs:** the Status cell adds the job's
   `@host` and, for a live remote job or a row with corrupt coordinates, the badges `remoteView`
@@ -671,10 +673,12 @@ accordion, busy flags and the draft notice are not touched.
   - `pickGroup(id)` is the user's pick: the value, touched, `groupPickRev + 1`.
   - `nebRouteOf(d)` is the NEB route of a create (a pending payload AND a NEB keyword); `create()` and
     `draftDestinationContext(d)` (`neb` | `iteration` | `blank`) both use it, so the route and the
-    picker's context cannot disagree. `draftDefaultInput(d, recent)` builds `resolveDefaultDestination`'s
-    input short of the group list (the iterated job's group, `pendingNeb.reactantGroupId`, the recents,
-    `activeProjectRootId: null` until U2). While untouched, a screen effect writes the resolved default
-    into `pickedGroupId` once `list_groups` and the recents have loaded.
+    picker's context cannot disagree. `draftDefaultInput(d, recent, activeProjectRootId)` builds
+    `resolveDefaultDestination`'s input short of the group list (the iterated job's group,
+    `pendingNeb.reactantGroupId`, the recents, and the **verified** active project's root from
+    `useActiveProjectRootId()` — `null` for all projects). While untouched, a screen effect writes the
+    resolved default into `pickedGroupId` once `list_groups` and the recents have loaded, and again when the
+    active project switches (the root is in the effect's inputs); a touched pick is not rewritten.
   - `releaseGroupPickAfterCreate(start)` runs after a create that **clears the draft** (Create / Create &
     Run — not "Find conformers", which keeps the draft and the pick) **and its group assignment**
     succeeded: it

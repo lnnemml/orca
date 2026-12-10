@@ -2950,6 +2950,29 @@ button.ir-imaginary-mode.selected {
   max-height: 70vh;
   overflow-y: auto;
 }
+/* The project switcher (ADR-030 §1): a native <select> + "＋ New project", the notice under it. */
+.group-project {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.group-project .select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.group-project .btn {
+  white-space: nowrap;
+}
+.group-project-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12px;
+  padding: 4px 6px;
+  margin: 0;
+}
 .group-special {
   display: flex;
   flex-direction: column;
@@ -3113,6 +3136,17 @@ button.ir-imaginary-mode.selected {
   width: 100%;
   padding: 6px 8px;
   font-size: 13px;
+}
+/* "Search all projects" (U2): shown only with an active project. */
+.group-picker-scope {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
 }
 .group-picker-list {
   list-style: none;
@@ -3322,7 +3356,7 @@ button.ir-imaginary-mode.selected {
 }
 .job-id-short {
   font-family: var(--mono, ui-monospace, monospace);
-  color: var(--muted, inherit);
+  color: var(--muted);
   user-select: text;
 }
 .job-id-manual {

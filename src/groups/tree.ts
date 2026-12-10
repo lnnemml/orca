@@ -16,7 +16,8 @@ export interface GroupNode {
 }
 
 /** The active selection driving the Jobs view. A single source of truth (lifted to
- * `App`) feeding the deep filter, assign-on-create, and the Move-to target list. */
+ * `App`): it is the deep filter of the Jobs table and a labelled suggestion in the destination
+ * pickers ("open in the sidebar") — never a create's default destination (ADR-030 §2). */
 export type GroupSelection =
   | { kind: "all" }
   | { kind: "ungrouped" }

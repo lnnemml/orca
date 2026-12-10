@@ -278,6 +278,7 @@ export function ScanProfilePanel({
             onChange={picker.onChange}
             sourceGroupId={picker.sourceGroupId}
             recent={picker.recent}
+            projectRootId={picker.projectRootId}
             onCreateSubgroup={picker.onCreateSubgroup}
             aria-label="Destination group for the refined child"
           />

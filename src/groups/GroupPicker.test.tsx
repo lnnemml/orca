@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import type { Group } from "../types";
-import { GroupPicker, type GroupPickerProps } from "./GroupPicker";
+import { GroupPicker, panelPosition, type GroupPickerProps } from "./GroupPicker";
 
 function g(id: string, name: string, parent_id: string | null): Group {
   return { id, name, parent_id, created_at: "2026-01-01" };
@@ -204,6 +204,20 @@ describe("GroupPicker — a new sub-group from the picker", () => {
     expect(onChange).toHaveBeenLastCalledWith("new-id");
   });
 
+  it("after Create the focus returns to the trigger, not <body> (U1 LOW)", async () => {
+    const onCreateSubgroup = vi.fn(async () => "new-id");
+    mount({ value: "k2", onCreateSubgroup });
+    fireEvent.click(trigger());
+    fireEvent.click(screen.getByRole("button", { name: "New sub-group in «Крок 2»…" }));
+    fireEvent.change(screen.getByLabelText("New sub-group name"), { target: { value: "a" } });
+    screen.getByLabelText("New sub-group name").focus();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
   it("a failed create is shown and picks nothing", async () => {
     const onCreateSubgroup = vi.fn(async () => {
       throw new Error("name taken");
@@ -227,5 +241,141 @@ describe("GroupPicker — a new sub-group from the picker", () => {
     mount({ value: "k2" });
     fireEvent.click(screen.getByRole("button", { name: "Group" }));
     expect(screen.queryByText(/New sub-group/)).toBeNull();
+  });
+});
+
+describe("GroupPicker — Search all projects (ADR-030 §2.2, U2)", () => {
+  const optionTexts = () => screen.getAllByRole("option").map((o) => o.textContent ?? "");
+  const toggle = () => screen.queryByRole("checkbox", { name: "Search all projects" }) as HTMLInputElement | null;
+
+  it("with a project: search and 'All groups' are scoped; the box widens both", () => {
+    mount({ projectRootId: "isrib" });
+    fireEvent.click(trigger());
+    expect(toggle()?.checked).toBe(false);
+    expect(optionTexts().some((t) => t.includes("Сультони"))).toBe(false);
+    fireEvent.change(search(), { target: { value: "b sp" } });
+    expect(optionTexts()).toEqual(["No group"]);
+    fireEvent.click(toggle()!);
+    expect(optionTexts().filter((t) => t.includes("b SP"))).toHaveLength(2);
+    fireEvent.change(search(), { target: { value: "" } });
+    expect(optionTexts().some((t) => t.includes("Сультони › Етап 4 › Крок 2 › b SP"))).toBe(true);
+  });
+
+  it("after a click on the box the search field keeps the keys: ↓/Enter pick from the widened list", () => {
+    const { onChange } = mount({ projectRootId: "isrib" });
+    fireEvent.click(trigger());
+    fireEvent.click(toggle()!);
+    expect(document.activeElement).toBe(search());
+    fireEvent.change(search(), { target: { value: "b sp" } });
+    key("ArrowDown");
+    key("Enter");
+    expect(onChange).toHaveBeenLastCalledWith("sp2");
+  });
+
+  it("is hidden without an active project", () => {
+    mount({ projectRootId: null });
+    fireEvent.click(trigger());
+    expect(toggle()).toBeNull();
+  });
+
+  it("is not persisted: unchecked again on every open", () => {
+    mount({ projectRootId: "isrib" });
+    fireEvent.click(trigger());
+    fireEvent.click(toggle()!);
+    expect(toggle()!.checked).toBe(true);
+    key("Escape");
+    fireEvent.click(trigger());
+    expect(toggle()!.checked).toBe(false);
+    expect(optionTexts().some((t) => t.includes("Сультони"))).toBe(false);
+  });
+
+  it("suggestions stay as they are (recents filtered by project, the sidebar group kept)", () => {
+    mount({ projectRootId: "isrib", recent: ["sp1"], sidebarGroupId: "k3" });
+    fireEvent.click(trigger());
+    const texts = optionTexts();
+    expect(texts.some((t) => t.includes("Крок 2 › b SP"))).toBe(false); // recent outside the project
+    expect(texts.some((t) => t.startsWith("Сультони › Етап 4 › Крок 3") && t.includes("open in the sidebar"))).toBe(true);
+  });
+});
+
+describe("GroupPicker — panel placement in a short window (U1 LOW)", () => {
+  const rect = (top: number, bottom: number) =>
+    ({ top, bottom, left: 10, right: 210, width: 200, height: bottom - top }) as DOMRect;
+
+  it("a normal window is unchanged: below the trigger, height to the edge", () => {
+    expect(panelPosition(rect(100, 130), 1200, 800)).toEqual({ top: 134, left: 10, width: 380, maxHeight: 420 });
+  });
+
+  it("a < 260 px window: the height never reaches ≤ 0 and the panel stays inside the viewport", () => {
+    for (const [top, bottom, vh] of [
+      [100, 130, 150],
+      [20, 50, 120],
+      [190, 220, 230],
+      [5, 25, 40],
+    ]) {
+      const p = panelPosition(rect(top, bottom), 1200, vh);
+      const h = p.maxHeight as number;
+      expect(h).toBeGreaterThan(0);
+      expect(h).toBeGreaterThanOrEqual(Math.min(140, vh - 16));
+      if (p.top !== undefined) expect((p.top as number) + h).toBeLessThanOrEqual(vh - 8);
+      else expect((p.bottom as number) + h).toBeLessThanOrEqual(vh - 8);
+    }
+  });
+});
+
+describe("GroupPicker — a scroll inside the panel's own list does not re-place it (U1 LOW)", () => {
+  it("only a scroll outside the panel calls the trigger's rect", () => {
+    mount();
+    const spy = vi.spyOn(trigger(), "getBoundingClientRect");
+    fireEvent.click(trigger());
+    const list = screen.getByRole("listbox");
+    spy.mockClear();
+    fireEvent.scroll(list);
+    expect(spy).not.toHaveBeenCalled();
+    fireEvent.scroll(document);
+    expect(spy).toHaveBeenCalled();
+  });
+});
+
+describe("GroupPicker — Tab leaves the open panel closed (U1 LOW)", () => {
+  function mountBetween(props: Partial<GroupPickerProps> = {}) {
+    const onChange = vi.fn();
+    const onDismiss = vi.fn();
+    render(
+      <div>
+        <button>before</button>
+        <GroupPicker groups={groups} value={null} onChange={onChange} onDismiss={onDismiss} aria-label="Group" {...props} />
+        <button>after</button>
+      </div>,
+    );
+    return { onChange, onDismiss };
+  }
+
+  it("Tab off the last control closes the panel, picks nothing, and focuses the element after the trigger", () => {
+    const { onChange, onDismiss } = mountBetween();
+    fireEvent.click(trigger());
+    search().focus(); // the only focusable control of this panel: first and last
+    fireEvent.keyDown(search(), { key: "Tab" });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "after" }));
+  });
+
+  it("Shift+Tab off the search field closes it and focuses the element before the trigger", () => {
+    mountBetween();
+    fireEvent.click(trigger());
+    search().focus();
+    fireEvent.keyDown(search(), { key: "Tab", shiftKey: true });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "before" }));
+  });
+
+  it("Tab between the panel's own controls keeps it open (search → Search all projects)", () => {
+    mountBetween({ projectRootId: "isrib" });
+    fireEvent.click(trigger());
+    search().focus();
+    fireEvent.keyDown(search(), { key: "Tab" });
+    expect(screen.queryByRole("combobox")).not.toBeNull();
   });
 });

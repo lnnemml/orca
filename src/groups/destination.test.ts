@@ -314,12 +314,12 @@ describe("resolveDefaultDestination — tiers fall through when a group is gone"
 // Moved verbatim from GroupSelect.test.tsx when `<GroupSelect>` was replaced by `<GroupPicker>`
 // (ADR-030 U1 Part B) — the function moved here with them.
 describe("resolveGroupAssignment — the New Job assign decision", () => {
-  it("untouched + no active group (null) → NO-OP (don't clobber a create-path default)", () => {
+  it("untouched + no default group (null) → NO-OP (don't clobber a create-path default)", () => {
     // e.g. a NEB-TS's reactant-inherited group (Unit 1) must survive an untouched picker.
     expect(resolveGroupAssignment(false, null)).toEqual({ assign: false });
   });
 
-  it("untouched + an active group → assign it (today's assign-on-create)", () => {
+  it("untouched + a default group (the picker's displayed default) → assign it", () => {
     expect(resolveGroupAssignment(false, "g1")).toEqual({ assign: true, groupId: "g1" });
   });
 

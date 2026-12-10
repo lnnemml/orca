@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Group, Job } from "../types";
 import { resolveGroupAssignment, shouldRecordRecent } from "./destination";
 import { loadRecentDestinations, rememberDestination } from "./recent-destinations";
+import { useActiveProject, useActiveProjectRootId } from "./active-project";
 
 /** Create a group under `parentId` (the picker's "New sub-group in «…»…"); the caller adds the
  *  returned group to its list. */
@@ -48,6 +49,8 @@ export interface GroupPickerState {
   sourceGroupId: string | null;
   /** The last-used destinations (the picker's other suggestions). */
   recent: string[];
+  /** The verified active project's root (`<GroupPicker projectRootId>`); `null` = all projects. */
+  projectRootId: string | null;
   /** Wire straight into `<GroupPicker onChange>`. Marks the picker touched. */
   onChange: (groupId: string | null) => void;
   /** Wire into `<GroupPicker onCreateSubgroup>`: `create_group`, added to `groups`. */
@@ -77,10 +80,20 @@ export function useGroupPicker(seedGroupId: string | null): GroupPickerState {
   const [recent, setRecent] = useState<string[]>([]);
   const [pickedGroupId, setPickedGroupId] = useState<string | null>(seedGroupId);
   const [groupTouched, setGroupTouched] = useState(false);
+  const projectRootId = useActiveProjectRootId();
+  // Every load of the group list judges the active project (ADR-030 §1); a failed load judges nothing.
   useEffect(() => {
+    const token = useActiveProject.getState().beginGroupLoad();
     invoke<Group[]>("list_groups")
-      .then((list) => setGroups(Array.isArray(list) ? list : []))
-      .catch(() => setGroups([]));
+      .then((list) => {
+        const items = Array.isArray(list) ? list : [];
+        setGroups(items);
+        useActiveProject.getState().revalidate(Array.isArray(list) ? { ok: true, items } : { ok: false }, token);
+      })
+      .catch(() => {
+        setGroups([]);
+        useActiveProject.getState().revalidate({ ok: false }, token);
+      });
     void loadRecentDestinations().then(setRecent);
   }, []);
   useEffect(() => {
@@ -112,6 +125,7 @@ export function useGroupPicker(seedGroupId: string | null): GroupPickerState {
     pickedGroupId,
     sourceGroupId: seedGroupId,
     recent,
+    projectRootId,
     onChange,
     onCreateSubgroup,
     assignPicked,

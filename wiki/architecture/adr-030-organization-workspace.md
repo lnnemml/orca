@@ -378,3 +378,32 @@ Two decisions taken while U1 Part B was built (log: 2026-12-07, "ADR-030 U1 Part
    Create & Run releases the pick (after its group assignment); "Find conformers" does not — the draft is
    not cleared, so the user's pick stays. A seed still releases it. This narrows "a successful create"
    in §2 "Sticky picks".
+
+## Clarifications at U2 (Anton, 2026-12-10)
+
+Decisions taken as U2 (projects) was decomposed (log: 2026-12-10, "ADR-030 U2 Part A"). They narrow or replace the
+named §1 passages; the rest of §1 stands.
+
+1. **The active project's root is the sidebar's top node.** With a project active, the tree is that project's
+   subtree with the root as its single top node; clicking it is the project's deep filter. There is **no
+   separate fixed "All jobs in this project" entry** — the root row is it, and carries the existing row actions
+   (rename, export, move, delete) for the project. With "all projects" the sidebar is today's tree with the
+   fixed "All jobs". This replaces §1's "fixed entries become 'All jobs in this project' and …".
+2. **The switcher is a native `<select>` above the Jobs sidebar**: "All projects" (a real choice, and the
+   state when `active_project` is absent or `""`, so a first launch changes nothing), then the roots ordered by
+   `compareGroups`; beside it "＋ New project". A new project becomes active. Switching resets the sidebar
+   selection to the new project's root ("All jobs" for all projects).
+3. **Molecules are deferred to U3.** Molecules have no `group_id` until U3, so there is nothing to scope; the
+   Molecules screen reads the active project together with its own tree in U3. This narrows U2's "the picker
+   and Molecules read the active project" to the picker.
+4. **"No project"** (English, like the rest of the UI) replaces "Ungrouped" and §1's "Без проєкту": the fixed
+   entry for `group_id NULL`, shown whatever project is active.
+5. **The fallback never judges an unloaded or failed group list.** A group list that has not loaded, or whose
+   load failed, gives the result "unverified": the stored `active_project` is kept untouched. Only a **loaded**
+   list can declare the id stale — deleted (not in the list) or no longer a root (now inside another group) —
+   which resolves to all projects with a notice, never to another root. A transient error must not wipe a valid
+   setting (the same principle as ADR-026 item 9's `listLoaded`).
+6. **"Root" is one definition**: a group whose path (`groupPath`) has length 1 — the definition of
+   `projectRootOf` and `buildGroupTree`, so a group with a dangling `parent_id` (an orphan) is a root and a
+   project. No second `parent_id === null` check.
+   §1's `parent_id IS NULL` means a parent chain of length 1 (equivalent while foreign keys are on).

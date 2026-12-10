@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 
 import type { Group, Job, JobStatus, ServerProfile } from "../types";
 import { formatEnergy, formatLaptopUtc, formatWallTime } from "../format";
 import { GroupSidebar } from "../groups/GroupSidebar";
-import { filterJobsByGroup, type GroupSelection } from "../groups/tree";
+import type { GroupSelection } from "../groups/tree";
+import { filterJobsInProject, selectionInProject } from "../groups/projects";
+import { useActiveProject, useActiveProjectRootId } from "../groups/active-project";
 import { filterJobsBySearch } from "../groups/search";
 import { GroupPicker } from "../groups/GroupPicker";
 import { createSubgroup } from "../groups/useGroupPicker";
@@ -29,8 +31,8 @@ interface JobsScreenProps {
   /** Whether the queue is paused — surfaced on `queued` badges so a job that
    *  isn't starting shows why. */
   queuePaused: boolean;
-  /** The active group selection (lifted to App — the single source of truth that
-   *  also drives assign-on-create). */
+  /** The active group selection (lifted to App — the single source of truth). It filters the
+   *  table and is offered as a suggestion by the destination pickers; it is never a default. */
   selection: GroupSelection;
   onSelectionChange: (sel: GroupSelection) => void;
 }
@@ -43,7 +45,13 @@ export function JobsScreen({
 }: JobsScreenProps) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
+  // Whether a `list_groups` has answered: until then `groups` is empty for want of an answer, and
+  // nothing may be judged against it (the selection guard below).
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
+  // The active project (ADR-030 §1): only a root the last loaded list verified scopes anything.
+  const projectRootId = useActiveProjectRootId();
+  const projectNotice = useActiveProject((s) => s.notice);
   const [error, setError] = useState<string | null>(null);
   // What the last Cancel / Retry cancel / Undo cancel answered, in words (ADR-024 o22.14.7).
   const [notice, setNotice] = useState<string | null>(null);
@@ -116,22 +124,34 @@ export function JobsScreen({
   // catch, so a profile failure never fails the job list.
   const [profiles, setProfiles] = useState<readonly ServerProfile[] | null>(null);
 
+  // Reloads overlap (a `job:status` reload, Refresh, a sidebar mutation): only the newest load's answer
+  // is applied, so a superseded one never overwrites newer jobs and groups.
+  const loadGen = useRef(0);
   const load = useCallback(async () => {
+    const gen = ++loadGen.current;
+    const token = useActiveProject.getState().beginGroupLoad();
     try {
       const [jobList, groupList, profileList] = await Promise.all([
         invoke<Job[]>("list_jobs"),
-        invoke<Group[]>("list_groups"),
+        // Every load of the group list judges the active project; a failed one judges nothing.
+        invoke<Group[]>("list_groups").catch((e: unknown) => {
+          useActiveProject.getState().revalidate({ ok: false }, token);
+          throw e;
+        }),
         invoke<ServerProfile[]>("list_server_profiles").catch(() => null),
       ]);
+      if (gen !== loadGen.current) return;
       setJobs(jobList);
       setGroups(groupList);
+      setGroupsLoaded(true);
+      useActiveProject.getState().revalidate({ ok: true, items: groupList }, token);
       setProfiles(Array.isArray(profileList) ? profileList : null);
       const liveRemote = jobList.filter((j) => remoteView(j, null).kind === "live").map((j) => j.id);
       void remoteTracker.current?.read(liveRemote);
     } catch (e) {
-      setError(String(e));
+      if (gen === loadGen.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (gen === loadGen.current) setLoading(false);
     }
   }, []);
 
@@ -198,6 +218,24 @@ export function JobsScreen({
     [load],
   );
 
+  // "Move…"'s "New sub-group": the created group joins `groups` at once, so it is in the tree and
+  // the pickers even when the move that follows fails (and no reload happens).
+  const createMoveSubgroup = useCallback(async (parentId: string, name: string) => {
+    const g = await createSubgroup(parentId, name);
+    setGroups((prev) => (prev.some((x) => x.id === g.id) ? prev : [...prev, g]));
+    return g.id;
+  }, []);
+
+  // A project switch (the sidebar's switcher, "＋ New project", deleting the active project): the
+  // active project changes and the selection goes to its root ("All jobs" for all projects).
+  const switchProject = useCallback(
+    (rootId: string | null) => {
+      void useActiveProject.getState().setActive(rootId);
+      onSelectionChange(rootId === null ? { kind: "all" } : { kind: "group", id: rootId });
+    },
+    [onSelectionChange],
+  );
+
   // The list is read after the listeners are attached ("listen first, then ask", o16.7) and again on
   // every `job:status` (the queue advances jobs; the event carries no `mcp_state`, so "Claude is
   // submitting" clears only through this reload) and every `groups:changed` (Claude made a group,
@@ -214,20 +252,27 @@ export function JobsScreen({
     };
   }, [load]);
 
-  // If the selected group vanished (deleted elsewhere), fall back to "All jobs" so
-  // the filter never points at a non-existent group.
+  // Keep the selection inside what the sidebar shows (`selectionInProject`): with a project active,
+  // "All jobs" and a group outside it go to the project's root; with all projects, a group that
+  // vanished (deleted elsewhere) goes to "All jobs". Judged only once the group list has answered.
   useEffect(() => {
-    if (
-      selection.kind === "group" &&
-      groups.length > 0 &&
-      !groups.some((g) => g.id === selection.id)
-    ) {
-      onSelectionChange({ kind: "all" });
-    }
-  }, [selection, groups, onSelectionChange]);
+    if (!groupsLoaded) return;
+    const next = selectionInProject(selection, projectRootId, groups);
+    const same =
+      next.kind === selection.kind &&
+      (next.kind !== "group" || (selection.kind === "group" && next.id === selection.id));
+    if (!same) onSelectionChange(next);
+  }, [selection, groups, groupsLoaded, projectRootId, onSelectionChange]);
 
-  // Compose: group filter FIRST (4.7.3), then the search/status filter (4.7.4).
-  const groupJobs = filterJobsByGroup(jobs, selection, groups);
+  // Jobs filed directly in each group — the delete-a-project confirmation counts them.
+  const directJobCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const j of jobs) if (j.group_id !== null) m.set(j.group_id, (m.get(j.group_id) ?? 0) + 1);
+    return m;
+  }, [jobs]);
+
+  // Compose: the project-scoped group filter FIRST, then the search/status filter (4.7.4).
+  const groupJobs = filterJobsInProject(jobs, selection, projectRootId, groups);
   const visibleJobs = filterJobsBySearch(groupJobs, query, statuses);
   const filterActive = query.trim() !== "" || statuses.size > 0;
   // Rows whose title another VISIBLE row shares get their created time beside it (W1-U, C4).
@@ -301,7 +346,7 @@ export function JobsScreen({
     selection.kind === "all"
       ? "All jobs"
       : selection.kind === "ungrouped"
-        ? "Ungrouped"
+        ? "No project"
         : (groups.find((g) => g.id === selection.id)?.name ?? "Group");
 
   return (
@@ -313,6 +358,11 @@ export function JobsScreen({
           onSelect={onSelectionChange}
           onChanged={load}
           onError={setError}
+          projectRootId={projectRootId}
+          onSwitchProject={switchProject}
+          projectNotice={projectNotice}
+          onDismissProjectNotice={() => useActiveProject.getState().dismissNotice()}
+          directJobCounts={directJobCounts}
         />
 
         <div className="jobs-main">
@@ -412,7 +462,9 @@ export function JobsScreen({
               {jobs.length === 0
                 ? "No jobs yet — create one from “New Job”."
                 : groupJobs.length === 0
-                  ? "No jobs in this group."
+                  ? selection.kind === "ungrouped"
+                    ? "No jobs without a project."
+                    : "No jobs in this group."
                   : "No jobs match this filter."}
             </div>
           ) : (
@@ -576,9 +628,10 @@ export function JobsScreen({
                               value={job.group_id}
                               aria-label={`Move “${job.title}” to a group`}
                               sidebarGroupId={selection.kind === "group" ? selection.id : null}
+                              projectRootId={projectRootId}
                               onChange={(g) => moveJob(job.id, g)}
                               onDismiss={() => setMovingJobId(null)}
-                              onCreateSubgroup={async (parentId, name) => (await createSubgroup(parentId, name)).id}
+                              onCreateSubgroup={createMoveSubgroup}
                             />
                           </span>
                         ) : (

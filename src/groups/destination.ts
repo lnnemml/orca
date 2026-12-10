@@ -202,7 +202,7 @@ export interface DefaultDestinationInput {
   nebReactantGroupId?: string | null;
   recent: string[];
   groups: Group[];
-  /** The active project's root; always `null` in U1, supplied by U2. */
+  /** The active project's root; `null` = all projects (the first-launch state). */
   activeProjectRootId: string | null;
 }
 

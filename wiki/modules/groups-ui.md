@@ -1,24 +1,31 @@
 # Module: job groups UI (the Jobs-view sidebar)
 
-**Status:** built (Phase 4.7.3–4.7.4; the destination picker is ADR-030 U1). The tree sidebar + deep
-filter + a search/status filter over the Jobs view, and **one searchable path picker, `<GroupPicker>`, at
-the eight places a job or a group is filed**: New Job, the five derived-spawn sites, Jobs "Move…" and the
-sidebar's group "Move to" ([ADR-030](../architecture/adr-030-organization-workspace.md) §2).
+**Status:** built (Phase 4.7.3–4.7.4; the destination picker is ADR-030 U1; projects are ADR-030 U2). The
+tree sidebar + deep filter + a search/status filter over the Jobs view, **projects** (a root group is a
+project; one active project scopes the sidebar, the table and the pickers —
+[ADR-030](../architecture/adr-030-organization-workspace.md) §1), and **one searchable path picker,
+`<GroupPicker>`, at the eight places a job or a group is filed**: New Job, the five derived-spawn sites, Jobs
+"Move…" and the sidebar's group "Move to" (ADR-030 §2).
 **Files:** `src/groups/tree.ts` (pure group logic), `src/groups/tree.test.ts`,
 `src/groups/search.ts` (pure search/status logic), `src/groups/search.test.ts`,
 `src/groups/destination.ts` (+`.test.ts`, the destination-picker cores),
+`src/groups/projects.ts` (+`.test.ts`, the project cores — ADR-030 U2),
+`src/groups/active-project.ts` (+`.test.ts`, the active-project store), `src/groups/spawn-sites.project.test.tsx`
+(the five spawn sites pass the verified root to their picker),
 `src/groups/GroupPicker.tsx` (+`.test.tsx`, the picker), `src/groups/recent-destinations.ts` (+`.test.ts`,
 the last-used I/O), `src/groups/useGroupPicker.ts` (+`.test.tsx`, the derived-spawn hook, `useJobGroupId`,
 `createSubgroup`), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/jobs/CopyId.tsx` (+`.test.tsx`),
 `src/jobs/job-id.ts`, `src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`,
-`JobsScreen.move.test.tsx`), `src/App.tsx` (lifted selection), `src/screens/NewJobScreen.tsx` +
+`JobsScreen.move.test.tsx`, `JobsScreen.project.test.tsx`), `src/App.tsx` (lifted selection; reads the
+active project once at start), `src/screens/NewJobScreen.tsx` +
 `src/screens/new-job-draft.ts` (the New Job picker), the five spawn sites (`scan/ScanProfilePanel.tsx`,
 `scan/ScanSurface2dPanel.tsx`, `reactions/NebBandPanel.tsx`, `spectrum/ConnectivityPanel.tsx`,
 `screens/JobDetailScreen.tsx`), group, picker and filter styles in `src/styles/app.css`.
 **Data layer:** [groups.md](groups.md) (schema v16 + the CRUD commands this UI composes).
 **Decision record:** [ADR-019](../architecture/adr-019-job-organization.md) (Decision 3);
 [ADR-030](../architecture/adr-030-organization-workspace.md) §2 (the picker, its defaults, last-used,
-sticky picks) — built in U1 (`wiki/log.md`, 2026-12-07, "ADR-030 U1 Part B").
+sticky picks) — built in U1 (`wiki/log.md`, 2026-12-07, "ADR-030 U1 Part B"); §1 projects and the "Clarifications
+at U2" — built in U2 (`wiki/log.md`, 2026-12-10, "ADR-030 U2 Part A" / "Part B").
 
 ## The single source of truth
 
@@ -28,7 +35,8 @@ The active selection is **one `GroupSelection` state lifted to `App`** —
 switch to "New Job" (the destination picker offers it there). That one selection drives **three**
 things, so they can never disagree:
 
-1. **The deep jobs filter** — `JobsScreen` renders `filterJobsByGroup(jobs, selection, groups)`.
+1. **The deep jobs filter** — `JobsScreen` renders `filterJobsInProject(jobs, selection, projectRootId,
+   groups)` (`filterJobsByGroup` over the project-scoped selection, below).
 2. **A destination suggestion** — `App` derives `activeGroupId = selection.kind === "group" ?
    selection.id : null` and passes it to `NewJobScreen`, whose picker lists it as "open in the
    sidebar". It is **never the default**: the sidebar is a viewing state, and defaulting to it misfiled
@@ -38,6 +46,10 @@ things, so they can never disagree:
 
 Filter (1) and exclusion (3) both derive from the **same** pure `descendantGroupIds` (one subtree
 walk, reused — not two hand-rolled walks).
+
+The **active project** is a second, separate app-level state: the `useActiveProject` store
+(`active-project.ts`, below), persisted in `settings`. The selection is kept inside it by
+`selectionInProject`; the two never merge.
 
 ## Pure logic (`src/groups/tree.ts`, unit-tested — no React, no `invoke`)
 
@@ -90,7 +102,8 @@ ordered by `tree.ts`'s `compareGroups` (exported for this).
   exists (an active project root that is missing skips straight to the global recent) — **except `neb`,
   which never falls through**: it is exactly what Rust will stamp, the reactant's group if it is in `groups`,
   else `null` (Rust copies the reactant's current `group_id`, already NULL for an ungrouped reactant or a
-  deleted group). `activeProjectRootId` is always `null` until U2.
+  deleted group). `activeProjectRootId` is the **verified** active project's root (`useActiveProjectRootId`),
+  `null` for all projects.
 - **Suggestions.** `suggestDestinations` = the source job's group, then up to 5 live recents (only those
   under the active project when it is non-null), then the sidebar group; a group listed twice keeps its
   first reason (`source` | `recent` | `sidebar`), a missing id is dropped. The source is removed from the
@@ -105,23 +118,106 @@ ordered by `tree.ts`'s `compareGroups` (exported for this).
   a no-op **whatever it displays**, so Rust's reactant-group stamp stands, while a touched NEB pick still
   wins.
 
+## Projects (`src/groups/projects.ts`)
+
+The pure cores of [ADR-030](../architecture/adr-030-organization-workspace.md) §1 and its U2 clarifications
+(tests in `projects.test.ts`). **A project is a root group**; no schema. No React, no `invoke`, no store, no
+settings I/O — the store over them is `active-project.ts` (next section).
+
+- **One definition of root.** `isProjectRoot(groups, id)` = `groupPath(groups, id).length === 1` (an orphan
+  with a dangling `parent_id` is a root, as in `projectRootOf` / `buildGroupTree`; cycle-safe; an unknown id
+  is not). `projectRoots(groups)` = every root by `compareGroups` — the switcher's options.
+- **The stored setting.** `ACTIVE_PROJECT_KEY = "active_project"`: a root group id; absent or `""` = all
+  projects. `resolveActiveProject(stored, list)` takes the list as `{ ok: true; items } | { ok: false }`
+  (structurally a `ListResult<Group>`) and returns `all` (absent/`""`), `project { rootId }`,
+  `stale { kind: "deleted" | "not-a-root" (+ name, where it now sits) }`, or `unverified { storedId }`.
+  **An unloaded or failed list is `unverified` and never stale** — the stored id is kept, so a transient error
+  cannot wipe a valid setting; only a loaded list gives a verdict, and the verdict is all projects, never
+  another root. Nothing scopes by an `unverified` id: the one scoping root is the store's `verifiedRootId`
+  (below). `projectNotice(stale)` is the sentence ("The active project no longer exists — showing
+  all projects." / "«X» is no longer a project (it is now inside ‹path›) — showing all projects.").
+- **The scoped selection.** `selectionInProject(sel, rootId, groups)`: with a project active, `all` → the
+  root (the root row is the project's deep filter), a group outside the root's subtree → the root, `ungrouped`
+  ("No project") and a group inside it unchanged; with all projects, a group missing from the list → `all`,
+  else unchanged. A `rootId` that is not a **root** in the list (`isProjectRoot`: absent, or present but now a
+  child folder) scopes nothing — the all-projects case. `filterJobsInProject(jobs, sel, rootId,
+  groups)` = `filterJobsByGroup` over that selection — the existing deep filter, composed, not a second one:
+  root selected → the project's subtree only (no other project's jobs, no `group_id NULL`); `ungrouped` → the
+  NULL jobs whatever project is active.
+- **New group's parent.** `newGroupParent(sel, rootId)`: the selected group, else the active root, else
+  `null` (a new root = a new project).
+- **Delete confirmation.** `deleteGroupConfirmation(groups, group, directJobCount)` → `{ title, message }`.
+  A non-root keeps the group text. A root is "Delete project": names it, says its N child groups become
+  projects and lists them by `compareGroups` (capped at 10, then "…and K more"), says the M jobs filed directly
+  in it go to "No project", and that no job is deleted (N = 0 / M = 0 have their own wording). Copy only — the
+  promotion itself is ADR-019 Decision 3, unchanged. Known imprecision: an orphan root (a dangling
+  `parent_id`) would be described as sending its jobs to "No project", while Rust promotes them to the
+  dangling parent id; unreachable while foreign keys are on.
+
+`draftDefaultInput(draft, recent, activeProjectRootId)` (`new-job-draft.ts`) takes the active project's root
+(`null` = all projects) and passes it to `resolveDefaultDestination`: a blank draft prefers a last-used in that
+project, then the root, then the global last-used; an iteration and a NEB are unmoved.
+
+## The active project (`src/groups/active-project.ts`)
+
+A Zustand store, `useActiveProject`, over the cores above (tests in `active-project.test.ts`). It holds the raw
+`settings` value (`stored`; `undefined` until read), the last group list that loaded **successfully** (`list`),
+`active` = `resolveActiveProject(stored, list)`, the stale `notice`, and a switch revision (`rev`).
+
+- **`load()`** — called once by `App` at start: `get_settings` → `active_project` (absent = `""`). A failed read
+  is all projects with no write and no notice. A read that answers after a `setActive` (the revision moved) is
+  discarded — the user's switch stands. Otherwise it is judged against the last loaded list, so a read that
+  answers after a list loaded is still checked.
+- **`revalidate(list, token)`** — called on **every** load of the group list: `JobsScreen.load`, New Job's mount
+  load, `useGroupPicker`'s load (`{ ok: false }` when the load failed). Each load takes its token from
+  `beginGroupLoad()` **before** it asks (`{ rev, seq }`: the switch revision and the load's order). `ok: false`
+  changes nothing. A list older (`seq`) than the remembered one changes nothing. A list whose load began before
+  the last `setActive` (`rev`) is remembered and may confirm the chosen id, but never declares it stale — it may
+  predate the project ("＋ New project" switches right after its create, while an earlier reload is in flight).
+  Otherwise a loaded list that makes the stored id stale gives all projects, writes `""`, and sets
+  `notice = projectNotice(…)` — never another root.
+- **`setActive(rootId | null)`** — the user's switch: applied at once, the notice cleared, `rootId ?? ""`
+  written. An id the last list does not show as a root yet (a project created a moment ago, a list that failed
+  to reload) is kept `unverified`, never `stale`, until the next successful load judges it.
+- **Writes** go through one promise chain (in call order); a failed write is logged (`console.error`) and never
+  thrown.
+- **`useActiveProjectRootId()`** — the root every consumer scopes by: `verifiedRootId(active)`, i.e. the id only
+  when `status === "project"`, else `null`. Never the unverified stored id: `searchGroupsByPath` drops every
+  group when the root is absent from the list, so an unchecked id would empty the picker.
+
 ## The sidebar (`GroupSidebar.tsx`)
 
-Renders the two special roots — **"All jobs"** (no filter) and **"Ungrouped"** (`group_id IS
-NULL`) — then `buildGroupTree(groups)` with per-node **expand/collapse**. Clicking a node sets the
-lifted `GroupSelection`. Per-group inline actions (revealed on row hover; **no drag-and-drop** —
-an explicit picker is the ratified choice, DnD over WebKitGTK deferred):
+At the top, the **project switcher**: a native `<select aria-label="Project">` — "All projects" first (the
+state when `active_project` is absent or `""`), then `projectRoots(groups)` — with **"＋ New project"** beside
+it (an inline name input → `create_group(name, null)` → reload → the new root becomes active). A switch calls
+the host's `onSwitchProject`, which sets the active project and moves the selection to the new root ("All
+jobs" for all projects). Under the switcher, the stale-project **notice** with a ✕ to dismiss it.
 
-- **New subgroup** (`＋`) / top-level **"＋ New group"** — an inline name input →
-  `create_group(name, parentId | null)`.
+Then the fixed entries: **"All jobs"** (no filter) only when all projects are shown, and **"No project"**
+(`group_id IS NULL`) always, whatever project is active. Then the tree with per-node **expand/collapse**:
+with a project active, `buildGroupTree` over the project's subtree (`descendantGroupIds(groups, root)`), so the
+**root is the single top node** — clicking it is the project's deep filter and its row actions (＋, rename,
+move, export, delete) are the project's; with all projects, `buildGroupTree(groups)`. The filter box and
+Collapse all work on the groups shown. Clicking a node sets the lifted `GroupSelection`. Per-group inline
+actions (revealed on row hover; **no drag-and-drop** — an explicit picker is the ratified choice, DnD over
+WebKitGTK deferred):
+
+- **New subgroup** (`＋`) — an inline name input → `create_group(name, parentId)`. The bottom **"＋ New group in
+  «leaf»"** creates under `newGroupParent(selection, projectRootId)` (the selected group, else the project
+  root); when that is `null` (all projects, nothing selected) the button is hidden and a root is made with
+  "＋ New project". Enter followed by a blur creates once.
 - **Rename** (`✎`) — an inline input (Enter/blur commits, Escape cancels) → `rename_group(id, name)`.
 - **Move to…** (`⇄`) — a `<GroupPicker>` opened at once on the group's current parent, with the group and
   its descendants excluded, the root choice named **"(new project)"** (a root group is a project,
-  ADR-030 §1) and no sub-group warning (a parent is a normal target for a group) → `move_group(id, target |
-  null)`. Esc, a click outside or ✕ cancels.
-- **Delete** (`🗑`) — a `confirm` (`@tauri-apps/plugin-dialog`, warning; copy: "sub-groups and jobs
-  move up to the parent — no job is deleted") → `delete_group(id)`. If the deleted group was
-  selected, the selection falls back to "All jobs".
+  ADR-030 §1), no sub-group warning (a parent is a normal target for a group) and the active project's scope
+  (so moving the project's own root under another project needs "Search all projects") → `move_group(id,
+  target | null)`. Esc, a click outside or ✕ cancels. Moving the active project under a group needs no special
+  case: the reload's `revalidate` finds it is no longer a root and shows the notice.
+- **Delete** (`🗑`, titled "Delete project" on a root) — a `confirm` (`@tauri-apps/plugin-dialog`, warning)
+  whose title and text are `deleteGroupConfirmation(groups, group, directJobCount)` (the host passes the
+  direct-job counts from its job list) → `delete_group(id)`. Deleting the **active** project switches to all
+  projects (`onSwitchProject(null)`: no notice — the user did it) before the reload; otherwise, if the deleted
+  group was selected, the selection falls back to "All jobs" (the project's root, by the guard).
 
 Every mutation calls `onChanged()` (reload groups + jobs). The sidebar re-implements **none** of the
 cycle guard beyond hiding self+descendants from the Move-to targets — the backend `move_group` is the
@@ -133,7 +229,7 @@ non-empty the tree shows `filterGroupTree`'s `visible` groups, and a group is op
 `expand`; the user's `collapsed` set is **never written by the filter**, so clearing it (the ✕, Esc
 or an empty box) restores exactly the state the user left. While filtering the twisties and Collapse
 all are inert (they would change state the filter hides). Nothing visible shows "No groups match".
-Collapse all sets `collapsed = collapsibleGroupIds(groups)`.
+Collapse all sets `collapsed = collapsibleGroupIds(shown groups)`.
 
 ## Inline job rename (`jobs/InlineRename.tsx`, unit 3)
 
@@ -160,9 +256,17 @@ to reload); the row keeps its existing click (open detail) + Cancel / Run / Dele
 and gains a **"Move…"** action → a `<GroupPicker>` opened at once on the job's current group (its path, the
 sub-group warning, "No group", the sidebar group as a suggestion, "New sub-group in «…»…") →
 `move_job(job.id, group | null)` (a job has no cycle concern, so every group is a valid target); the picker
-sits in a `stopPropagation` wrapper so a pick never opens the job. A
-guard effect resets the selection to "All jobs" if the selected group vanished (deleted elsewhere),
-so the filter never points at a non-existent group.
+sits in a `stopPropagation` wrapper so a pick never opens the job, and is scoped to the active project. A
+sub-group created there joins `groups` at once, so it is shown even when the move that follows fails.
+
+`load()` passes every group-list answer to `useActiveProject.revalidate` with the token it took before asking
+(`{ ok: false }` when `list_groups` failed). Reloads overlap (`job:status`, `groups:changed`, Refresh, a sidebar
+mutation), so `load()` carries a generation counter: only the newest load's answer (jobs, groups, error, the
+loading flag) is applied — a superseded answer never overwrites newer data. A guard effect keeps the selection inside what the sidebar shows — `selectionInProject(selection,
+projectRootId, groups)`, once a list has answered: with a project active, "All jobs" and a group outside it go
+to the project's root; with all projects, a group that vanished (deleted elsewhere) goes to "All jobs".
+`switchProject(rootId)` = `setActive(rootId)` + the selection set to the root (`{all}` for all projects). The
+screen also derives the direct-job count per group (for the sidebar's delete confirmation).
 
 `groups:changed` (ADR-027 M4 amendment, item 7): Claude's `create_group` tool creates a group while the
 screen is open, and Rust emits the payload-free `groups:changed` once it is committed. The subscription
@@ -175,8 +279,8 @@ already reloads.
 
 ## Search / status filter, composed on the group filter (`search.ts`, Phase 4.7.4)
 
-The rendered rows are **`filterJobsBySearch(filterJobsByGroup(jobs, selection, groups), query,
-statuses)`** — the group filter runs **first**, the search/status filter **second**, so search
+The rendered rows are **`filterJobsBySearch(filterJobsInProject(jobs, selection, projectRootId, groups),
+query, statuses)`** — the project-scoped group filter runs **first**, the search/status filter **second**, so search
 narrows WITHIN the selected group's subtree and never re-widens to all jobs. Both are pure functions
 over `Job[]`; the composition is the single load-bearing invariant here (a regression would show jobs
 outside the selected group when a search is active — a `search.test.ts` composition test pins it).
@@ -195,8 +299,8 @@ outside the selected group when a search is active — a `search.test.ts` compos
 
 The search box + the seven **status chips** (draft…cancelled toggles) + a Clear affordance are
 **local** state on `JobsScreen` (not lifted to `App`, not persisted). The empty-state is three-way:
-"No jobs yet" (`jobs` empty) vs "No jobs in this group" (`groupJobs` empty) vs **"No jobs match this
-filter"** (the search over-narrowed) — so an over-narrow combination reads as a filter, not an empty
+"No jobs yet" (`jobs` empty) vs "No jobs in this group" (or "No jobs without a project" for "No project";
+`groupJobs` empty) vs **"No jobs match this filter"** (the search over-narrowed) — so an over-narrow combination reads as a filter, not an empty
 app.
 
 ## Job id and duplicate titles (`src/jobs/job-id.ts`)
@@ -263,18 +367,29 @@ the host decides what a pick means and owns the group list. It replaces the flat
   the job will sit beside them, not in them." Off for the sidebar's group move.
 - **Open**: a panel portalled into `document.body` and positioned `fixed` from the trigger's rectangle
   (below it, above it when there is less room below; at least 380 px wide, clamped to the viewport;
-  re-placed on a resize and on a scroll of any ancestor), so the narrow sidebar (`overflow-y: auto`) and
-  the Jobs table cannot clip it; a click outside both the field and the panel closes it. It has a search field. An
+  re-placed on a resize and on a scroll of any ancestor — a scroll of the panel's own list is ignored), so the
+  narrow sidebar (`overflow-y: auto`) and the Jobs table cannot clip it; in a window too short for either side
+  (`panelPosition`) the height is floored at a usable minimum and the panel slides over the trigger, inside the
+  viewport, rather than vanish. A click outside both the field and the panel closes it. It has a search field. An
   empty query lists the explicit null choice (when `allowUngrouped`), then the **Suggested** rows from
   `suggestDestinations` (`sourceGroupId`, `recent`, `sidebarGroupId`), each labelled "source job's group" /
   "recently used" / "open in the sidebar", then **All groups**; a query lists `searchGroupsByPath` matches,
   then the null choice. Each row shows its path and its number of sub-groups. `excludeIds` are never
-  offered; `projectRootId` scopes search and recents (always `null` until U2).
-- **Keyboard**: typing filters, ↑/↓ move the highlight (the current value is highlighted on open), Enter
-  picks the highlighted row, Esc closes (`onDismiss`); a click outside closes too.
+  offered.
+- **Project scope**: `projectRootId` (the **verified** root, `useActiveProjectRootId`, at all eight sites)
+  scopes search, the "All groups" list and the recent suggestions. With a project it shows a **"Search all
+  projects"** checkbox under the search field: checked, search and "All groups" cover every group; the
+  suggestions are unchanged (recents filtered by project; the source and sidebar groups kept). Not persisted —
+  unchecked on every open. A click on it keeps the focus in the search field.
+- **Keyboard**: typing filters, ↑/↓ move the highlight (the current value is highlighted on open; a scope
+  change re-highlights), Enter picks the highlighted row, Esc closes (`onDismiss`); a click outside closes too.
+  Tab moves between the panel's own controls; **Tab off its last control (Shift+Tab off its first) closes it
+  without a pick** (`onDismiss`) and moves the focus to the element after (before) the trigger — the panel is
+  portalled to the end of `<body>`, so the browser's own next stop would be outside the page.
 - **New sub-group in «leaf»…** (`onCreateSubgroup(parentId, name) => Promise<id>`): a name field under the
   list; the host calls `create_group` (`createSubgroup` in `useGroupPicker.ts`) and adds the group to its
-  list, and the new id becomes the value. A failed create is shown in the panel and picks nothing.
+  list, and the new id becomes the value and the focus returns to the trigger. A failed create is shown in the
+  panel and picks nothing.
 - `autoOpen` opens it on mount (the two Move pickers); `compact` is the small size of the spawn panels and
   the Move pickers.
 
@@ -295,12 +410,17 @@ written, so a history it could not see is never overwritten with `[id]`. Which c
 The "Group" field beside the title is a `<GroupPicker>`, and a line under the row says "Will be created
 in: ‹path›".
 
-- **The untouched default** is `resolveDefaultDestination(draftDefaultInput(draft, recent) + groups)`:
+- **The untouched default** is `resolveDefaultDestination(draftDefaultInput(draft, recent, projectRootId) +
+  groups)`:
   an iteration → the iterated job's group; a NEB route (`nebRouteOf`: a payload and a NEB keyword) →
   exactly what Rust will stamp: the reactant's group (`NebPayload.reactantGroupId`, display only), or "No
   group" when the reactant is ungrouped or its group is gone — never last-used; otherwise the first live
-  last-used destination, else no group. An effect writes it into the draft's `pickedGroupId` while the
-  picker is untouched, once both `list_groups` and the recents have loaded. Caveat: `reactantGroupId` is
+  last-used destination in the active project, else the project's root, else the first live last-used
+  anywhere, else no group. An effect writes it into the draft's `pickedGroupId` while the picker is untouched,
+  once both `list_groups` and the recents have loaded, and rewrites it when the project switches (a touched
+  pick stays). The mount's group load calls `revalidate` first, so `revalidateGroup` resets a deleted pick to
+  the default of the project as it now stands. A stale-project notice is shown under the "Will be created in"
+  line, with Dismiss. Caveat: `reactantGroupId` is
   captured at Generate, so a reactant moved afterwards makes the display stale (Rust stamps its group at create).
 - **Suggestions**: the draft's `sourceGroupId` (an iteration's job; a conformer seed's GOAT job or re-opt
   child — a molecule seed has none), the recents, the sidebar group.
@@ -326,7 +446,8 @@ The same `<GroupPicker>` (compact) sits at the **five result-derived spawn sites
 **source** job's group — a refined or re-opt child belongs with the job it came from, the same rule as
 Rust's source-group stamp.
 
-`useGroupPicker(seedGroupId)` is thin glue: `groups` via `list_groups`, the recents via
+`useGroupPicker(seedGroupId)` is thin glue: `groups` via `list_groups` (each answer passed to
+`useActiveProject.revalidate`), `projectRootId` (the verified root, for the picker), the recents via
 `loadRecentDestinations`, `pickedGroupId` + `groupTouched` with the follow-the-seed-until-touched sync (a
 seed that arrives after an async `useJobGroupId` fetch still lands), `onCreateSubgroup`, and
 `assignPicked(jobId)`, which the site calls after each child's create: `resolveGroupAssignment` → `move_job`,
@@ -354,5 +475,6 @@ no schema change** — the v16 column and all group commands already exist (4.7.
 
 ## Out of scope (deliberately)
 
-Drag-and-drop; molecules/reactions grouping; persisting the active group or the search/status filter
-across restarts; a backend/FTS5 query (search is frontend substring over the in-memory list).
+Drag-and-drop; molecules/reactions grouping (molecules and their project scope are ADR-030 U3); persisting the
+active group (the selection) or the search/status filter across restarts — only the active project is
+persisted; a backend/FTS5 query (search is frontend substring over the in-memory list).

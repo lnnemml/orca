@@ -31,7 +31,7 @@ ALTER TABLE jobs ADD COLUMN group_id TEXT REFERENCES groups(id) ON DELETE SET NU
 - **Adjacency list** (`parent_id`), not closure-table / materialized-path (ADR-019 Decision 2) —
   cheap rename/move/reparent (touch one row) at this scale (hundreds, not millions).
 - **One group per job** — `jobs.group_id` is a single nullable FK, a **tree not tags** (Decision 1).
-  `NULL` = ungrouped (root / "All jobs"). The `group_id` axis is **orthogonal** to the pipeline FKs
+  `NULL` = ungrouped (the sidebar's "No project", ADR-030 §1). The `group_id` axis is **orthogonal** to the pipeline FKs
   `pathway_id` / `source_ensemble_job_id` / `reaction_reference_jobs` (Decision 5) — a job can sit in
   a group AND be a re-opt child AND be a reaction reference simultaneously.
 - **`parent_id` is deliberately NOT `ON DELETE CASCADE`** — a cascade would destroy a subtree, the

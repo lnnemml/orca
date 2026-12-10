@@ -15279,3 +15279,180 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
   return, click-outside, sizes; see the U1 Part B report. Accepted quirk: "Find conformers" from an
   untouched NEB draft files the GOAT job into the reactant's group and records it.
 - **Next.** Verifier CODE → Anton's live gate → commit; then U2 (projects).
+
+## [2026-12-07] milestone | ADR-030 U1 live gate passed; committed `ef33e27`
+- Anton's live gate in WebKitGTK (2026-12-07): "все працює" — the portalled panel in the sidebar "Move to" and
+  the Jobs "Move…" (no clipping), flip/clamp at the window edges, following the field on scroll/resize, ↑/↓/Enter/
+  Esc, NFKC search (`k+` → K⁺), the sub-group warning, create-a-sub-group, the "Will be created in" line for a
+  blank draft, an iteration, a conformer seed, grouped and ungrouped NEB reactants, the pick kept after Find
+  conformers, the compact picker on the five spawn panels.
+- Find conformers from an untouched NEB draft files the GOAT job into the reactant's group and records it as
+  last-used (F6, recorded in groups-ui.md); asked at the gate, no objection — kept, revisit if it misfiles.
+- Verifier CODE: round 1 FAIL (the `{neb}` control did not bite), round 2 PASS WITH FINDINGS (LOW only) at tree
+  `d3322f2`; committed with the tree-hash binding (`git rev-parse HEAD^{tree}` = `d3322f2`).
+- **Carried into U2** (LOW, round 2): stale "assign-on-create" comments (`JobsScreen.tsx:33`, `tree.ts:19`);
+  `panelPosition`'s `maxHeight` floor in a < 260 px window and ignoring the panel's own list scroll; focus
+  after "New sub-group" → Create falls to `<body>`; Tab leaves the open panel; a sub-group created in Jobs
+  "Move…" before a failed move is not shown until reload.
+
+## [2026-12-07] session | Wave 2 design study, ADR-030 accepted, U1 delivered
+- **Done:** design study over the real DB with mockups; ADR-030 (projects = roots, the path picker, molecules in
+  the tree, MCP B7 scope) through four DESIGN rounds — lineage split to ADR-031 (Draft) on Anton's escalation
+  decisions — accepted `82a1263`; U1 (the picker) Part A + Part B, verifier CODE ×3 (one FAIL), live gate,
+  committed `ef33e27`. W1-M live-gate record and wave-1 hashes added.
+- **Decided (Anton):** F1–F4, lineage narrowing then split, NEB reactant-only, non-matching source → no source,
+  sticky reset on seed/create, NFKC search, conformer seed suggests its GOAT group, Find conformers keeps the
+  pick.
+- **Next:** U2 — projects (`active_project`, project switcher, scoped sidebar, "Без проєкту", "New project",
+  delete-a-project confirmation) with the U1 LOW carry-overs; Anton re-files `Сультони · Етап N` under a
+  `Сультони` root once U2 lands. Then U3 molecules (schema — stop `tauri dev`, back up the DB), U4 MCP B7
+  (ADR-027 amendment first). ADR-031 lineage designed on its own.
+
+## [2026-12-10] feat | ADR-030 U2 Part A — project cores (active project, scoped selection, delete-a-project copy)
+- **Decisions (Anton, 2026-12-10)**, recorded as "Clarifications at U2" in ADR-030: the active project's root is the
+  sidebar's top node (no separate "All jobs in this project" entry); a native `<select>` switcher above the
+  sidebar with "All projects" + "＋ New project"; Molecules deferred to U3; "No project" replaces "Ungrouped"; the
+  fallback never judges an unloaded/failed list; one definition of root.
+- **Landed (pure, no component/store/Rust):** `src/groups/projects.ts` — `isProjectRoot` (= `groupPath` length 1,
+  so an orphan is a root), `projectRoots`, `ACTIVE_PROJECT_KEY`, `resolveActiveProject` (`all` / `project` /
+  `stale{deleted|not-a-root}` / `unverified`), `effectiveProjectRootId`, `projectNotice`, `selectionInProject`,
+  `filterJobsInProject` (composes `filterJobsByGroup`), `newGroupParent`, `deleteGroupConfirmation`.
+  `draftDefaultInput(d, recent, activeProjectRootId)` takes the active project (callers in `NewJobScreen.tsx` pass
+  `null` until Part B). Module page `groups-ui.md` gained "Projects (`projects.ts`)".
+- **Tests:** `projects.test.ts` 33 new; `new-job-draft.test.ts` +1 (the active-root default, an iteration and a NEB
+  unmoved). tsc 0 errors; full vitest (`--maxWorkers=2`): 131 files passed + 1 skipped; 1883 tests passed + 2 skipped.
+- **Negative controls (each broken, red, restored byte-identical):** `resolveActiveProject` without the root check →
+  3 red (`a deleted project …`: `expected { status: 'project', rootId: 'gone' } to deeply equal { status: 'stale' …`,
+  the moved-under test, the loaded-empty-list test); an unloaded list judged stale → `an UNLOADED or FAILED list is
+  never judged stale`: `expected { status: 'stale', …(1) } to deeply equal { status: 'unverified', storedId: 'A' }`;
+  `isProjectRoot` as `parent_id === null` → 3 red (`an orphan (dangling parent_id) IS a root`: `expected false to be
+  true`, `projectRoots …`, the orphan delete-title test); `selectionInProject` not resetting a foreign group → 2 red
+  (`expected { kind: 'group', id: 'B1' } to deeply equal { kind: 'group', id: 'A' }`, and `expected [ 'jb1' ] to deeply
+  equal [ 'ja', 'ja1', 'ja11' ]` — B's job leaking into A); `filterJobsInProject` unscoped → 2 red (`expected [ 'ja', 'ja1',
+  'ja11', 'jb', …(3) ] to deeply equal [ 'ja', 'ja1', 'ja11' ]`); the confirmation without the child list → 3 red
+  (`expected 'Delete the project "P"? It has no chi…' to contain 'Its 13 child groups become projects:'`), without the
+  direct-jobs clause → 2 red; `newGroupParent` ignoring the selection → `expected 'A' to be 'A1'`; `draftDefaultInput`
+  dropping the parameter → `an active project: a blank draft defaults to its root …`: `expected 'pb-leaf' to be 'pa'`.
+- **Next:** verifier CODE, then Part B (switcher, scoped sidebar, "No project" label, `JobsScreen` / `NewJobScreen`
+  wiring, the U1 carry-overs).
+
+## [2026-12-10] feat | ADR-030 U2 Part B — project switcher, scoped sidebar, No project, scoped pickers
+- **Landed.** `src/groups/active-project.ts` — the `useActiveProject` Zustand store over the Part A cores:
+  `load()` (once, from `App`), `revalidate(list)` (on every `list_groups` answer: `JobsScreen.load`, New Job's
+  mount load, `useGroupPicker`), `setActive(rootId | null)`, `dismissNotice()`, and `useActiveProjectRootId()`
+  = the **verified** root only (`status === "project"`). The three timings: (a) a settings read answering after
+  a list loaded is judged against that list; (b) a read answering after a switch is discarded (`rev`); (c) a
+  failed reload changes nothing. A stale id → all projects, `""` written, `projectNotice` — never another root.
+  The user's own `setActive` with an id the last list does not show as a root yet is `unverified`, not stale.
+  Writes run through one promise chain; a failed write is logged, never thrown.
+- **Sidebar.** A native `<select aria-label="Project">` ("All projects" + `projectRoots`) with "＋ New project"
+  (create → reload → active); the dismissible notice under it; "All jobs" only with all projects; **"No
+  project"** replaces "Ungrouped"; with a project, the tree is its subtree with the root as the single top node
+  (filter and Collapse all on the shown groups); "＋ New group in «leaf»" under `newGroupParent`, hidden when
+  that is `null`; delete uses `deleteGroupConfirmation` with the direct-job counts, and deleting the active
+  project switches to all projects (no notice) before the reload. A blur after Enter no longer creates twice.
+- **Jobs.** Rows = `filterJobsBySearch(filterJobsInProject(…))`; the selection guard is `selectionInProject`,
+  judged once a list answered (it replaces the vanished-group guard); a switch sets the selection to the new
+  root (`{all}` for all projects); "No project" empty state "No jobs without a project.".
+- **Pickers.** All eight sites pass the verified root (`useGroupPicker` exposes `projectRootId`; the five spawn
+  mounts, New Job, Jobs "Move…", the sidebar's "Move to"). `GroupPicker` shows "Search all projects" with a
+  project: checked → search and "All groups" unscoped; suggestions unchanged; unchecked on every open.
+- **New Job.** `draftDefaultInput(…, projectRootId)` at both callers; the mount load revalidates first, so
+  `revalidateGroup` gets the project as it now stands; the untouched default recomputes on a switch; the
+  project notice sits under "Will be created in", with Dismiss.
+- **U1 LOW carry-overs.** Stale "assign-on-create" comments (`JobsScreen.tsx`, `tree.ts`) and test names
+  (`destination.test.ts`, "untouched + an active group …" → "… a default group (the picker's displayed
+  default)"); `panelPosition` floors the height (`min(140, vh − 16)`) and keeps the panel inside the viewport;
+  the capture-phase scroll listener ignores scrolls inside the panel; focus returns to the trigger after
+  "New sub-group" → Create; Tab off the panel's last control (Shift+Tab off its first) closes it (dismiss, no
+  pick) and focuses the element after (before) the trigger; Jobs "Move…"'s created sub-group joins `groups` at
+  once (shown even when the move fails).
+- **Part A fixups (verifier PASS WITH FINDINGS).** MED-1: `selectionInProject` scopes only by a **root**
+  (`isProjectRoot`), not by any id present in the list (+3 tests: a child-folder `rootId` is unscoped, a root
+  selection is not pushed into a folder, the job filter equals the all-projects view). LOW-2: the U1 Part B
+  entry is restored to its committed text. **Correction to the U1 Part B entry: release ignoring `groupPickRev`
+  → 3 red, not 4, per the round-2 verifier re-run.** LOW-3: the Part A entry's full-suite line. LOW-4: ADR-030
+  "Clarifications at U2" header and the `parent_id IS NULL` line. LOW-1: recorded in `groups-ui.md` (an orphan
+  root's delete text says "No project"; unreachable with foreign keys on).
+- **Tests changed by design.** `GroupSidebar.test.tsx`: the mount passes `projectRootId={null}` +
+  `onSwitchProject` (new required props), `confirm` is a `vi.fn`, and the Move-to `optionTexts` reads the
+  picker's listbox only (the switcher's `<option>`s are options too) — old rule: the sidebar had no switcher;
+  new: ADR-030 U2 decision 2. `destination.test.ts`: two test names (above). `NewJobScreen.draft.test.tsx`
+  and `useGroupPicker.test.tsx`: the store is reset in `beforeEach`.
+- **New tests (63):** `active-project.test.ts` 16; `projects.test.ts` +3; `GroupPicker.test.tsx` +12;
+  `GroupSidebar.test.tsx` +17; `useGroupPicker.test.tsx` +2; `JobsScreen.project.test.tsx` 7;
+  `NewJobScreen.draft.test.tsx` +6. tsc 0 errors; full vitest (`--maxWorkers=2`): 134 files, 1948 tests passed,
+  0 skipped (the two corpus files that skip without the local manual corpus ran here).
+- **Negative controls (each broken, red, restored byte-identical):**
+  - MED-1 presence check back → 3 red (`a rootId that is in the list but NOT a root …`, `a root selection is
+    never pushed down …`, `a non-root rootId … is unscoped`).
+  - Store: no revision check → `the late read is discarded`: `expected { status: 'project', rootId: 'A' } to
+    deeply equal { status: 'project', rootId: 'B' }`; `ok: false` judged → `a failed reload after a good one
+    keeps the project`: `expected { status: 'unverified', storedId: 'A' } to deeply equal { status: 'project',
+    rootId: 'A' }`; `load` not re-resolving against the list → 4 red (race (a): `expected { status:
+    'unverified', …(1) } to deeply equal { status: 'stale', …(1) }`); no `""` write on stale → 2 red (`expected []
+    to deeply equal [ Array(1) ]`); `verifiedRootId` leaking the unverified id → `expected 'A' to be null`.
+  - Picker: toggle ignored → 2 red (`expected [] to have a length of 2`); toggle persisted → `expected true to
+    be false`; toggle shown without a project → `expected <input type="checkbox"> to be null`; no height floor
+    → `expected 88 to be greater than or equal to 134`; panel scroll not ignored → `expected
+    "getBoundingClientRect" to not be called at all, but actually been called 1 times`; no focus after Create →
+    `expected <body>… to be <button …>`; no Tab handler → 2 red (`expected <input …> to be null`).
+  - Sidebar: no "All projects" option → `expected [ [ 's4', '04 Stage' ], …(1) ] to deeply equal [ [ '', 'All
+    projects' ], …(2) ]`; unscoped tree → 2 red; "All jobs" always → red; "Ungrouped" label → 2 red; switch
+    before the reload → `expected [ 'switch:new', 'changed' ] to deeply equal [ 'changed', 'switch:new' ]`;
+    New group ignoring the root → `expected undefined to be '＋ New group in «04 Stage»'`; the old delete text →
+    `expected "vi.fn()" to be called with arguments`; no reset on deleting the active project → `expected [
+    'changed' ] to deeply equal [ 'switch:null', 'changed' ]`; notice not rendered → red; no double-create guard
+    → `expected [ [ 'create_group', …(1) ], …(1) ] to have a length of 1 but got 2`.
+  - Jobs: guard off → `expected undefined to deeply equal { kind: 'group', id: 'A' }`; switch keeping the
+    selection → `expected { kind: 'group', id: 'B' } to deeply equal { kind: 'all' }`; `load` not revalidating
+    → 4 red; a failed `list_groups` judged as an empty list → `expected { status: 'stale', …(1) } to deeply equal
+    { status: 'project', rootId: 'A' }`; Move…'s created group not added → red; the verified root ignored → 3 red
+    (`expected '' to be 'A'`).
+  - New Job: default without the root → 3 red (`expected 'No group' to be 'group P'`); no revalidate on the
+    mount load → 4 red; a failed list judged → `expected { status: 'stale', …(1) } to deeply equal { status:
+    'unverified', storedId: 'P' }`; the notice not shown → red; the default effect ignoring `groupTouched` →
+    `a touched pick survives a switch`: `expected 'group Q' to be 'group P › group p1'`.
+  - `useGroupPicker`: no revalidate → `expected null to be 'g2'`; a failed list judged → `expected { status:
+    'stale', …(1) } to deeply equal { Object (status, storedId) }`.
+- **Live-gate only (WebKitGTK, Anton):** the switcher `<select>` and its width in the 220 px sidebar; "＋ New
+  project" (inline field, Enter/blur/Esc); the root row's actions as the project's; the delete-a-project dialog
+  text; the notice after moving the active project under a group and after a deletion elsewhere; the picker's
+  "Search all projects" box (a click keeps ↑/↓/Enter in the search field; the mousedown `preventDefault` on the
+  label must still toggle in WebKitGTK); Tab / Shift+Tab off the panel; the panel in a < 260 px window; focus
+  after "New sub-group" → Create. No `src-tauri/` change.
+- **Next:** verifier CODE → Anton's live gate → commit; then ROADMAP U2 tick, and Anton re-files `Сультони · Етап N`
+  under a `Сультони` root.
+
+## [2026-12-10] fix | ADR-030 U2 — verifier round 1 findings (out-of-order group list, effectiveProjectRootId, spawn-site wiring test)
+- **Verifier CODE on U2 (A+B): PASS WITH FINDINGS (1 MED, 3 LOW)**, fixed in place.
+- **MED-1, timing (d): an out-of-order group list.** A reload that read `list_groups` just before "＋ New
+  project"'s `create_group` committed could answer after `setActive(newId)` and judge the new project "deleted"
+  (a `""` write and a false notice). Fixed at both layers:
+  - the store: `beginGroupLoad()` → a token `{ rev, seq }` taken before every `list_groups`; `revalidate(list,
+    token)` ignores a list older (`seq`) than the remembered one, and a list whose load began before the last
+    `setActive` (`rev`) may confirm the chosen id but never stale it. All three callers (`JobsScreen.load`, New
+    Job's mount load, `useGroupPicker`) pass their token.
+  - `JobsScreen.load`: a generation counter — a superseded answer sets neither jobs, groups, the error nor the
+    loading flag.
+- **LOW-1:** `effectiveProjectRootId` (unused in production, documented as the scoping id) is deleted with its
+  three assertions; `groups-ui.md` now says the one scoping root is `verifiedRootId`.
+- **LOW-2:** the `projects.ts` header is present tense.
+- **LOW-3:** `spawn-sites.project.test.tsx` mounts the five spawn sites with `useGroupPicker` and `GroupPicker`
+  stubbed and asserts each picker receives the hook's root.
+- **Tests:** `active-project.test.ts` +4 (race (d), and the positive control that a list begun after the switch
+  still stales it), `JobsScreen.project.test.tsx` +2, `spawn-sites.project.test.tsx` 5 new;
+  `active-project.test.ts` calls `revalidate` through a helper that takes a token (signature change).
+- **Negative controls (each broken, red, restored byte-identical):**
+  - the store's `rev` check removed → `with no newer list: the old answer leaves the switch unverified`:
+    `expected { status: 'stale', …(1) } to deeply equal { status: 'unverified', …(1) }`;
+  - the store's `seq` check removed → `a list read before '＋ New project' committed …`: `expected [ …(3) ] to
+    deep equally contain { Object (id, name, ...) }` (the older list replaced the newer one);
+  - the `JobsScreen` generation guard removed → `a superseded load's answer never overwrites the newer jobs`:
+    `expected false to be true`; with the store's `rev` + `seq` checks also removed, the screen-level scenario
+    `'＋ New project' while an older reload is in flight …` goes red too: `expected { status: 'stale', …(1) } to
+    deeply equal { status: 'project', rootId: 'new' }` (either layer alone keeps it green — they are independent);
+  - `projectRootId={….projectRootId}` removed from each spawn site in turn (NebBandPanel, ScanProfilePanel,
+    ScanSurface2dPanel, ConnectivityPanel, JobDetailScreen) → that site's test: `expected 'absent' to be
+    'root-sentinel'`.
+- **Next:** verifier CODE re-check → Anton's live gate → commit.

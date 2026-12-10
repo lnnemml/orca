@@ -6,6 +6,7 @@ import { DEFAULT_BUILDER_STATE, type BuilderState } from "../input-builder/build
 import { LAST_RUN_TARGET_SETTING } from "../jobs/remote";
 import { emptyLog, type SceneLog } from "../scene/oplog";
 import { useSceneStore } from "../scene/store";
+import { resolveDefaultDestination } from "../groups/destination";
 import type { Group, Job, Molecule, ParsedResults, ServerProfile } from "../types";
 import {
   applySeed,
@@ -827,7 +828,7 @@ describe("the draft's destination context (one NEB route for create and picker)"
 
   it("an iteration → iteration, with the iterated job's group; otherwise blank", () => {
     const d = { pendingNeb: null, content: "", iterSource: job({ group_id: "grp-it" }) };
-    expect(draftDefaultInput(d, ["r1"])).toEqual({
+    expect(draftDefaultInput(d, ["r1"], null)).toEqual({
       context: "iteration",
       iterationGroupId: "grp-it",
       nebReactantGroupId: null,
@@ -835,6 +836,31 @@ describe("the draft's destination context (one NEB route for create and picker)"
       activeProjectRootId: null,
     });
     expect(draftDestinationContext({ pendingNeb: null, content: "", iterSource: null })).toBe("blank");
+  });
+
+  it("an active project: a blank draft defaults to its root when nothing was used in it; an iteration and a NEB are unmoved", () => {
+    const groups: Group[] = [
+      { id: "pa", name: "A", parent_id: null, created_at: "1" },
+      { id: "pb", name: "B", parent_id: null, created_at: "2" },
+      { id: "pb-leaf", name: "leaf", parent_id: "pb", created_at: "3" },
+      { id: "grp-it", name: "it", parent_id: "pb", created_at: "4" },
+      { id: "grp-r", name: "r", parent_id: "pb", created_at: "5" },
+    ];
+    const blankDraft = { pendingNeb: null, content: "", iterSource: null };
+    // Last used lives only in project B; A is active → the root of A, NOT B's last-used.
+    expect(resolveDefaultDestination({ ...draftDefaultInput(blankDraft, ["pb-leaf"], "pa"), groups })).toBe("pa");
+    // A last-used inside the active project wins over the root.
+    expect(resolveDefaultDestination({ ...draftDefaultInput(blankDraft, ["pb-leaf"], "pb"), groups })).toBe("pb-leaf");
+    // No active project → the global last-used (U1 behaviour).
+    expect(resolveDefaultDestination({ ...draftDefaultInput(blankDraft, ["pb-leaf"], null), groups })).toBe("pb-leaf");
+    // An iteration still lands beside its job, whichever project is active.
+    const iter = { pendingNeb: null, content: "", iterSource: job({ group_id: "grp-it" }) };
+    expect(resolveDefaultDestination({ ...draftDefaultInput(iter, ["pb-leaf"], "pa"), groups })).toBe("grp-it");
+    // A NEB is exactly Rust's stamp: the reactant's group, never the project root or a recent.
+    const neb = { pendingNeb: nebPayload, content: "! XTB NEB-TS\n", iterSource: null };
+    expect(resolveDefaultDestination({ ...draftDefaultInput(neb, ["pb-leaf"], "pa"), groups })).toBe("grp-r");
+    const nebGone = { ...neb, pendingNeb: { ...nebPayload, reactantGroupId: null } };
+    expect(resolveDefaultDestination({ ...draftDefaultInput(nebGone, ["pb-leaf"], "pa"), groups })).toBeNull();
   });
 
   it("captureCreateStart records whether the draft was an iteration, and the pick revision", () => {

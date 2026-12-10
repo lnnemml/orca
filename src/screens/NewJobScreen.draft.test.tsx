@@ -53,6 +53,7 @@ import { injectConstraints } from "../scene/constraints";
 import { sceneFromOrcaInput, serializeScene } from "../scene/scene";
 import { LAST_RUN_TARGET_SETTING } from "../jobs/remote";
 import { setLocalMaxcore } from "../memory/local-maxcore";
+import { resetActiveProjectForTests, useActiveProject } from "../groups/active-project";
 import type { Group, Job, Molecule, ParsedResults, ServerProfile } from "../types";
 
 // ── The fake bridge ────────────────────────────────────────────────────────────
@@ -141,6 +142,7 @@ beforeEach(() => {
   });
   useNewJobDraft.setState({ ...initialWork(), ...initialPreferences(), generation: 0, consumedSeedId: 0, groupPickRev: 0 });
   useSceneStore.setState({ log: emptyLog(), scene: null });
+  resetActiveProjectForTests();
 });
 
 afterEach(() => {
@@ -979,5 +981,75 @@ describe("the destination: ADR-030's default, last-used recording, sticky picks"
     expect(onOpenDetail).toHaveBeenCalledWith("goat-1", true);
     // The newer pick g2 stays the user's (not released by the GOAT create).
     expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "g2", groupTouched: true });
+  });
+});
+
+describe("the destination under an active project (ADR-030 §2 table, U2)", () => {
+  // Two projects: P ▸ p1, Q ▸ q1 (names keep the `group <id>` shape `chooseGroup` looks for).
+  const node = (id: string, parent: string | null): Group => ({ id, name: `group ${id}`, parent_id: parent, created_at: "" });
+  beforeEach(() => {
+    groups = [node("P", null), node("p1", "P"), node("Q", null), node("q1", "Q")];
+  });
+  /** The stored `active_project`, as App's `load` would leave it before New Job's list loads. */
+  const storeProject = (id: string) =>
+    useActiveProject.setState({ stored: id, active: { status: "unverified", storedId: id } });
+  const switchTo = async (id: string | null) => {
+    await act(async () => {
+      await useActiveProject.getState().setActive(id);
+    });
+  };
+
+  it("a blank draft, a project and no last-used → 'Will be created in: ‹root›'", async () => {
+    storeProject("P");
+    await mount();
+    expect(shownGroup()).toBe("group P");
+    expect(screen.getByText("Will be created in: group P")).toBeTruthy();
+  });
+
+  it("the last-used destination IN the project wins over the root, and over a newer one elsewhere", async () => {
+    settings = { recent_group_destinations: '["q1","p1"]' };
+    storeProject("P");
+    await mount();
+    expect(screen.getByText("Will be created in: group P › group p1")).toBeTruthy();
+  });
+
+  it("a project switch recomputes an untouched default", async () => {
+    settings = { recent_group_destinations: '["p1","q1"]' };
+    storeProject("P");
+    await mount();
+    expect(shownGroup()).toBe("group P › group p1");
+    await switchTo("Q");
+    expect(shownGroup()).toBe("group Q › group q1");
+    expect(useNewJobDraft.getState().pickedGroupId).toBe("q1");
+    await switchTo(null); // all projects → the global last-used
+    expect(shownGroup()).toBe("group P › group p1");
+  });
+
+  it("a touched pick survives a switch", async () => {
+    storeProject("P");
+    await mount();
+    fireEvent.click(groupPicker());
+    fireEvent.click(pickerOptions().find((o) => o.textContent?.startsWith("group P › group p1"))!);
+    await switchTo("Q");
+    expect(useNewJobDraft.getState().groupTouched).toBe(true);
+    expect(shownGroup()).toBe("group P › group p1");
+  });
+
+  it("a stale project: the notice is shown near the destination line, dismissible; the default is all-projects", async () => {
+    storeProject("gone");
+    await mount();
+    expect(screen.getByRole("status").textContent).toContain("The active project no longer exists");
+    expect(shownGroup()).toBe("No group");
+    fireEvent.click(within(screen.getByRole("status")).getByText("Dismiss"));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("a failed group list keeps the stored project unverified (no notice, nothing written)", async () => {
+    groupsFail = true;
+    storeProject("P");
+    await mount();
+    expect(useActiveProject.getState().active).toEqual({ status: "unverified", storedId: "P" });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "active_project")).toEqual([]);
   });
 });

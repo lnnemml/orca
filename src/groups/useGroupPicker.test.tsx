@@ -13,11 +13,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { useGroupPicker } from "./useGroupPicker";
+import { resetActiveProjectForTests, useActiveProject } from "./active-project";
 
 let calls: { cmd: string; args?: Record<string, unknown> }[];
 let moveFails: boolean;
 
 beforeEach(() => {
+  resetActiveProjectForTests();
   calls = [];
   moveFails = false;
   invokeMock.mockReset();
@@ -100,5 +102,31 @@ describe("useGroupPicker — last-used only for a touched pick, after the move",
     expect(id).toBe("new");
     expect(calls.find((c) => c.cmd === "create_group")?.args).toEqual({ name: "a GOAT", parentId: "src" });
     expect(result.current.groups.map((g) => g.id)).toContain("new");
+  });
+});
+
+describe("useGroupPicker — the active project (ADR-030 §1, U2)", () => {
+  it("its group-list load verifies the stored project and exposes the verified root", async () => {
+    useActiveProject.setState({ stored: "g2", active: { status: "unverified", storedId: "g2" } });
+    const hook = await mountHook();
+    await waitFor(() => expect(hook.result.current.projectRootId).toBe("g2"));
+    expect(useActiveProject.getState().active).toEqual({ status: "project", rootId: "g2" });
+  });
+
+  it("a failed list judges nothing: the stored project stays unverified and scopes nothing", async () => {
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups") {
+        calls.push({ cmd, args });
+        throw new Error("db locked");
+      }
+      return base(cmd, args);
+    });
+    useActiveProject.setState({ stored: "g2", active: { status: "unverified", storedId: "g2" } });
+    const hook = renderHook(() => useGroupPicker("src"));
+    await waitFor(() => expect(calls.some((c) => c.cmd === "list_groups")).toBe(true));
+    await act(async () => {});
+    expect(useActiveProject.getState().active).toEqual({ status: "unverified", storedId: "g2" });
+    expect(hook.result.current.projectRootId).toBeNull();
   });
 });

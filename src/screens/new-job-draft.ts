@@ -327,17 +327,22 @@ export function draftDestinationContext(
   return "blank";
 }
 
-/** The inputs of the draft's default destination, short of the group list. */
+/**
+ * The inputs of the draft's default destination, short of the group list. `activeProjectRootId` is
+ * the active project's root (`null` = all projects): the blank tiers prefer a last-used destination
+ * in it, then the root itself (ADR-030 §2 table).
+ */
 export function draftDefaultInput(
   d: Pick<DraftWork, "pendingNeb" | "content" | "iterSource">,
   recent: string[],
+  activeProjectRootId: string | null,
 ): Omit<DefaultDestinationInput, "groups"> {
   return {
     context: draftDestinationContext(d),
     iterationGroupId: d.iterSource?.group_id ?? null,
     nebReactantGroupId: d.pendingNeb?.reactantGroupId ?? null,
     recent,
-    activeProjectRootId: null, // projects become switchable in ADR-030 U2
+    activeProjectRootId,
   };
 }
 

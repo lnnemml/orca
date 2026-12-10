@@ -14,6 +14,7 @@ import { mintSeedId, type DraftSeed } from "./screens/new-job-draft";
 import type { GroupSelection } from "./groups/tree";
 import { queueCounts } from "./jobs/status";
 import { reloadLocalMaxcore } from "./memory/local-maxcore";
+import { useActiveProject } from "./groups/active-project";
 import "./styles/app.css";
 
 interface QueueInfo {
@@ -67,6 +68,11 @@ function App() {
   // start; Settings re-reads it when the CPU preset is saved. 2000 until it loads.
   useEffect(() => {
     void reloadLocalMaxcore();
+  }, []);
+  // The active project (ADR-030 §1): `active_project` read once at start; every load of the group
+  // list judges it (`revalidate`), so a read that answers late is still checked against the list.
+  useEffect(() => {
+    void useActiveProject.getState().load();
   }, []);
   const [sidecar, setSidecar] = useState<SidecarStatus | null>(null);
   const [orcaPath, setOrcaPath] = useState("");

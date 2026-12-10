@@ -1007,6 +1007,7 @@ export function JobDetailScreen({
                   onChange={reoptGroupPicker.onChange}
                   sourceGroupId={reoptGroupPicker.sourceGroupId}
                   recent={reoptGroupPicker.recent}
+                  projectRootId={reoptGroupPicker.projectRootId}
                   onCreateSubgroup={reoptGroupPicker.onCreateSubgroup}
                   aria-label="Destination group for the re-opt children"
                 />

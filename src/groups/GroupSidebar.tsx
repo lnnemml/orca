@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 
 import type { Group } from "../types";
 import { exportGroup, type CopyMode } from "../export/save";
 import { GroupPicker } from "./GroupPicker";
+import { deleteGroupConfirmation, isProjectRoot, newGroupParent, projectRoots } from "./projects";
 import {
   buildGroupTree,
   collapsibleGroupIds,
@@ -22,16 +23,34 @@ interface GroupSidebarProps {
   /** Reload groups + jobs after a mutation (create/rename/move/delete). */
   onChanged: () => void | Promise<void>;
   onError: (msg: string) => void;
+  /** The VERIFIED active project's root (`useActiveProjectRootId`); `null` = all projects. */
+  projectRootId: string | null;
+  /** Switch project (`null` = all projects): the host sets the active project and the selection. */
+  onSwitchProject: (rootId: string | null) => void;
+  /** Why the stored project was dropped (a stale id), with its dismiss. */
+  projectNotice?: string | null;
+  onDismissProjectNotice?: () => void;
+  /** Jobs filed directly in each group (`group_id` = the id) — the delete-a-project confirmation. */
+  directJobCounts?: ReadonlyMap<string, number>;
 }
 
+/** Where an inline name field is open: under a row ("＋" sub-group), at the bottom ("＋ New group"),
+ *  or beside the switcher ("＋ New project", a root). `parent` is captured when it opens. */
+type Creating = { at: "row" | "bottom" | "project"; parent: string | null };
+
 /**
- * The group tree sidebar of the Jobs view (Phase 4.7.3, ADR-019). Renders the two
- * special roots ("All jobs", "Ungrouped") plus `buildGroupTree(groups)` with
- * expand/collapse. All mutations compose the existing 4.7.2 commands
- * (`create_group` / `rename_group` / `move_group` / `delete_group`); there is **no
- * drag-and-drop** — moving a group uses the destination picker (ADR-030 §2) with the group's own
- * self + descendants excluded (`descendantGroupIds`, the set `moveTargetsFor` removes), so it can
- * never offer a cycle.
+ * The group tree sidebar of the Jobs view (Phase 4.7.3, ADR-019; projects ADR-030 §1).
+ *
+ * At the top, the **project switcher** — a native `<select>` ("All projects", then every root) with
+ * "＋ New project" beside it, and the stale-project notice under it. With a project active the tree
+ * is that project's subtree with the **root as its single top node** (clicking it is the project's
+ * deep filter; its row actions are the project's) and the fixed entries are "No project" only; with
+ * all projects the tree is every root and the fixed entries are "All jobs" and "No project".
+ *
+ * All mutations compose the existing commands (`create_group` / `rename_group` / `move_group` /
+ * `delete_group`); there is **no drag-and-drop** — moving a group uses the destination picker
+ * (ADR-030 §2) with the group's own self + descendants excluded (`descendantGroupIds`, the set
+ * `moveTargetsFor` removes), so it can never offer a cycle.
  */
 export function GroupSidebar({
   groups,
@@ -39,13 +58,19 @@ export function GroupSidebar({
   onSelect,
   onChanged,
   onError,
+  projectRootId,
+  onSwitchProject,
+  projectNotice = null,
+  onDismissProjectNotice,
+  directJobCounts,
 }: GroupSidebarProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // Inline name entry (native window.prompt is unreliable in WebKitGTK; an inline
-  // input mirrors ReactionsScreen). `undefined` = not creating; `null` = at root;
-  // a string = under that group id.
-  const [creatingParent, setCreatingParent] = useState<string | null | undefined>(undefined);
+  // input mirrors ReactionsScreen). `null` = not creating.
+  const [creating, setCreating] = useState<Creating | null>(null);
   const [draftName, setDraftName] = useState("");
+  // Enter and the blur that follows must not create twice.
+  const submitting = useRef(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [movingId, setMovingId] = useState<string | null>(null);
@@ -56,8 +81,21 @@ export function GroupSidebar({
   // ancestors forced open. It never writes `collapsed`, so clearing it restores the user's own state.
   const [filter, setFilter] = useState("");
 
-  const tree = buildGroupTree(groups);
-  const groupFilter = filterGroupTree(groups, filter);
+  // What the tree shows: the active project's subtree (its root the single top node), else everything.
+  // The filter box and "Collapse all" operate on exactly this.
+  const shownGroups =
+    projectRootId === null
+      ? groups
+      : (() => {
+          const ids = descendantGroupIds(groups, projectRootId);
+          return groups.filter((g) => ids.has(g.id));
+        })();
+  const tree = buildGroupTree(shownGroups);
+  const groupFilter = filterGroupTree(shownGroups, filter);
+  // "＋ New group": under the selected group, else under the project root; neither → hidden (a new
+  // root is a new project: "＋ New project").
+  const bottomParent = newGroupParent(selection, projectRootId);
+  const bottomParentName = groups.find((g) => g.id === bottomParent)?.name;
   const shown = (nodes: GroupNode[]) =>
     groupFilter ? nodes.filter((n) => groupFilter.visible.has(n.group.id)) : nodes;
 
@@ -69,19 +107,30 @@ export function GroupSidebar({
       return next;
     });
 
+  const startCreate = (at: Creating["at"], parent: string | null) => {
+    setCreating({ at, parent });
+    setDraftName("");
+  };
+
   const submitCreate = async () => {
+    if (creating === null || submitting.current) return;
     const name = draftName.trim();
     if (!name) {
-      setCreatingParent(undefined);
+      setCreating(null);
       return;
     }
+    submitting.current = true;
     try {
-      await invoke("create_group", { name, parentId: creatingParent ?? null });
-      setCreatingParent(undefined);
+      const created = await invoke<Group>("create_group", { name, parentId: creating.parent });
+      setCreating(null);
       setDraftName("");
+      // Reload first, so the new root is in the list the switch is verified against.
       await onChanged();
+      if (creating.at === "project") onSwitchProject(created.id);
     } catch (e) {
       onError(String(e));
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -101,16 +150,20 @@ export function GroupSidebar({
   };
 
   const removeGroup = async (group: Group) => {
-    const ok = await confirm(
-      `Delete "${group.name}"? Its sub-groups and jobs move up to the parent — ` +
-        "no job is deleted.",
-      { title: "Delete group", kind: "warning" },
+    const { title, message: text } = deleteGroupConfirmation(
+      groups,
+      group,
+      directJobCounts?.get(group.id) ?? 0,
     );
+    const ok = await confirm(text, { title, kind: "warning" });
     if (!ok) return;
     try {
       await invoke("delete_group", { id: group.id });
-      // If the deleted group was selected, fall back to "All jobs".
-      if (selection.kind === "group" && selection.id === group.id) {
+      if (group.id === projectRootId) {
+        // The active project is gone by the user's own hand: all projects, no notice.
+        onSwitchProject(null);
+      } else if (selection.kind === "group" && selection.id === group.id) {
+        // If the deleted group was selected, fall back to "All jobs" (the project's root, if any).
         onSelect({ kind: "all" });
       }
       await onChanged();
@@ -191,10 +244,7 @@ export function GroupSidebar({
             <button
               className="icon-btn"
               title="New subgroup"
-              onClick={() => {
-                setCreatingParent(group.id);
-                setDraftName("");
-              }}
+              onClick={() => startCreate("row", group.id)}
             >
               ＋
             </button>
@@ -224,7 +274,7 @@ export function GroupSidebar({
             </button>
             <button
               className="icon-btn"
-              title="Delete group"
+              title={isProjectRoot(groups, group.id) ? "Delete project" : "Delete group"}
               onClick={() => removeGroup(group)}
             >
               🗑
@@ -258,6 +308,7 @@ export function GroupSidebar({
               groups={groups}
               value={group.parent_id}
               aria-label={`Move “${group.name}” to`}
+              projectRootId={projectRootId}
               excludeIds={[...descendantGroupIds(groups, group.id)]}
               rootOptionLabel="(new project)"
               warnOnSubgroups={false}
@@ -270,7 +321,7 @@ export function GroupSidebar({
           </div>
         ) : null}
 
-        {creatingParent === group.id ? (
+        {creating?.at === "row" && creating.parent === group.id ? (
           <div className="group-create" style={{ paddingLeft: 8 + depth * 14 + 20 }}>
             <input
               className="input"
@@ -280,7 +331,7 @@ export function GroupSidebar({
               onChange={(e) => setDraftName(e.currentTarget.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") submitCreate();
-                if (e.key === "Escape") setCreatingParent(undefined);
+                if (e.key === "Escape") setCreating(null);
               }}
               onBlur={submitCreate}
             />
@@ -296,18 +347,69 @@ export function GroupSidebar({
 
   return (
     <aside className="group-sidebar">
-      <div className="group-special">
-        <button
-          className={"group-row special" + (selection.kind === "all" ? " selected" : "")}
-          onClick={() => onSelect({ kind: "all" })}
+      <div className="group-project">
+        <select
+          className="select"
+          aria-label="Project"
+          value={projectRootId ?? ""}
+          onChange={(e) => onSwitchProject(e.currentTarget.value === "" ? null : e.currentTarget.value)}
         >
-          All jobs
-        </button>
+          <option value="">All projects</option>
+          {projectRoots(groups).map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        {creating?.at === "project" ? null : (
+          <button className="btn btn-sm" title="Create a project (a root group)" onClick={() => startCreate("project", null)}>
+            ＋ New project
+          </button>
+        )}
+      </div>
+      {creating?.at === "project" ? (
+        <div className="group-create">
+          <input
+            className="input"
+            placeholder="Project name…"
+            aria-label="New project name"
+            value={draftName}
+            autoFocus
+            onChange={(e) => setDraftName(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submitCreate();
+              if (e.key === "Escape") setCreating(null);
+            }}
+            onBlur={submitCreate}
+          />
+        </div>
+      ) : null}
+      {projectNotice ? (
+        <div className="banner warn group-project-notice" role="status">
+          <span>{projectNotice}</span>
+          {onDismissProjectNotice ? (
+            <button className="icon-btn" title="Dismiss" onClick={onDismissProjectNotice}>
+              ✕
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="group-special">
+        {projectRootId === null ? (
+          <button
+            className={"group-row special" + (selection.kind === "all" ? " selected" : "")}
+            onClick={() => onSelect({ kind: "all" })}
+          >
+            All jobs
+          </button>
+        ) : null}
         <button
           className={"group-row special" + (selection.kind === "ungrouped" ? " selected" : "")}
           onClick={() => onSelect({ kind: "ungrouped" })}
+          title="Jobs filed in no group (whatever project is active)"
         >
-          Ungrouped
+          No project
         </button>
       </div>
 
@@ -333,7 +435,7 @@ export function GroupSidebar({
           className="btn btn-sm"
           title={groupFilter ? "Clear the filter first" : "Collapse every group"}
           disabled={groupFilter !== null}
-          onClick={() => setCollapsed(collapsibleGroupIds(groups))}
+          onClick={() => setCollapsed(collapsibleGroupIds(shownGroups))}
         >
           Collapse all
         </button>
@@ -347,32 +449,27 @@ export function GroupSidebar({
         )}
       </div>
 
-      {creatingParent === null ? (
+      {creating?.at === "bottom" ? (
         <div className="group-create">
           <input
             className="input"
             placeholder="Group name…"
+            aria-label="New group name"
             value={draftName}
             autoFocus
             onChange={(e) => setDraftName(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") submitCreate();
-              if (e.key === "Escape") setCreatingParent(undefined);
+              if (e.key === "Escape") setCreating(null);
             }}
             onBlur={submitCreate}
           />
         </div>
-      ) : (
-        <button
-          className="btn btn-sm group-new"
-          onClick={() => {
-            setCreatingParent(null);
-            setDraftName("");
-          }}
-        >
-          ＋ New group
+      ) : bottomParent !== null && bottomParentName !== undefined ? (
+        <button className="btn btn-sm group-new" onClick={() => startCreate("bottom", bottomParent)}>
+          ＋ New group in «{bottomParentName}»
         </button>
-      )}
+      ) : null}
     </aside>
   );
 }

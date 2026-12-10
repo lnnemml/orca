@@ -49,7 +49,8 @@ export interface GroupPickerProps {
   /** Say under the field when the chosen group has sub-groups. True for a job's destination;
    *  false for moving a group, where a parent is a normal target. Default true. */
   warnOnSubgroups?: boolean;
-  /** The active project's root; search and recents are scoped to it. `null` (always, in U1) = all. */
+  /** The VERIFIED active project's root (`useActiveProjectRootId`); search, the "All groups" list and
+   *  the recents are scoped to it, and a "Search all projects" box widens search and list. `null` = all. */
   projectRootId?: string | null;
   /** Suggestion #1: the group of the job this one comes from. */
   sourceGroupId?: string | null;
@@ -109,25 +110,41 @@ function PathText({ path }: { path: Group[] }) {
 
 const subgroupCount = (n: number) => `${n} sub-group${n === 1 ? "" : "s"}`;
 
-/** The panel's minimum width, its tallest height, and its margin from the viewport edge (px). */
+/** The panel's minimum width, its tallest and its smallest usable height, and its margin from the
+ *  viewport edge (px). */
 const PANEL_MIN_WIDTH = 380;
 const PANEL_MAX_HEIGHT = 420;
+const PANEL_MIN_HEIGHT = 140;
 const EDGE = 8;
 
 /**
  * Where the open panel goes, from the trigger's viewport rectangle: below it, or above it when there
  * is less room below than above and not enough for a comfortable list; as wide as the trigger but
- * at least 380 px, clamped to the viewport.
+ * at least 380 px, clamped to the viewport. In a window too short for either side the height is
+ * floored at a usable minimum (never ≤ 0) and the panel slides over the trigger, still inside the
+ * viewport — it overlaps rather than vanishes.
  */
-function panelPosition(r: DOMRect, vw: number, vh: number): CSSProperties {
+export function panelPosition(r: DOMRect, vw: number, vh: number): CSSProperties {
   const width = Math.min(Math.max(r.width, PANEL_MIN_WIDTH), vw - 2 * EDGE);
   const left = Math.max(EDGE, Math.min(r.left, vw - width - EDGE));
   const below = vh - r.bottom - EDGE;
   const above = r.top - EDGE;
+  const floor = Math.max(0, Math.min(PANEL_MIN_HEIGHT, vh - 2 * EDGE));
+  const fit = (room: number) => Math.max(floor, Math.min(PANEL_MAX_HEIGHT, room - 4));
   if (below >= 240 || below >= above) {
-    return { top: r.bottom + 4, left, width, maxHeight: Math.min(PANEL_MAX_HEIGHT, below - 4) };
+    const maxHeight = fit(below);
+    return { top: Math.max(EDGE, Math.min(r.bottom + 4, vh - EDGE - maxHeight)), left, width, maxHeight };
   }
-  return { bottom: vh - r.top + 4, left, width, maxHeight: Math.min(PANEL_MAX_HEIGHT, above - 4) };
+  const maxHeight = fit(above);
+  return { bottom: Math.max(EDGE, Math.min(vh - r.top + 4, vh - EDGE - maxHeight)), left, width, maxHeight };
+}
+
+/** The focusable elements of the document in tab order (DOM order; positive tabindex unused here). */
+function tabbables(): HTMLElement[] {
+  const sel = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
+  return [...document.querySelectorAll<HTMLElement>(sel)].filter(
+    (el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0,
+  );
 }
 
 /**
@@ -171,6 +188,10 @@ export function GroupPicker({
   const [newName, setNewName] = useState("");
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  // "Search all projects": widens search and the "All groups" list beyond the active project. Not
+  // persisted — unchecked on every open (`close` resets it).
+  const [allProjects, setAllProjects] = useState(false);
+  const scopeRootId = allProjects ? null : projectRootId;
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [panelStyle, setPanelStyle] = useState<CSSProperties>({});
@@ -188,7 +209,7 @@ export function GroupPicker({
     const none: Row[] = allowUngrouped ? [{ kind: "none", section: "none" }] : [];
     const q = query.trim();
     if (q !== "") {
-      const matches: Row[] = searchGroupsByPath(groups, q, { projectRootId })
+      const matches: Row[] = searchGroupsByPath(groups, q, { projectRootId: scopeRootId })
         .filter((r) => !excluded.has(r.group.id))
         .map((r) => ({ kind: "group", section: "match", ...r }));
       return [...matches, ...none];
@@ -209,18 +230,18 @@ export function GroupPicker({
       childCount: childCount(groups, s.groupId),
       reason: s.reason,
     }));
-    const allRows: Row[] = searchGroupsByPath(groups, "", { projectRootId })
+    const allRows: Row[] = searchGroupsByPath(groups, "", { projectRootId: scopeRootId })
       .filter((r) => !excluded.has(r.group.id) && !suggestedIds.has(r.group.id))
       .map((r) => ({ kind: "group", section: "all", ...r }));
     return [...none, ...suggestedRows, ...allRows];
-  }, [groups, query, excludeIds, allowUngrouped, projectRootId, sourceGroupId, recent, sidebarGroupId]);
+  }, [groups, query, excludeIds, allowUngrouped, projectRootId, scopeRootId, sourceGroupId, recent, sidebarGroupId]);
 
   // On open, the current value is highlighted (so Enter keeps it); a new query starts at the top.
   const valueIndex = rows.findIndex((r) => (r.kind === "none" ? value === null : r.group.id === value));
   useEffect(() => {
     if (open) setActive(query.trim() === "" && valueIndex >= 0 ? valueIndex : 0);
-    // Only on opening and on a query change — a list that reloads must not move the highlight.
-  }, [open, query]);
+    // Only on opening, a query change and a scope change — a list that reloads must not move it.
+  }, [open, query, allProjects]);
 
   useEffect(() => {
     if (open) searchRef.current?.focus();
@@ -239,11 +260,13 @@ export function GroupPicker({
     setNaming(false);
     setNewName("");
     setCreateError(null);
+    setAllProjects(false);
     if (dismissed) onDismiss?.();
   };
 
   // Place the panel under (or above) the trigger, and keep it there while open: a resize, or a
-  // scroll of any ancestor (capture phase — scroll does not bubble), moves the trigger.
+  // scroll of any ancestor (capture phase — scroll does not bubble), moves the trigger. A scroll of
+  // the panel's own list does not move the trigger and is ignored.
   const place = useCallback(() => {
     const r = triggerRef.current?.getBoundingClientRect();
     if (r) setPanelStyle(panelPosition(r, window.innerWidth, window.innerHeight));
@@ -251,11 +274,15 @@ export function GroupPicker({
   useLayoutEffect(() => {
     if (!open) return;
     place();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && panelRef.current?.contains(e.target)) return;
+      place();
+    };
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, place]);
 
@@ -270,6 +297,25 @@ export function GroupPicker({
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   });
+
+  /**
+   * Tab off the panel's last focusable element (Shift+Tab off its first) closes it without a pick
+   * and moves the focus on from the TRIGGER — the panel is portalled to the end of `document.body`,
+   * so the browser's own next stop would be outside the page. Tab between the panel's own controls
+   * (the search, "Search all projects", "New sub-group") stays the browser's.
+   */
+  const onPanelKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab") return;
+    const inPanel = tabbables().filter((el) => panelRef.current?.contains(el));
+    const edge = e.shiftKey ? inPanel[0] : inPanel[inPanel.length - 1];
+    if (document.activeElement !== edge) return;
+    e.preventDefault();
+    const outside = tabbables().filter((el) => !panelRef.current?.contains(el));
+    const at = triggerRef.current ? outside.indexOf(triggerRef.current) : -1;
+    const next = at < 0 ? undefined : outside[e.shiftKey ? at - 1 : at + 1];
+    close(true);
+    (next ?? triggerRef.current)?.focus();
+  };
 
   const pick = (row: Row | undefined) => {
     if (row === undefined) return;
@@ -310,6 +356,7 @@ export function GroupPicker({
       const newId = await onCreateSubgroup(value, name);
       onChange(newId);
       close(false);
+      triggerRef.current?.focus(); // not <body>: the name field that had the focus is gone
     } catch (err) {
       setCreateError(String(err));
     } finally {
@@ -360,7 +407,7 @@ export function GroupPicker({
       ) : null}
 
       {open ? createPortal(
-        <div className="group-picker-panel" ref={panelRef} style={panelStyle}>
+        <div className="group-picker-panel" ref={panelRef} style={panelStyle} onKeyDown={onPanelKey}>
           <input
             ref={searchRef}
             className="input group-picker-search"
@@ -375,6 +422,20 @@ export function GroupPicker({
             onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={onSearchKey}
           />
+          {projectRootId !== null ? (
+            // Keep the focus in the search field (mousedown), so ↑/↓/Enter go on working after a click.
+            <label className="group-picker-scope" onMouseDown={(e) => e.preventDefault()}>
+              <input
+                type="checkbox"
+                checked={allProjects}
+                onChange={(e) => {
+                  setAllProjects(e.currentTarget.checked);
+                  searchRef.current?.focus();
+                }}
+              />{" "}
+              Search all projects
+            </label>
+          ) : null}
           <ul className="group-picker-list" role="listbox" id={listId} ref={listRef}>
             {rows.map((row, i) => {
               const title = SECTION_TITLE[row.section];
