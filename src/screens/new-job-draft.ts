@@ -44,6 +44,7 @@ import {
   resolveDefaultDestination,
   type DefaultDestinationInput,
   type DestinationContext,
+  type SourceKind,
 } from "../groups/destination";
 import { hasNebKeyword } from "../scene/neb";
 import type { NebPayload } from "../reactions/NebBuilderSection";
@@ -89,10 +90,14 @@ export interface DraftWork {
   /** `NebBuilderSection`'s endpoint picks (a job id, `""` = none). */
   nebReactantId: string;
   nebProductId: string;
-  /** The group of the job this draft was seeded from — an iteration's job, a conformer's GOAT (or
-   *  re-opt) job — offered as the destination picker's suggestion #1 (ADR-030 §2.3). Null for a
-   *  molecule seed and for no seed. */
+  /** The group of what this draft was seeded from — an iteration's job, a conformer's GOAT (or
+   *  re-opt) job, a library molecule — offered as the destination picker's suggestion #1 (ADR-030
+   *  §2.3; a molecule's since "Clarifications at U3", item 6). Never the default. Null for an
+   *  ungrouped molecule and for no seed. */
   sourceGroupId: string | null;
+  /** What `sourceGroupId` is the group of: a source job, or the seeding molecule (the suggestion is
+   *  labelled "the molecule's group", not "source job's group"). */
+  sourceKind: SourceKind;
 
   // The iteration context ("New iteration" of a job).
   /** The job being iterated; null when the draft is not an iteration. */
@@ -166,6 +171,7 @@ export function initialWork(): DraftWork {
     nebReactantId: "",
     nebProductId: "",
     sourceGroupId: null,
+    sourceKind: "job",
     iterSource: null,
     iterFrames: null,
     selectedFrame: null,
@@ -395,7 +401,8 @@ function markConsumed(seedId: number): void {
 /**
  * Write a seed into a draft `resetDraft` has just cleared. This is the former mount
  * `useLayoutEffect` of `NewJobScreen`, one branch per kind:
- *  - molecule → a single "library" fragment, the molecule's name as the title, its formula;
+ *  - molecule → a single "library" fragment, the molecule's name as the title, its formula, and its
+ *    group (if any) as the picker's suggestion #1;
  *  - iteration → the job's operation log, cross-checked against its snapshot (`restoreSceneLog`),
  *    its input text, and the frame seed `pending` (the frame-seed effect lands it, item 8);
  *  - conformer-scene → a fresh lineage from the conformer ("Use this conformer", the `new` branch).
@@ -416,7 +423,13 @@ function writeSeed(seed: DraftSeed): void {
         }),
         "library",
       );
-      useNewJobDraft.setState({ title: m.name, formula: m.formula });
+      // The molecule's group is suggestion #1 (ADR-030 "Clarifications at U3", item 6); the default
+      // stays §2's (last-used in the project → the root → …).
+      useNewJobDraft.setState({
+        title: m.name,
+        formula: m.formula,
+        ...(m.group_id !== null ? { sourceGroupId: m.group_id, sourceKind: "molecule" as const } : {}),
+      });
       return;
     }
     case "iteration": {

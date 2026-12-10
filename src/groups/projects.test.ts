@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
-import type { Group, Job } from "../types";
+import type { Group, Job, Molecule } from "../types";
 import {
   ACTIVE_PROJECT_KEY,
   deleteGroupConfirmation,
+  directCountsOf,
+  filterInProject,
   filterJobsInProject,
   isProjectRoot,
   newGroupParent,
@@ -255,45 +257,118 @@ describe("newGroupParent", () => {
   });
 });
 
+describe("filterInProject over molecules (ADR-030 §5) — the same filter, any filed item", () => {
+  /** Minimal Molecule carrying only what the filter reads. */
+  const m = (id: string, group_id: string | null): Molecule => ({ id, name: id, group_id }) as Molecule;
+  const molecules = [m("ma", "A"), m("ma11", "A11"), m("mb1", "B1"), m("mnull", null)];
+  const ids = (xs: Molecule[]) => xs.map((x) => x.id);
+
+  // NEGATIVE CONTROL (`ctl:filter_leak`): make `filterByGroup`'s "group" case return every item
+  // with a non-null group_id → mb1 (project B) shows under project A → red.
+  it("project A → A's molecules only; never another project's, never the NULL ones", () => {
+    expect(ids(filterInProject(molecules, { kind: "all" }, "A", groups))).toEqual(["ma", "ma11"]);
+    expect(ids(filterInProject(molecules, { kind: "group", id: "B1" }, "A", groups))).toEqual(["ma", "ma11"]);
+  });
+
+  it("'No project' → the NULL molecules; all projects → every molecule", () => {
+    expect(ids(filterInProject(molecules, { kind: "ungrouped" }, "B", groups))).toEqual(["mnull"]);
+    expect(filterInProject(molecules, { kind: "all" }, null, groups)).toEqual(molecules);
+  });
+
+  it("the job name is the same function", () => {
+    expect(filterJobsInProject).toBe(filterInProject);
+  });
+});
+
+describe("directCountsOf — a count is the backend's, never an invented 0", () => {
+  const counts = [
+    { group_id: "A", jobs: 3, molecules: 2 },
+    { group_id: "B", jobs: 0, molecules: 0 },
+  ];
+
+  it("a listed group: its two counts, zeros included", () => {
+    expect(directCountsOf(counts, "A")).toEqual({ jobs: 3, molecules: 2 });
+    expect(directCountsOf(counts, "B")).toEqual({ jobs: 0, molecules: 0 });
+  });
+
+  it("a failed or unanswered read (null) → both unknown", () => {
+    expect(directCountsOf(null, "A")).toEqual({ jobs: null, molecules: null });
+  });
+
+  it("a group the answer does not list (created after the read) → both unknown, not 0", () => {
+    expect(directCountsOf(counts, "new")).toEqual({ jobs: null, molecules: null });
+  });
+});
+
 describe("deleteGroupConfirmation", () => {
-  it("a non-root keeps today's text exactly", () => {
-    expect(deleteGroupConfirmation(groups, A1, 4)).toEqual({
+  it("a non-root: its sub-groups, jobs and molecules move up to the parent", () => {
+    expect(deleteGroupConfirmation(groups, A1, { jobs: 4, molecules: 2 })).toEqual({
       title: "Delete group",
       message:
-        'Delete "Step 1"? Its sub-groups and jobs move up to the parent — no job is deleted.',
+        'Delete "Step 1"? Its sub-groups, jobs and molecules move up to the parent — nothing is deleted.',
     });
   });
 
-  it("a project: names it, lists its child groups by name (compareGroups order), counts direct jobs, no job deleted", () => {
+  it("a project: names it, lists its child groups by name (compareGroups order), counts direct jobs and molecules", () => {
     const tree = [
       g("P", "Сультони", null),
       g("c2", "Етап 2", "P"),
       g("c1", "Етап 1", "P"),
       g("deep", "Under Етап 1", "c1"), // not a direct child: not listed
     ];
-    const { title, message } = deleteGroupConfirmation(tree, tree[0], 3);
+    const { title, message } = deleteGroupConfirmation(tree, tree[0], { jobs: 3, molecules: 2 });
     expect(title).toBe("Delete project");
+    // NEGATIVE CONTROL (`ctl:confirm_molecules`): drop the molecule kind from `directSentences`
+    // → "The 3 jobs filed directly …" without "and 2 molecules" → red.
     expect(message).toBe(
       'Delete the project "Сультони"? Its 2 child groups become projects: “Етап 1”, “Етап 2”. ' +
-        'The 3 jobs filed directly in it go to "No project". No job is deleted.',
+        'The 3 jobs and 2 molecules filed directly in it go to "No project". Nothing is deleted.',
     );
     expect(message).not.toContain("Under Етап 1");
   });
 
-  it("singular forms: one child, one job", () => {
+  it("singular forms: one child, one job, no molecules", () => {
     const tree = [g("P", "P", null), g("c", "Only", "P")];
-    expect(deleteGroupConfirmation(tree, tree[0], 1).message).toBe(
+    expect(deleteGroupConfirmation(tree, tree[0], { jobs: 1, molecules: 0 }).message).toBe(
       'Delete the project "P"? Its 1 child group becomes a project: “Only”. ' +
-        'The 1 job filed directly in it goes to "No project". No job is deleted.',
+        'The 1 job filed directly in it goes to "No project". No molecules are filed directly in it. ' +
+        "Nothing is deleted.",
     );
   });
 
-  it("N = 0 and M = 0 reads sensibly", () => {
-    const tree = [g("P", "Empty", null)];
-    expect(deleteGroupConfirmation(tree, tree[0], 0).message).toBe(
-      'Delete the project "Empty"? It has no child groups. No jobs are filed directly in it. ' +
-        "No job is deleted.",
+  it("one molecule and no jobs", () => {
+    const tree = [g("P", "P", null)];
+    expect(deleteGroupConfirmation(tree, tree[0], { jobs: 0, molecules: 1 }).message).toBe(
+      'Delete the project "P"? It has no child groups. ' +
+        'The 1 molecule filed directly in it goes to "No project". No jobs are filed directly in it. ' +
+        "Nothing is deleted.",
     );
+  });
+
+  it("one job and one molecule: two items, so 'go'", () => {
+    const tree = [g("P", "P", null)];
+    expect(deleteGroupConfirmation(tree, tree[0], { jobs: 1, molecules: 1 }).message).toContain(
+      'The 1 job and 1 molecule filed directly in it go to "No project".',
+    );
+  });
+
+  it("nothing filed directly reads sensibly", () => {
+    const tree = [g("P", "Empty", null)];
+    expect(deleteGroupConfirmation(tree, tree[0], { jobs: 0, molecules: 0 }).message).toBe(
+      'Delete the project "Empty"? It has no child groups. No jobs or molecules are filed directly in it. ' +
+        "Nothing is deleted.",
+    );
+  });
+
+  it("an unknown count says 'any', never a number it does not have", () => {
+    const tree = [g("P", "P", null)];
+    expect(deleteGroupConfirmation(tree, tree[0], { jobs: 2, molecules: null }).message).toBe(
+      'Delete the project "P"? It has no child groups. The 2 jobs filed directly in it go to "No project". ' +
+        'Any molecules filed directly in it go to "No project". Nothing is deleted.',
+    );
+    const both = deleteGroupConfirmation(tree, tree[0], { jobs: null, molecules: null }).message;
+    expect(both).toContain('Any jobs and molecules filed directly in it go to "No project".');
+    expect(both).not.toMatch(/\d/);
   });
 
   it("the child list is capped at 10 with '…and K more'", () => {
@@ -301,13 +376,13 @@ describe("deleteGroupConfirmation", () => {
       g(`k${i}`, `K${String(i).padStart(2, "0")}`, "P"),
     );
     const tree = [g("P", "P", null), ...kids];
-    const { message } = deleteGroupConfirmation(tree, tree[0], 0);
+    const { message } = deleteGroupConfirmation(tree, tree[0], { jobs: 0, molecules: 0 });
     expect(message).toContain("Its 13 child groups become projects:");
     expect(message).toContain("“K09”, …and 3 more.");
     expect(message).not.toContain("K10");
   });
 
   it("an orphan is a root: it is deleted as a project", () => {
-    expect(deleteGroupConfirmation(groups, ORPHAN, 0).title).toBe("Delete project");
+    expect(deleteGroupConfirmation(groups, ORPHAN, { jobs: 0, molecules: 0 }).title).toBe("Delete project");
   });
 });

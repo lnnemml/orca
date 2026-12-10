@@ -130,10 +130,12 @@ Its rules:
    Greedy left-to-right assignment decides it. `2 03 sol` finds `…/Крок 2…/03 TS C–C·K⁺(DMF)ₙ/a SOLVATOR…`;
    `sol 03` does not. Results are scoped to the active project (a "search all projects" toggle widens),
    list childless groups before groups with children, and show each result's path and its number of
-   sub-groups (job counts are not shown: the spawn panels do not hold the job list).
+   sub-groups (job counts are not shown: the spawn panels do not hold the job list). The sidebar's group
+   "Move to" lists in tree order instead ("Clarifications at U2", item 7).
 3. **Suggestions** (the empty-query view): the **source job's group** when the site knows a source job (a
    derived spawn's source; New iteration's iterated job; a **conformer** seed's GOAT job — the re-opt child
-   for the DFT carry; a **molecule** seed gives none: molecules have no group until U3), the
+   for the DFT carry; a **molecule** seed gives none: molecules have no group until U3 — replaced by
+   "Clarifications at U3", item 6: the molecule's group), the
    **last-used destinations** in this project (newest first, up to 5), and the **group open in the
    sidebar** — each labelled with why it is suggested.
 4. **"Has sub-groups" is a visible warning, not a block.** When the chosen group has child groups, the
@@ -195,7 +197,7 @@ source's group stays one keypress away as suggestion #1.
 - **New iteration**: the iterated job's group (§2 table).
 - **A molecule or conformer seed**: the New Job default (last-used). A conformer seed's source job (its GOAT
   job; the re-opt child for the DFT carry) gives suggestion #1; a molecule seed gives no source suggestion
-  (molecules have no group until U3).
+  (molecules have no group until U3 — replaced by "Clarifications at U3", item 6: the molecule's group).
 - **NEB from New Job**: the reactant's group unless the picker was touched.
 - **MCP `create_job` without `group_id`**: stays ungrouped (unchanged). An agent always names its target
   group in practice; inheriting the source's group would silently file an SP into the GOAT folder. B7
@@ -382,7 +384,7 @@ Two decisions taken while U1 Part B was built (log: 2026-12-07, "ADR-030 U1 Part
 ## Clarifications at U2 (Anton, 2026-12-10)
 
 Decisions taken as U2 (projects) was decomposed (log: 2026-12-10, "ADR-030 U2 Part A"). They narrow or replace the
-named §1 passages; the rest of §1 stands.
+named §1 and §2 passages; the rest of §1 and §2 stands.
 
 1. **The active project's root is the sidebar's top node.** With a project active, the tree is that project's
    subtree with the root as its single top node; clicking it is the project's deep filter. There is **no
@@ -413,3 +415,38 @@ named §1 passages; the rest of §1 stands.
    childless-first order stays for every job-filing site (New Job, the Jobs "Move…", the five spawn panels),
    where a job is meant to sit in a leaf. (Found at the U2 live use: `Sultones` sorted after ~100 leaves, in
    the empty-query list and for the query `sult`.)
+
+## Clarifications at U3 (Anton, 2026-12-10)
+
+Decisions taken as U3 (molecules in the tree) was decomposed (log: 2026-12-10, "ADR-030 U3 Part A"; item 6:
+"ADR-030 U3 Part B"; item 7: "ADR-030 U3 — verifier findings"). They narrow the named §2, §3 and §5 passages;
+the rest stands.
+
+1. **Molecule creates do not write last-used.** `recent_group_destinations` stays a record of **job**
+   destinations (§2 "Last-used"); the Add Molecule form and file import only **read** it for their default.
+   "Save to Library" from New Job files the molecule into the New Job picker's current destination and
+   neither records last-used nor releases the pick — the draft is not cleared, as for "Find conformers"
+   ("Clarifications at U1", item 4).
+2. **The Molecules screen uses the same `GroupSidebar`** with every group action (the project switcher,
+   "New project", "＋", rename, move, delete), its own selection (not the Jobs one) and the shared active
+   project. The delete confirmation names both the jobs and the molecules it affects, on both screens.
+   Group **export** stays on the Jobs screen only.
+3. **Export is unchanged.** Group and project export (ADR-021) stay jobs-only (§6).
+4. **Bulk move.** The Molecules table gets checkboxes with "Move selected…" — one command for a list of ids
+   (`move_molecules`) — and a per-row "Move…", both through the §2 picker.
+5. **Reagents stay ungrouped.** `move_molecules` refuses a reagent id (the whole call, nothing written);
+   `create_reagent` never sets a group; the direct counts do not count reagents (§5: reagents are a
+   separate, global list).
+6. **A molecule seed suggests the molecule's group** (Anton, at U3 Part B). New Job seeded from a library
+   molecule filed in a group offers that group as **suggestion #1**, labelled "the molecule's group" — as a
+   conformer seed offers its GOAT job's group (labelled "source job's group"; the molecule's is not relabelled
+   as a job's). The **default is unchanged**: §2's table (the last-used destination in the active project →
+   the project root → the global last-used → no group). This **replaces** §2.3's and §3's "a molecule seed
+   gives none" (written when molecules had no group); an ungrouped molecule still gives none.
+7. **A mixed bulk move preselects nothing** (Anton, 2026-12-10, at the U3 verifier review, option i). When the
+   checked molecules sit in different groups, "Move selected…" opens its picker with the closed label
+   "(mixed)" and **no active row**: Enter does nothing until the user moves (↑/↓, the mouse) or types. A
+   uniform selection still opens on its common group (incl. "No group" when all are ungrouped). Reason: a
+   mixed selection has no current value, and highlighting "No group" made a reflex Enter move everything to
+   No project, erasing their groups. The button also counts the checked molecules the current sidebar or
+   project view hides: "Move selected (N, K hidden)…" when K > 0 (the move takes the whole selection).

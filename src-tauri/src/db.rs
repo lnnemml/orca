@@ -173,12 +173,20 @@ use crate::error::AppError;
 ///   deleted profile leaves the value, and the run refuses. Guarded ALTER (column_exists, on `origin`,
 ///   which the CHECK names). Existing rows: NULL.
 ///
+/// - v26: molecules in the group tree (ADR-030 §5, unit U3). One `molecules` column,
+///   `group_id TEXT REFERENCES groups(id) ON DELETE SET NULL`, the v16 `jobs.group_id` form: one
+///   group per molecule, `NULL` = no project. `delete_group_conn` promotes a deleted group's
+///   molecules to its parent explicitly, before the row delete, exactly as it promotes jobs;
+///   `ON DELETE SET NULL` is only the fallback for a row removed outside that command. Reagents
+///   (`is_reagent = 1`) stay ungrouped: `move_molecules` refuses them. Guarded ALTER (column_exists
+///   on `molecules.id` and on the column itself). Existing rows: NULL (no backfill).
+///
 /// Unit 5.4b takes **no** schema version (ADR-024 o25.3): the re-enqueue counter is the server's
 /// `.reenqueue-1` claim, and the terminal `lost` status needs no CHECK (the status column has none)
 /// — `finalize_job_conn` writes it and NULLs the pending columns as for any terminal state.
 ///
 /// [`Job::is_remote`]: crate::models::job::Job::is_remote
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 
 /// The longest `mcp_audit.args` the database accepts, in characters (the v24 CHECK). The writer
 /// (`mcp::audit`) builds a bounded text below it, and cuts and marks anything over it.
@@ -203,9 +211,9 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
 }
 
 /// [`migrate`] stopping at `target`, which must lie in `23..=SCHEMA_VERSION`: every arm up to v23
-/// runs, the v24 arm only when `target >= 24`, and the v25 arm only when `target >= 25`. The app
+/// runs, and each later arm (v24, v25, v26) only when `target` reaches its version. The app
 /// always migrates to [`SCHEMA_VERSION`]; a lower target exists so a test can build a real v23 (or
-/// v24) database that the later arms have **never** touched — a fixture built by migrating to the
+/// v24, v25) database that the later arms have **never** touched — a fixture built by migrating to the
 /// current version and then dropping the later objects would already carry any damage those arms
 /// did to existing rows (the M1b verifier's MED-1).
 fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
@@ -689,6 +697,20 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
             )?;
         }
         version = 25;
+    }
+
+    // --- v25 -> v26: molecules in the group tree (ADR-030 §5, unit U3). The v16 `jobs.group_id`
+    // form on `molecules`: a nullable FK, `ON DELETE SET NULL` as the fallback only —
+    // `delete_group_conn` promotes molecules to the parent explicitly. Guarded on the table (`id`,
+    // the v12 form: a fixture may stub a DB without `molecules`) and on the column itself, so a
+    // re-run is a no-op. Every existing row takes NULL (no project). ---
+    if version < 26 && target >= 26 {
+        if column_exists(conn, "molecules", "id")? && !column_exists(conn, "molecules", "group_id")? {
+            conn.execute_batch(
+                "ALTER TABLE molecules ADD COLUMN group_id TEXT REFERENCES groups(id) ON DELETE SET NULL;",
+            )?;
+        }
+        version = 26;
     }
 
     // Persist the resulting version so subsequent runs skip completed steps.
@@ -2465,8 +2487,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orcastudio-v25-fresh-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let conn = init_db(&dir).unwrap();
-        assert_eq!(SCHEMA_VERSION, 25);
-        assert_eq!(current_version(&conn).unwrap(), 25);
+        assert!(SCHEMA_VERSION >= 25);
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
         assert!(column_exists(&conn, "jobs", "mcp_target").unwrap());
         conn.execute("INSERT INTO jobs (id, title, input_content) VALUES ('n', 't', '! SP')", []).unwrap();
         let t: Option<String> = conn.query_row("SELECT mcp_target FROM jobs WHERE id = 'n'", [], |r| r.get(0)).unwrap();
@@ -2563,6 +2585,169 @@ mod tests {
         let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(fk_violations, 0);
         eprintln!("v24 -> v25: {} tables unchanged; integrity {integrity}; 0 FK violations", before.len());
+    }
+
+    // --- v26: `molecules.group_id` (ADR-030 §5, unit U3) -------------------------------------------
+
+    /// The literal value seeded in every column of the v25 library molecule `m-full` — every column
+    /// non-NULL, so a v26 arm that NULLs or overwrites an existing column changes a value this list
+    /// names. The fixture asserts the list covers the v25 `molecules` table exactly.
+    fn full_v25_molecule() -> Vec<(&'static str, rusqlite::types::Value)> {
+        use rusqlite::types::Value::{Integer, Text};
+        let t = |s: &str| Text(s.to_string());
+        vec![
+            ("id", t("m-full")),
+            ("name", t("TS1_plusA")),
+            ("formula", t("C2H4O3S")),
+            ("xyz", t("2\nendpoint\nS 0 0 0\nO 0 0 1.45\n")),
+            ("charge", Integer(-1)),
+            ("multiplicity", Integer(2)),
+            ("tags", t("sultone,endpoint")),
+            ("created_at", t("2026-12-01 10:00:00")),
+            ("is_reagent", Integer(0)),
+        ]
+    }
+
+    /// A real v25 database the v26 arm has **never** run on (MED-1, as for v24/v25):
+    /// [`v24_db_with_mcp_jobs`] migrated by `migrate_to(.., 25)`, then the fully seeded library
+    /// molecule `m-full` and a reagent `m-reagent` beside the v23 fixture's `m-1`.
+    fn v25_db_with_molecules() -> Connection {
+        let conn = v24_db_with_mcp_jobs();
+        migrate_to(&conn, 25).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 25);
+        assert!(!column_exists(&conn, "molecules", "group_id").unwrap(), "the v26 arm never ran");
+        let cols: Vec<String> = full_v25_molecule().iter().map(|(c, _)| c.to_string()).collect();
+        assert_eq!(column_names(&conn, "molecules"), cols, "the seeded molecule names every v25 column");
+        insert_full(&conn, "molecules", &full_v25_molecule());
+        conn.execute(
+            "INSERT INTO molecules (id, name, xyz, charge, is_reagent) VALUES ('m-reagent', 'K+', '1\nK\nK 0 0 0\n', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// The molecules' `group_id`s, by id.
+    fn molecule_groups(conn: &Connection) -> Vec<(String, Option<String>)> {
+        let mut stmt = conn.prepare("SELECT id, group_id FROM molecules ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// v26 on a fresh database: `molecules.group_id` exists, a new row has it NULL, and it is an FK to
+    /// `groups(id)` with `ON DELETE SET NULL` (the v16 `jobs.group_id` form).
+    #[test]
+    fn fresh_db_migrates_to_v26_with_molecule_group_id() {
+        let dir = std::env::temp_dir().join(format!("orcastudio-v26-fresh-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let conn = init_db(&dir).unwrap();
+        assert_eq!(SCHEMA_VERSION, 26);
+        assert_eq!(current_version(&conn).unwrap(), 26);
+        assert!(column_exists(&conn, "molecules", "group_id").unwrap());
+        conn.execute("INSERT INTO molecules (id, name, xyz) VALUES ('n', 'n', '1\n\nH 0 0 0\n')", []).unwrap();
+        let g: Option<String> = conn.query_row("SELECT group_id FROM molecules WHERE id = 'n'", [], |r| r.get(0)).unwrap();
+        assert_eq!(g, None);
+        let fk: (String, String, String) = conn
+            .query_row(
+                "SELECT \"table\", \"to\", on_delete FROM pragma_foreign_key_list('molecules') WHERE \"from\" = 'group_id'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(fk, ("groups".into(), "id".into(), "SET NULL".into()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rule #9 on the v26 migration: every table of a real v25 database keeps every row and every
+    /// value, column for column — the fully seeded `m-full` and the reagent among them — and every
+    /// molecule reads `group_id` NULL (no project). NEGATIVE CONTROL (`ctl:v26_full_row`): an
+    /// `UPDATE molecules SET tags = ''` (or any write of an existing column) in the v26 arm → red;
+    /// the arm not gated / not adding the column → the `group_id` read is red.
+    #[test]
+    fn migrate_v25_to_v26_keeps_every_row_and_leaves_group_id_null() {
+        let conn = v25_db_with_molecules();
+        let before = snapshot_tables(&conn, "");
+        assert!(before.iter().any(|(t, _, rows)| t == "molecules" && rows.len() == 3), "the fixture has its 3 molecules");
+        assert!(before.iter().any(|(t, _, rows)| t == "jobs" && rows.len() == 14), "and its 14 jobs");
+        migrate(&conn).expect("v25 -> v26");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "[ctl:v26_full_row] {table}: no row changed");
+        }
+        assert_full(&conn, "molecules", "m-full", &full_v25_molecule());
+        assert_eq!(
+            molecule_groups(&conn),
+            vec![("m-1".into(), None), ("m-full".into(), None), ("m-reagent".into(), None)],
+            "[ctl:v26_null] no backfill: every existing molecule has no project"
+        );
+        migrate(&conn).expect("v26 -> v26 no-op");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// NEGATIVE CONTROL for the guarded ALTER (`ctl:v26_guard`): re-running the v26 arm over a database
+    /// that already has the column (the version set back to 25, nothing dropped) is a no-op, not a
+    /// "duplicate column" error, and keeps a stored value. Make the ALTER unguarded and this is red.
+    #[test]
+    fn the_v26_arm_reruns_over_its_own_column() {
+        let conn = v25_db_with_molecules();
+        migrate(&conn).expect("v25 -> v26");
+        conn.execute("UPDATE molecules SET group_id = 'g-child' WHERE id = 'm-full'", []).unwrap();
+        conn.execute("UPDATE settings SET value = '25' WHERE key = 'schema_version'", []).unwrap();
+        let rerun = migrate(&conn);
+        assert!(rerun.is_ok(), "[ctl:v26_guard] the v26 arm again, over its own column: {rerun:?}");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        let g: Option<String> = conn.query_row("SELECT group_id FROM molecules WHERE id = 'm-full'", [], |r| r.get(0)).unwrap();
+        assert_eq!(g.as_deref(), Some("g-child"), "the re-run keeps a stored group");
+    }
+
+    /// The v26 FK, enforced (FKs are ON by the bundled SQLite's compile default — the v14 note): a
+    /// molecule cannot name a missing group, and a group row removed **outside** `delete_group_conn`
+    /// drops its molecules to NULL — the fallback only; the command promotes them to the parent.
+    #[test]
+    fn the_v26_fk_refuses_a_missing_group_and_falls_back_to_null() {
+        let conn = v25_db_with_molecules();
+        migrate(&conn).unwrap();
+        assert!(
+            conn.execute("UPDATE molecules SET group_id = 'no-such-group' WHERE id = 'm-full'", []).is_err(),
+            "the FK refuses a missing group"
+        );
+        conn.execute("INSERT INTO groups (id, name, parent_id) VALUES ('g-leaf', 'leaf', 'g-child')", []).unwrap();
+        conn.execute("UPDATE molecules SET group_id = 'g-leaf' WHERE id = 'm-full'", []).unwrap();
+        conn.execute("DELETE FROM groups WHERE id = 'g-leaf'", []).unwrap();
+        let g: Option<String> = conn.query_row("SELECT group_id FROM molecules WHERE id = 'm-full'", [], |r| r.get(0)).unwrap();
+        assert_eq!(g, None, "ON DELETE SET NULL: the raw delete drops the molecule to no project");
+    }
+
+    /// The v26 migration on a copy of a real v25 database (rule #9). Every table keeps every row and
+    /// every value, column for column; every molecule has no group; the integrity and FK checks pass.
+    /// Run by hand on a scratch copy — this test migrates the file it is given:
+    /// `ORCASTUDIO_V25_DB_COPY=/scratch/orcastudio.db cargo test real_v25_db_copy -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs ORCASTUDIO_V25_DB_COPY = a scratch copy of a real v25 orcastudio.db"]
+    fn real_v25_db_copy_migrates_to_v26_without_touching_any_row() {
+        let Ok(path) = std::env::var("ORCASTUDIO_V25_DB_COPY") else {
+            panic!("set ORCASTUDIO_V25_DB_COPY to a scratch copy of a v25 database");
+        };
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 25, "the copy must be a v25 database");
+        let before = snapshot_tables(&conn, "");
+        migrate(&conn).expect("v25 -> v26 on the real copy");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "{table}: no row changed");
+            eprintln!("{table}: {} rows, {} columns unchanged", rows.len(), cols.len());
+        }
+        let (molecules, grouped): (i64, i64) = conn
+            .query_row("SELECT COUNT(*), COUNT(group_id) FROM molecules", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(grouped, 0, "no backfill: every molecule has no project");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk_violations, 0);
+        eprintln!(
+            "v25 -> v26: {} tables unchanged; {molecules} molecules, all group_id NULL; integrity {integrity}; 0 FK violations",
+            before.len()
+        );
     }
 
     /// The v24 migration on a copy of a real v23 database (rule #9 on the one place a migration can

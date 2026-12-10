@@ -1,11 +1,13 @@
-# Module: job groups UI (the Jobs-view sidebar)
+# Module: groups UI (the Jobs and Molecules sidebars, the destination picker)
 
-**Status:** built (Phase 4.7.3–4.7.4; the destination picker is ADR-030 U1; projects are ADR-030 U2). The
-tree sidebar + deep filter + a search/status filter over the Jobs view, **projects** (a root group is a
-project; one active project scopes the sidebar, the table and the pickers —
+**Status:** built (Phase 4.7.3–4.7.4; the destination picker is ADR-030 U1; projects are ADR-030 U2;
+molecules in the tree are ADR-030 U3). The tree sidebar + deep filter, used by **two screens** — Jobs (with a
+search/status filter) and Molecules ([molecules.md](molecules.md)) — **projects** (a root group is a
+project; one active project, shared by both screens, scopes the sidebar, the tables and the pickers —
 [ADR-030](../architecture/adr-030-organization-workspace.md) §1), and **one searchable path picker,
-`<GroupPicker>`, at the eight places a job or a group is filed**: New Job, the five derived-spawn sites, Jobs
-"Move…" and the sidebar's group "Move to" (ADR-030 §2).
+`<GroupPicker>`, wherever a job, a molecule or a group is filed**: New Job, the five derived-spawn sites, Jobs
+"Move…", the sidebar's group "Move to" (ADR-030 §2), and on the Molecules screen "Move selected…", the per-row
+"Move…" and the Add Molecule form (§5).
 **Files:** `src/groups/tree.ts` (pure group logic), `src/groups/tree.test.ts`,
 `src/groups/search.ts` (pure search/status logic), `src/groups/search.test.ts`,
 `src/groups/destination.ts` (+`.test.ts`, the destination-picker cores),
@@ -14,10 +16,12 @@ project; one active project scopes the sidebar, the table and the pickers —
 (the five spawn sites pass the verified root to their picker),
 `src/groups/GroupPicker.tsx` (+`.test.tsx`, the picker), `src/groups/recent-destinations.ts` (+`.test.ts`,
 the last-used I/O), `src/groups/useGroupPicker.ts` (+`.test.tsx`, the derived-spawn hook, `useJobGroupId`,
-`createSubgroup`), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/jobs/CopyId.tsx` (+`.test.tsx`),
+`createSubgroup`), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/groups/direct-counts.ts` (`readDirectCounts`),
+`src/jobs/CopyId.tsx` (+`.test.tsx`),
 `src/jobs/job-id.ts`, `src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`,
-`JobsScreen.move.test.tsx`, `JobsScreen.project.test.tsx`), `src/App.tsx` (lifted selection; reads the
-active project once at start), `src/screens/NewJobScreen.tsx` +
+`JobsScreen.move.test.tsx`, `JobsScreen.project.test.tsx`, `JobsScreen.counts.test.tsx`),
+`src/screens/MoleculesScreen.tsx` (the second host; `MoleculesScreen.groups.test.tsx`), `src/App.tsx` (the two
+lifted selections; reads the active project once at start), `src/screens/NewJobScreen.tsx` +
 `src/screens/new-job-draft.ts` (the New Job picker), the five spawn sites (`scan/ScanProfilePanel.tsx`,
 `scan/ScanSurface2dPanel.tsx`, `reactions/NebBandPanel.tsx`, `spectrum/ConnectivityPanel.tsx`,
 `screens/JobDetailScreen.tsx`), group, picker and filter styles in `src/styles/app.css`.
@@ -25,7 +29,8 @@ active project once at start), `src/screens/NewJobScreen.tsx` +
 **Decision record:** [ADR-019](../architecture/adr-019-job-organization.md) (Decision 3);
 [ADR-030](../architecture/adr-030-organization-workspace.md) §2 (the picker, its defaults, last-used,
 sticky picks) — built in U1 (`wiki/log.md`, 2026-12-07, "ADR-030 U1 Part B"); §1 projects and the "Clarifications
-at U2" — built in U2 (`wiki/log.md`, 2026-12-10, "ADR-030 U2 Part A" / "Part B").
+at U2" — built in U2 (`wiki/log.md`, 2026-12-10, "ADR-030 U2 Part A" / "Part B"); §5 and the "Clarifications at
+U3" — built in U3 (`wiki/log.md`, 2026-12-10, "ADR-030 U3 Part A" / "Part B").
 
 ## The single source of truth
 
@@ -47,6 +52,11 @@ things, so they can never disagree:
 Filter (1) and exclusion (3) both derive from the **same** pure `descendantGroupIds` (one subtree
 walk, reused — not two hand-rolled walks).
 
+The **Molecules screen has its own** lifted `GroupSelection` in `App` (`moleculeSelection`; ADR-030
+"Clarifications at U3", item 2) — the same shape and the same rules (React-only, not persisted, never a
+default), separate from the Jobs one: it filters the Molecules table (`filterInProject(molecules, …)`) and is the
+"open in the sidebar" suggestion of the Molecules pickers. The two screens share only the **active project**.
+
 The **active project** is a second, separate app-level state: the `useActiveProject` store
 (`active-project.ts`, below), persisted in `settings`. The selection is kept inside it by
 `selectionInProject`; the two never merge.
@@ -58,9 +68,10 @@ The **active project** is a second, separate app-level state: the `useActiveProj
   `parent_id` points at a missing group is treated as a **root** — nothing vanishes.
 - `descendantGroupIds(groups, rootId)` — `rootId` + all descendants. **Cycle-safe** (a `visited`
   set; the backend prevents cycles, but the UI must never hang on bad data).
-- `filterJobsByGroup(jobs, sel, groups)` — `"all"` → all; `"ungrouped"` → `group_id == null`;
-  `"group"` → **DEEP**: `group_id ∈ descendantGroupIds(sel.id)` (the group OR any descendant, a
-  ratified decision — NOT a shallow `group_id === sel.id`).
+- `filterByGroup(items, sel, groups)` (any `Filed` item — a job or a molecule, `{ group_id }`;
+  `filterJobsByGroup` is the same function under the Jobs name) — `"all"` → all; `"ungrouped"` →
+  `group_id == null`; `"group"` → **DEEP**: `group_id ∈ descendantGroupIds(sel.id)` (the group OR any
+  descendant, a ratified decision — NOT a shallow `group_id === sel.id`).
 - `moveTargetsFor(groups, movingGroupId)` — all groups EXCEPT `movingGroupId` and its descendants (a
   target that would create a cycle). The sidebar's move picker passes the complement, the same
   `descendantGroupIds` set, as `<GroupPicker excludeIds>`; the root is its "(new project)" choice.
@@ -106,9 +117,11 @@ ordered by `tree.ts`'s `compareGroups` (exported for this).
   else `null` (Rust copies the reactant's current `group_id`, already NULL for an ungrouped reactant or a
   deleted group). `activeProjectRootId` is the **verified** active project's root (`useActiveProjectRootId`),
   `null` for all projects.
-- **Suggestions.** `suggestDestinations` = the source job's group, then up to 5 live recents (only those
-  under the active project when it is non-null), then the sidebar group; a group listed twice keeps its
-  first reason (`source` | `recent` | `sidebar`), a missing id is dropped. The source is removed from the
+- **Suggestions.** `suggestDestinations` = the source's group — a source job's (`source`), or, with
+  `sourceKind: "molecule"`, the seeding library molecule's (`molecule`; ADR-030 "Clarifications at U3", item 6)
+  — then up to 5 live recents (only those under the active project when it is non-null), then the sidebar
+  group; a group listed twice keeps its first reason (`source` | `molecule` | `recent` | `sidebar`), a missing
+  id is dropped. The source is removed from the
   recents before the cap of 5, so it never uses up a recent slot. The project filter applies to the
   recents only: the source and sidebar groups are kept even when they sit in another project.
 - **Recording.** `shouldRecordRecent({ site, context, touched, groupId })`: no group → never; a derived
@@ -142,16 +155,22 @@ settings I/O — the store over them is `active-project.ts` (next section).
   root (the root row is the project's deep filter), a group outside the root's subtree → the root, `ungrouped`
   ("No project") and a group inside it unchanged; with all projects, a group missing from the list → `all`,
   else unchanged. A `rootId` that is not a **root** in the list (`isProjectRoot`: absent, or present but now a
-  child folder) scopes nothing — the all-projects case. `filterJobsInProject(jobs, sel, rootId,
-  groups)` = `filterJobsByGroup` over that selection — the existing deep filter, composed, not a second one:
-  root selected → the project's subtree only (no other project's jobs, no `group_id NULL`); `ungrouped` → the
-  NULL jobs whatever project is active.
+  child folder) scopes nothing — the all-projects case. `filterInProject(items, sel, rootId, groups)`
+  (`filterJobsInProject` is the same function) = `filterByGroup` over that selection — the existing deep
+  filter, composed, not a second one, for jobs and molecules alike: root selected → the project's subtree
+  only (no other project's items, no `group_id NULL`); `ungrouped` → the NULL items whatever project is
+  active.
 - **New group's parent.** `newGroupParent(sel, rootId)`: the selected group, else the active root, else
   `null` (a new root = a new project).
-- **Delete confirmation.** `deleteGroupConfirmation(groups, group, directJobCount)` → `{ title, message }`.
-  A non-root keeps the group text. A root is "Delete project": names it, says its N child groups become
-  projects and lists them by `compareGroups` (capped at 10, then "…and K more"), says the M jobs filed directly
-  in it go to "No project", and that no job is deleted (N = 0 / M = 0 have their own wording). Copy only — the
+- **Delete confirmation.** `deleteGroupConfirmation(groups, group, { jobs, molecules })` → `{ title,
+  message }` (ADR-030 U3: the same copy on the Jobs and the Molecules screen). A non-root: "Its sub-groups,
+  jobs and molecules move up to the parent — nothing is deleted." A root is "Delete project": names it, says
+  its N child groups become projects and lists them by `compareGroups` (capped at 10, then "…and K more"),
+  says the jobs **and** molecules filed directly in it go to "No project" (zero counts get "No jobs or
+  molecules are filed directly in it."; a `null` count — not known — says "Any molecules …", never a
+  fabricated number), and that nothing is deleted. The counts come from `directCountsOf(counts, groupId)`:
+  the `group_direct_counts` row for the group, or `{ jobs: null, molecules: null }` when the read failed
+  (`null`) or does not list the group (created after the read) — a count is only ever one the backend gave. Copy only — the
   promotion itself is ADR-019 Decision 3, unchanged. Known imprecision: an orphan root (a dangling
   `parent_id`) would be described as sending its jobs to "No project", while Rust promotes them to the
   dangling parent id; unreachable while foreign keys are on.
@@ -170,14 +189,24 @@ A Zustand store, `useActiveProject`, over the cores above (tests in `active-proj
   is all projects with no write and no notice. A read that answers after a `setActive` (the revision moved) is
   discarded — the user's switch stands. Otherwise it is judged against the last loaded list, so a read that
   answers after a list loaded is still checked.
-- **`revalidate(list, token)`** — called on **every** load of the group list: `JobsScreen.load`, New Job's mount
-  load, `useGroupPicker`'s load (`{ ok: false }` when the load failed). Each load takes its token from
+- **`revalidate(list, token)`** — called on **every** load of the group list: `JobsScreen.load`,
+  `MoleculesScreen.load`, New Job's mount load, `useGroupPicker`'s load (`{ ok: false }` when the load failed). Each load takes its token from
   `beginGroupLoad()` **before** it asks (`{ rev, seq }`: the switch revision and the load's order). `ok: false`
   changes nothing. A list older (`seq`) than the remembered one changes nothing. A list whose load began before
   the last `setActive` (`rev`) is remembered and may confirm the chosen id, but never declares it stale — it may
   predate the project ("＋ New project" switches right after its create, while an earlier reload is in flight).
   Otherwise a loaded list that makes the stored id stale gives all projects, writes `""`, and sets
-  `notice = projectNotice(…)` — never another root.
+  `notice = projectNotice(…)` — never another root. That a caller takes its token **before** `list_groups` is
+  pinned for the Molecules load, New Job's mount load and `useGroupPicker` (a switch while the list is in
+  flight must stay `unverified`; a token taken after the await goes red): the "… token BEFORE asking …" tests
+  in `MoleculesScreen.groups.test.tsx`, `NewJobScreen.draft.test.tsx`, `useGroupPicker.test.tsx`.
+- **Accepted narrow window** (U2 verifier round 2, LOW-B): a list whose load began before a switch to X, and
+  which shows X already moved under another group, is **dropped, not deferred** — the stale verdict is not
+  applied (it may predate X), so the notice waits for the next load begun after the switch (any reload: a
+  sidebar mutation, `groups:changed`, a navigation). Nothing wrong is written meanwhile: X stays the chosen,
+  unverified id and scopes nothing (`verifiedRootId` is `null`). No trivially safe fix exists — deferring the
+  verdict would need the store to re-ask on its own, and a pre-switch list cannot tell "moved" from "not yet
+  created".
 - **`setActive(rootId | null)`** — the user's switch: applied at once, the notice cleared, `rootId ?? ""`
   written. An id the last list does not show as a root yet (a project created a moment ago, a list that failed
   to reload) is kept `unverified`, never `stale`, until the next successful load judges it.
@@ -189,17 +218,26 @@ A Zustand store, `useActiveProject`, over the cores above (tests in `active-proj
 
 ## The sidebar (`GroupSidebar.tsx`)
 
+**One component, two hosts** (ADR-030 "Clarifications at U3", item 2): `JobsScreen` and `MoleculesScreen`.
+Props: `groups`, `selection` + `onSelect` (the host's own lifted selection — App holds one for each screen),
+`onChanged` (the host reloads its groups, its items and the counts), `onError`, `projectRootId` (the verified
+root) + `onSwitchProject`, `projectNotice` + `onDismissProjectNotice`, `directCounts` (the host's
+`group_direct_counts` answer, `null` = not read) and `items` — `"jobs"` (default: "All jobs", the export
+action) or `"molecules"` ("All molecules", **no export action**: group and project export stay jobs-only,
+ADR-030 "Clarifications at U3", item 3). Every other group action is the same on both screens.
+
 At the top, the **project switcher**: a native `<select aria-label="Project">` — "All projects" first (the
 state when `active_project` is absent or `""`), then `projectRoots(groups)` — with **"＋ New project"** beside
 it (an inline name input → `create_group(name, null)` → reload → the new root becomes active). A switch calls
-the host's `onSwitchProject`, which sets the active project and moves the selection to the new root ("All
-jobs" for all projects). Under the switcher, the stale-project **notice** with a ✕ to dismiss it.
+the host's `onSwitchProject`, which sets the (shared) active project and moves the host's selection to the
+new root ("All jobs" / "All molecules" for all projects). Under the switcher, the stale-project **notice** with a ✕ to dismiss it.
 
-Then the fixed entries: **"All jobs"** (no filter) only when all projects are shown, and **"No project"**
+Then the fixed entries: **"All jobs"** / **"All molecules"** (no filter) only when all projects are shown,
+and **"No project"**
 (`group_id IS NULL`) always, whatever project is active. Then the tree with per-node **expand/collapse**:
 with a project active, `buildGroupTree` over the project's subtree (`descendantGroupIds(groups, root)`), so the
 **root is the single top node** — clicking it is the project's deep filter and its row actions (＋, rename,
-move, export, delete) are the project's; with all projects, `buildGroupTree(groups)`. The filter box and
+move, export on Jobs, delete) are the project's; with all projects, `buildGroupTree(groups)`. The filter box and
 Collapse all work on the groups shown. Clicking a node sets the lifted `GroupSelection`. Per-group inline
 actions (revealed on row hover; **no drag-and-drop** — an explicit picker is the ratified choice, DnD over
 WebKitGTK deferred):
@@ -217,12 +255,14 @@ WebKitGTK deferred):
   target | null)`. Esc, a click outside or ✕ cancels. Moving the active project under a group needs no special
   case: the reload's `revalidate` finds it is no longer a root and shows the notice.
 - **Delete** (`🗑`, titled "Delete project" on a root) — a `confirm` (`@tauri-apps/plugin-dialog`, warning)
-  whose title and text are `deleteGroupConfirmation(groups, group, directJobCount)` (the host passes the
-  direct-job counts from its job list) → `delete_group(id)`. Deleting the **active** project switches to all
+  whose title and text are `deleteGroupConfirmation(groups, group, directCountsOf(directCounts, group.id))` —
+  the jobs **and** molecules filed directly in it, as `group_direct_counts` last answered (both hosts read it
+  with every group reload, through `readDirectCounts`; a failed read is `null` → "Any jobs and molecules …",
+  never an invented 0) → `delete_group(id)`. Deleting the **active** project switches to all
   projects (`onSwitchProject(null)`: no notice — the user did it) before the reload; otherwise, if the deleted
   group was selected, the selection falls back to "All jobs" (the project's root, by the guard).
 
-Every mutation calls `onChanged()` (reload groups + jobs). The sidebar re-implements **none** of the
+Every mutation calls `onChanged()` (the host reloads its groups, its items and the counts). The sidebar re-implements **none** of the
 cycle guard beyond hiding self+descendants from the Move-to targets — the backend `move_group` is the
 source of truth (it re-validates and would reject a cycle); the UI just avoids offering an invalid
 target.
@@ -268,8 +308,11 @@ mutation), so `load()` carries a generation counter: only the newest load's answ
 loading flag) is applied — a superseded answer never overwrites newer data. A guard effect keeps the selection inside what the sidebar shows — `selectionInProject(selection,
 projectRootId, groups)`, once a list has answered: with a project active, "All jobs" and a group outside it go
 to the project's root; with all projects, a group that vanished (deleted elsewhere) goes to "All jobs".
-`switchProject(rootId)` = `setActive(rootId)` + the selection set to the root (`{all}` for all projects). The
-screen also derives the direct-job count per group (for the sidebar's delete confirmation).
+`switchProject(rootId)` = `setActive(rootId)` + the selection set to the root (`{all}` for all projects). Every
+`load()` also reads `group_direct_counts` (`readDirectCounts`, its own catch — a failed count never fails the
+list) and passes it to the sidebar as `directCounts`. That is one extra read per reload, and Jobs reloads on
+every `job:status` too — accepted: the query is one grouped `SELECT` over the groups, and a delete
+confirmation must never word stale counts (verifier note, U3 LOW-5).
 
 `groups:changed` (ADR-027 M4 amendment, item 7): Claude's `create_group` tool creates a group while the
 screen is open, and Rust emits the payload-free `groups:changed` once it is committed. The subscription
@@ -367,7 +410,8 @@ the host decides what a pick means and owns the group list. It replaces the flat
   the list shows as itself — "‹id› — group list not loaded" while the list is loading or failed
   (`listLoaded={false}`, ADR-026 item 9), "‹id› — group not found" otherwise.
 - **The sub-group warning** (`warnOnSubgroups`, default on): under the field, "This group has N sub-groups —
-  the job will sit beside them, not in them." Off for the sidebar's group move.
+  the job will sit beside them, not in them." (`itemNoun`, default "the job"; the Molecules pickers say "the
+  molecule" / "the molecules"). Off for the sidebar's group move.
 - **Open**: a panel portalled into `document.body` and positioned `fixed` from the trigger's rectangle
   (below it, above it when there is less room below; at least 380 px wide, clamped to the viewport;
   re-placed on a resize and on a scroll of any ancestor — a scroll of the panel's own list is ignored), so the
@@ -375,13 +419,13 @@ the host decides what a pick means and owns the group list. It replaces the flat
   (`panelPosition`) the height is floored at a usable minimum and the panel slides over the trigger, inside the
   viewport, rather than vanish. A click outside both the field and the panel closes it. It has a search field. An
   empty query lists the explicit null choice (when `allowUngrouped`), then the **Suggested** rows from
-  `suggestDestinations` (`sourceGroupId`, `recent`, `sidebarGroupId`), each labelled "source job's group" /
-  "recently used" / "open in the sidebar", then **All groups**; a query lists `searchGroupsByPath` matches,
+  `suggestDestinations` (`sourceGroupId` + `sourceKind`, `recent`, `sidebarGroupId`), each labelled "source
+  job's group" / "the molecule's group" / "recently used" / "open in the sidebar", then **All groups**; a query lists `searchGroupsByPath` matches,
   then the null choice. Each row shows its path and its number of sub-groups. `excludeIds` are never
   offered.
   The `order` prop (`"leaves-first"` default, or `"tree"`) is passed to both `searchGroupsByPath` calls (the
   matches and the "All groups" list); only the sidebar's group Move to sets `"tree"`.
-- **Project scope**: `projectRootId` (the **verified** root, `useActiveProjectRootId`, at all eight sites)
+- **Project scope**: `projectRootId` (the **verified** root, `useActiveProjectRootId`, at every site)
   scopes search, the "All groups" list and the recent suggestions. With a project it shows a **"Search all
   projects"** checkbox under the search field: checked, search and "All groups" cover every group; the
   suggestions are unchanged (recents filtered by project; the source and sidebar groups kept). Not persisted —
@@ -395,7 +439,11 @@ the host decides what a pick means and owns the group list. It replaces the flat
   list; the host calls `create_group` (`createSubgroup` in `useGroupPicker.ts`) and adds the group to its
   list, and the new id becomes the value and the focus returns to the trigger. A failed create is shown in the
   panel and picks nothing.
-- `autoOpen` opens it on mount (the two Move pickers); `compact` is the small size of the spawn panels and
+- **`mixed`** (the Molecules "Move selected…" over molecules in different groups; ADR-030 "Clarifications at
+  U3", item 7): the closed field says "(mixed)" and the empty-query list opens with **no active row** — Enter
+  picks nothing until ↑/↓, the mouse or a query makes a row active (a query starts at its first match). A
+  uniform selection passes its common group as `value` and keeps the usual highlight.
+- `autoOpen` opens it on mount (the Move pickers); `compact` is the small size of the spawn panels and
   the Move pickers.
 
 Tests: `GroupPicker.test.tsx` (jsdom). Its WebKitGTK behaviour — the panel's position and clipping, focus,
@@ -428,7 +476,14 @@ in: ‹path›".
   line, with Dismiss. Caveat: `reactantGroupId` is
   captured at Generate, so a reactant moved afterwards makes the display stale (Rust stamps its group at create).
 - **Suggestions**: the draft's `sourceGroupId` (an iteration's job; a conformer seed's GOAT job or re-opt
-  child — a molecule seed has none), the recents, the sidebar group.
+  child — "source job's group"; a grouped molecule seed's group — `sourceKind: "molecule"`, "the molecule's
+  group", ADR-030 "Clarifications at U3", item 6; an ungrouped molecule gives none), the recents, the sidebar
+  group. A molecule seed's default is unchanged (§2: last-used in the project → the root → …).
+- **"Save to Library"** files the molecule into the picker's **current value** (`pickedGroupId` — touched or
+  the default it shows) via `create_molecule(…, groupId)`; the banner names where ("Saved to library in
+  ‹path›" / "Saved to library — No project"). It is disabled until the destination is ready (the group list
+  and last-used loaded). It is not a job create: it neither records last-used nor releases the pick (ADR-030
+  "Clarifications at U3", item 1).
 - **A pick** is `pickGroup(id)` (touched). **A seed releases it** (untouched, no group until the default
   resolves), and so does **a successful create that clears the draft** (Create / Create & Run, after its
   assignment), when the pick is unchanged since the create started (`groupPickRev`). "Find conformers"
@@ -480,6 +535,6 @@ no schema change** — the v16 column and all group commands already exist (4.7.
 
 ## Out of scope (deliberately)
 
-Drag-and-drop; molecules/reactions grouping (molecules and their project scope are ADR-030 U3); persisting the
-active group (the selection) or the search/status filter across restarts — only the active project is
-persisted; a backend/FTS5 query (search is frontend substring over the in-memory list).
+Drag-and-drop; reactions grouping; group export from the Molecules screen (jobs-only, ADR-030 "Clarifications
+at U3", item 3); persisting either screen's selection or the search/status filter across restarts — only the
+active project is persisted; a backend/FTS5 query (search is frontend substring over the in-memory list).

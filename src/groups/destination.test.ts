@@ -424,6 +424,26 @@ describe("suggestDestinations", () => {
     ]);
   });
 
+  it("a molecule seed's group is suggestion #1 with its own reason (ADR-030 Clarifications at U3, item 6)", () => {
+    const out = suggestDestinations({
+      ...base,
+      sourceGroupId: "ts",
+      sourceKind: "molecule",
+      recent: ["ts", "sol"],
+      sidebarGroupId: "k2",
+    });
+    expect(out).toEqual([
+      { groupId: "ts", reason: "molecule" },
+      { groupId: "sol", reason: "recent" },
+      { groupId: "k2", reason: "sidebar" },
+    ]);
+    // `sourceKind: "job"` and an absent kind are the source job's group, as before.
+    expect(suggestDestinations({ ...base, sourceGroupId: "ts", sourceKind: "job", recent: [] })[0]).toEqual({
+      groupId: "ts",
+      reason: "source",
+    });
+  });
+
   it("filters recents by the active project, but keeps source and sidebar", () => {
     const out = suggestDestinations({
       groups: tree,

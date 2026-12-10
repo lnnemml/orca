@@ -244,8 +244,13 @@ export function resolveDefaultDestination(input: DefaultDestinationInput): strin
   return liveRecent(recent, groups)[0] ?? null;
 }
 
-/** Why a destination is suggested (shown beside it in the empty-query view). */
-export type SuggestionReason = "source" | "recent" | "sidebar";
+/** Why a destination is suggested (shown beside it in the empty-query view). `source` = the group of
+ * the job this one comes from; `molecule` = the group of the library molecule New Job was seeded
+ * with (ADR-030 "Clarifications at U3", item 6). */
+export type SuggestionReason = "source" | "molecule" | "recent" | "sidebar";
+
+/** What the suggestion-#1 group belongs to: a source job, or a seeding library molecule. */
+export type SourceKind = "job" | "molecule";
 
 export interface DestinationSuggestion {
   groupId: string;
@@ -253,13 +258,16 @@ export interface DestinationSuggestion {
 }
 
 /**
- * The empty-query view (ADR-030 §2.3): the source job's group, then up to 5 live recents
- * (newest first; only those beneath the active project when it is non-null), then the group open
- * in the sidebar. A group that appears twice keeps its first reason; a missing id is dropped.
- * The source is de-duplicated out of the recents first, so it never uses up one of the 5 recent slots.
+ * The empty-query view (ADR-030 §2.3): the source's group — a source job's (`source`), or a seeding
+ * molecule's (`molecule`, by `sourceKind`) — then up to 5 live recents (newest first; only those
+ * beneath the active project when it is non-null), then the group open in the sidebar. A group that
+ * appears twice keeps its first reason; a missing id is dropped. The source is de-duplicated out of
+ * the recents first, so it never uses up one of the 5 recent slots.
  */
 export function suggestDestinations(input: {
   sourceGroupId?: string | null;
+  /** What `sourceGroupId` is the group of; default `"job"`. */
+  sourceKind?: SourceKind;
   recent: string[];
   sidebarGroupId?: string | null;
   groups: Group[];
@@ -269,7 +277,10 @@ export function suggestDestinations(input: {
   const live = new Set(groups.map((g) => g.id));
   const candidates: DestinationSuggestion[] = [];
   if (input.sourceGroupId != null) {
-    candidates.push({ groupId: input.sourceGroupId, reason: "source" });
+    candidates.push({
+      groupId: input.sourceGroupId,
+      reason: input.sourceKind === "molecule" ? "molecule" : "source",
+    });
   }
   // The source is removed from the recents BEFORE the cap, so it never eats one of the 5 slots.
   const recents = recentInProject(input.recent, groups, input.activeProjectRootId).filter(

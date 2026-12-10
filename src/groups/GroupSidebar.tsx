@@ -2,10 +2,10 @@ import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 
-import type { Group } from "../types";
+import type { Group, GroupDirectCounts } from "../types";
 import { exportGroup, type CopyMode } from "../export/save";
 import { GroupPicker } from "./GroupPicker";
-import { deleteGroupConfirmation, isProjectRoot, newGroupParent, projectRoots } from "./projects";
+import { deleteGroupConfirmation, directCountsOf, isProjectRoot, newGroupParent, projectRoots } from "./projects";
 import {
   buildGroupTree,
   collapsibleGroupIds,
@@ -20,7 +20,7 @@ interface GroupSidebarProps {
   selection: GroupSelection;
   /** Set the active selection (lifted to App — the single source of truth). */
   onSelect: (sel: GroupSelection) => void;
-  /** Reload groups + jobs after a mutation (create/rename/move/delete). */
+  /** Reload the groups and the host's items after a mutation (create/rename/move/delete). */
   onChanged: () => void | Promise<void>;
   onError: (msg: string) => void;
   /** The VERIFIED active project's root (`useActiveProjectRootId`); `null` = all projects. */
@@ -30,8 +30,14 @@ interface GroupSidebarProps {
   /** Why the stored project was dropped (a stale id), with its dismiss. */
   projectNotice?: string | null;
   onDismissProjectNotice?: () => void;
-  /** Jobs filed directly in each group (`group_id` = the id) — the delete-a-project confirmation. */
-  directJobCounts?: ReadonlyMap<string, number>;
+  /** What is filed directly in each group (`group_direct_counts`, read with every group reload) —
+   *  the delete confirmation's job and molecule counts. `null` / absent = not known (the read failed
+   *  or has not answered): the confirmation then says "any", never a fabricated 0. */
+  directCounts?: readonly GroupDirectCounts[] | null;
+  /** What the host screen lists (ADR-030 "Clarifications at U3", items 2–3): `"jobs"` (default) —
+   *  "All jobs" and the group export action; `"molecules"` — "All molecules" and no export (group
+   *  and project export stay jobs-only). */
+  items?: "jobs" | "molecules";
 }
 
 /** Where an inline name field is open: under a row ("＋" sub-group), at the bottom ("＋ New group"),
@@ -39,13 +45,16 @@ interface GroupSidebarProps {
 type Creating = { at: "row" | "bottom" | "project"; parent: string | null };
 
 /**
- * The group tree sidebar of the Jobs view (Phase 4.7.3, ADR-019; projects ADR-030 §1).
+ * The group tree sidebar of the Jobs and the Molecules screen (Phase 4.7.3, ADR-019; projects
+ * ADR-030 §1; molecules §5). One component: `items` says what the host lists — the "All …" entry's
+ * name and whether the group export action is offered (jobs only).
  *
  * At the top, the **project switcher** — a native `<select>` ("All projects", then every root) with
  * "＋ New project" beside it, and the stale-project notice under it. With a project active the tree
  * is that project's subtree with the **root as its single top node** (clicking it is the project's
  * deep filter; its row actions are the project's) and the fixed entries are "No project" only; with
- * all projects the tree is every root and the fixed entries are "All jobs" and "No project".
+ * all projects the tree is every root and the fixed entries are "All jobs" / "All molecules" and
+ * "No project".
  *
  * All mutations compose the existing commands (`create_group` / `rename_group` / `move_group` /
  * `delete_group`); there is **no drag-and-drop** — moving a group uses the destination picker
@@ -62,7 +71,8 @@ export function GroupSidebar({
   onSwitchProject,
   projectNotice = null,
   onDismissProjectNotice,
-  directJobCounts,
+  directCounts = null,
+  items = "jobs",
 }: GroupSidebarProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // Inline name entry (native window.prompt is unreliable in WebKitGTK; an inline
@@ -150,11 +160,7 @@ export function GroupSidebar({
   };
 
   const removeGroup = async (group: Group) => {
-    const { title, message: text } = deleteGroupConfirmation(
-      groups,
-      group,
-      directJobCounts?.get(group.id) ?? 0,
-    );
+    const { title, message: text } = deleteGroupConfirmation(groups, group, directCountsOf(directCounts, group.id));
     const ok = await confirm(text, { title, kind: "warning" });
     if (!ok) return;
     try {
@@ -265,13 +271,15 @@ export function GroupSidebar({
             >
               ⇄
             </button>
-            <button
-              className="icon-btn"
-              title="Export…"
-              onClick={() => setExportingId(exportingId === group.id ? null : group.id)}
-            >
-              ⭳
-            </button>
+            {items === "jobs" ? (
+              <button
+                className="icon-btn"
+                title="Export…"
+                onClick={() => setExportingId(exportingId === group.id ? null : group.id)}
+              >
+                ⭳
+              </button>
+            ) : null}
             <button
               className="icon-btn"
               title={isProjectRoot(groups, group.id) ? "Delete project" : "Delete group"}
@@ -282,7 +290,7 @@ export function GroupSidebar({
           </span>
         </div>
 
-        {exportingId === group.id ? (
+        {items === "jobs" && exportingId === group.id ? (
           <div className="group-export" style={{ paddingLeft: 8 + depth * 14 + 20 }}>
             <span className="muted">Export:</span>
             <button className="btn btn-sm" onClick={() => runExport(group, "curated")}>
@@ -403,13 +411,13 @@ export function GroupSidebar({
             className={"group-row special" + (selection.kind === "all" ? " selected" : "")}
             onClick={() => onSelect({ kind: "all" })}
           >
-            All jobs
+            {items === "jobs" ? "All jobs" : "All molecules"}
           </button>
         ) : null}
         <button
           className={"group-row special" + (selection.kind === "ungrouped" ? " selected" : "")}
           onClick={() => onSelect({ kind: "ungrouped" })}
-          title="Jobs filed in no group (whatever project is active)"
+          title={`${items === "jobs" ? "Jobs" : "Molecules"} filed in no group (whatever project is active)`}
         >
           No project
         </button>

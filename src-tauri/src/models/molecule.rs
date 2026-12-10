@@ -2,8 +2,8 @@
 //!
 //! A molecule is a persistent, reusable structure in the library: a name, an
 //! xyz geometry, and the ORCA-relevant `charge`/`multiplicity`, plus free-text
-//! `tags` for loose grouping. Molecules are standalone for now — not linked to
-//! `jobs` (that association arrives with Phase 4.5, reaction modeling).
+//! `tags` for loose grouping, and the group it is filed in (`group_id`, schema v26,
+//! ADR-030 §5 — the same tree as jobs). Molecules are not linked to `jobs`.
 
 use rusqlite::Row;
 use serde::Serialize;
@@ -27,13 +27,17 @@ pub struct Molecule {
     /// reagent catalog's "My reagents", not the molecule library). Existing rows
     /// and molecules saved through `create_molecule` are `false`.
     pub is_reagent: bool,
+    /// The group the molecule is filed in (schema v26, ADR-030 §5); `None` = no
+    /// project. One group per molecule, the same tree as jobs. A reagent is always
+    /// `None` (`move_molecules` refuses reagents).
+    pub group_id: Option<String>,
 }
 
 impl Molecule {
     /// Column list used by every `SELECT` that hydrates a [`Molecule`]. The
     /// order here is the contract [`Molecule::from_row`] relies on.
     pub const COLUMNS: &'static str =
-        "id, name, formula, xyz, charge, multiplicity, tags, created_at, is_reagent";
+        "id, name, formula, xyz, charge, multiplicity, tags, created_at, is_reagent, group_id";
 
     /// Build a [`Molecule`] from a row selected in [`Molecule::COLUMNS`] order.
     pub fn from_row(row: &Row) -> rusqlite::Result<Molecule> {
@@ -48,6 +52,7 @@ impl Molecule {
             created_at: row.get(7)?,
             // INTEGER 0/1 → bool (rusqlite's FromSql for bool).
             is_reagent: row.get(8)?,
+            group_id: row.get(9)?,
         })
     }
 }

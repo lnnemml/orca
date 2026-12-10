@@ -15498,3 +15498,186 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
   sidebar not passing `order="tree"` → 2 red: both sidebar tree-order tests (`expected false to be true`), the
   job-site test stays green as it must.
 - **Next:** verifier CODE → Anton's live gate (the picker's list in WebKitGTK) → commit.
+
+## [2026-12-10] feat | ADR-030 U3 Part A — molecules.group_id (v26), promotion, move_molecules, direct counts
+- **What:** schema **v26** — `ALTER TABLE molecules ADD COLUMN group_id TEXT REFERENCES groups(id) ON DELETE SET
+  NULL` (guarded on `molecules.id` and the column, gated `target >= 26`; every existing molecule NULL = no
+  project). `Molecule.group_id` (Rust `COLUMNS`/`from_row` index 9; TS `string | null`). `create_molecule` gains
+  `groupId` (absent/null = no project; an unknown group → `NotFound`, nothing inserted); `create_reagent` stays
+  ungrouped; the two TS invoke sites pass `groupId: null` until Part B. New `move_molecules(ids, groupId?)` beside
+  `move_job`: 1–500 ids, all or nothing in one transaction — refuses an empty/over-long list, an unknown group or
+  id, a **reagent**; every check before the first write; post-condition rows changed = distinct ids.
+  `delete_group_conn` promotes molecules to the parent (step 4, same transaction, before the row delete) and now
+  carries an **in-command post-condition** (step 5): anything (child group, job, molecule) still naming the group
+  → `Internal`, rolled back, nothing deleted — a missed promotion is loud, not a silent fall to "No project". New
+  `group_direct_counts()` → `{ group_id, jobs, molecules }` per group (direct only, library molecules only), so the
+  Molecules screen need not `list_jobs` to word a confirmation. TS: `filterByGroup` / `filterInProject` take any
+  `{ group_id }` (`filterJobsByGroup` / `filterJobsInProject` are the same functions);
+  `deleteGroupConfirmation(groups, group, { jobs, molecules })` — non-root "Its sub-groups, jobs and molecules move
+  up to the parent — nothing is deleted."; root names both direct counts ("The 3 jobs and 2 molecules filed
+  directly in it go to "No project"", zeros "No jobs or molecules are filed directly in it.", a `null` count
+  "Any molecules …" — never a fabricated number). `GroupSidebar` passes `molecules: null` until Part B.
+- **Decided (Anton):** ADR-030 "Clarifications at U3" items 1–5 (molecule creates never write last-used; "Save to
+  Library" files into the New Job picker's destination without recording or releasing; the Molecules screen uses
+  the same `GroupSidebar` with every group action, its own selection, the shared project; export unchanged,
+  jobs-only; bulk "Move selected…" + per-row "Move…"; reagents ungrouped). U2 carry-over LOW-C: the U2
+  clarification header now says "§1 and §2 passages", and §2.2 points to its item 7.
+- **Tests:** Rust `db::tests` `fresh_db_migrates_to_v26_with_molecule_group_id` (pins 26; FK `groups.id`, `SET
+  NULL`), `migrate_v25_to_v26_keeps_every_row_and_leaves_group_id_null` (fixture `v25_db_with_molecules` built by
+  `migrate_to(.., 25)`: `m-full` with every v25 column non-NULL, a reagent, the v23 `m-1`; every table compared
+  value by value), `the_v26_arm_reruns_over_its_own_column`, `the_v26_fk_refuses_a_missing_group_and_falls_back_to_null`,
+  ignored `real_v25_db_copy_migrates_to_v26_without_touching_any_row` (`ORCASTUDIO_V25_DB_COPY`); the v25 fresh pin
+  relaxed to `SCHEMA_VERSION`. `commands::molecules` `create_molecule_in_a_group_reads_back_its_group`,
+  `create_molecule_in_an_unknown_group_is_not_found_and_inserts_nothing`. `commands::groups`
+  `delete_group_conserves_count_under_parent` (now jobs + child groups + molecules, a reagent untouched),
+  `delete_root_group_promotes_children_to_root` (+ a molecule to NULL, one in the child stays),
+  `move_molecules_sets_and_clears_group_id`, `move_molecules_refuses_and_writes_nothing`,
+  `group_direct_counts_counts_jobs_and_library_molecules_directly_in_each_group`. Vitest: `projects.test.ts`
+  molecule filter (3) and confirmation (rewritten + 3 new); `GroupSidebar.test.tsx` two copy updates.
+  `cargo test` 1666 passed / 33 ignored (+3 relay); vitest 1970 / 135 files; `tsc` 0.
+- **Real-copy migration** (`~/.local/share/orcastudio/orcastudio.db.bak-2026-12-10-pre-u3`, sha256 `eb50eaa2…`,
+  copied to the scratchpad; the live DB untouched): 13 tables unchanged value by value — groups 117, jobs 706,
+  molecules 32, results 636, mcp_audit 1298, mcp_grants 8, manual_sections 1586, pathways 3, reactions 3,
+  reaction_reference_jobs 4, server_profiles 1, settings 10, manual_provenance 1; 32 molecules all `group_id`
+  NULL; `integrity_check` ok; 0 FK violations.
+- **Negative controls (each red, restored byte-identical, sha256-checked):** molecule promotion UPDATE made a no-op
+  → `[ctl:promote_molecules] the delete: Err(Internal("delete_group: 2 rows still name group … after promotion;
+  nothing deleted"))`; the same with the step-5 post-condition disabled → `[ctl:promote_molecules] the molecules
+  rose to the parent, none fell to No project left: 1 right: 3`. `from_row` indices 8/9 swapped →
+  `Database(InvalidColumnType(9, "group_id", Text))`; `COLUMNS` without `group_id` + `group_id: None` →
+  `[ctl:from_row_order] group_id at index 9 left: None right: Some("g1")`. v26 ALTER removed → 4 v26 tests red;
+  arm not gated on `target` → every fixture built by `migrate_to(.., 23)` red (version 26 ≠ 23); ALTER unguarded →
+  `[ctl:v26_guard] … duplicate column name: group_id`; `UPDATE molecules SET tags = ''` in the arm →
+  `[ctl:v26_full_row] molecules: no row changed`. Reagent refusal removed → `unwrap_err()` on `Ok(())`. Writes per
+  id with the transaction committed up front → `[ctl:move_partial] an unknown id: m1 unmoved` (the same per-id
+  writes inside the open transaction stay green — the rollback holds). `create_molecule` group check removed →
+  `[ctl:create_unknown_group] Database(… FOREIGN KEY constraint failed)`. The molecule kind dropped from the
+  confirmation → 6 confirmation tests red (`Received: "… The 3 jobs filed directly in it go to …"`). The group
+  filter leaking every grouped item → `expected [ 'ma', 'ma11', 'mb1' ] to deeply equal [ 'ma', 'ma11' ]`.
+- **Wiki:** new `modules/molecules.md` (+ `index.md`); `modules/groups.md` (v26, the molecule promotion step and
+  the post-condition, `move_molecules`, `group_direct_counts`, tests, "molecules out of scope" removed);
+  `modules/tauri-core.md` (v26, commands); `modules/groups-ui.md` (generic filters, confirmation copy); ADR-030.
+- **Next:** verifier CODE on Part A, then Part B (the Molecules `GroupSidebar`, checkboxes + "Move selected…" and
+  per-row "Move…", create destinations, the real counts via `group_direct_counts`; U2 LOW-A and LOW-B).
+
+## [2026-12-10] feat | ADR-030 U3 Part B — Molecules sidebar, bulk move, destinations, molecule seed suggestion
+- **What.** The Molecules screen is two-pane: the same `GroupSidebar` (new prop `items="molecules"`: "All
+  molecules" (all projects only) and "No project", every group action, **no export**) beside the table; its own
+  `GroupSelection` lifted to `App` (`moleculeSelection`, not persisted), the active project shared with Jobs.
+  Rows = `filterInProject(molecules, selection, verifiedRoot, groups)`, kept in the project by the Jobs guard
+  (`selectionInProject`). `load()` reads `list_molecules` + `list_groups` + `group_direct_counts` with the
+  `beginGroupLoad()` token taken **before** asking, `revalidate` on every answer, a generation counter; it runs
+  after the `groups:changed` listener attaches and on every `groups:changed`. Checkboxes (header =
+  select-all-visible) + **"Move selected (N)…"** → `<GroupPicker>` (the common group, else "No group"; the
+  sidebar group a suggestion) → one `move_molecules(ids, groupId)`; success clears the selection and reloads, a
+  failure shows the error and keeps it. Per-row **"Move…"** → `move_molecules([id], …)`. A sub-group made in
+  either picker joins the list at once (shown even when the move fails). `AddMoleculeForm` (SMILES and file
+  import) has a **Group** picker holding `resolveDefaultDestination({ context: "molecule", … })` until touched;
+  `create_molecule` gets the picker's value; Save waits until the group list and last-used have loaded. New Job
+  **"Save to Library"** passes `pickedGroupId` (the picker's current value) and its banner names the path
+  ("Saved to library in ‹path›" / "— No project"); no last-used record, no pick release.
+- **Delete counts on both screens.** `readDirectCounts()` (`src/groups/direct-counts.ts`, its own catch → `null`)
+  with every group reload on Jobs and Molecules; `GroupSidebar` takes `directCounts` (replaces `directJobCounts`
+  and its invented `?? 0`) through the new pure `directCountsOf(counts, groupId)` — a failed read or an unlisted
+  group is `{ jobs: null, molecules: null }` ("Any jobs and molecules …").
+- **Decided (Anton): ADR-030 "Clarifications at U3", item 6** — a molecule seed suggests the molecule's group as
+  suggestion #1, labelled "the molecule's group" (`SuggestionReason` `molecule`; `suggestDestinations` /
+  `<GroupPicker>` take `sourceKind`; the draft carries `sourceKind` beside `sourceGroupId`, set only for a
+  grouped molecule); the default is §2's, unchanged. Replaces §2.3's / §3's "a molecule seed gives none"
+  (pointers added there). `<GroupPicker itemNoun>` words the sub-group warning ("the molecule(s) will sit
+  beside …").
+- **Carried LOWs closed.** U2 LOW-A: "… token BEFORE asking …" tests for New Job's mount load,
+  `useGroupPicker` and the Molecules load (a switch while `list_groups` is in flight must stay `unverified`, no
+  notice, only the user's `active_project` write). U2 LOW-B: recorded in `groups-ui.md` as an accepted narrow
+  window (no trivially safe fix). U3 Part A LOW-2: `molecules.md` re-read and made current (the "Not yet wired"
+  section replaced by the screen and New Job sections). U3 Part A LOW-4: Rust
+  `delete_group_refusal_rolls_back_every_earlier_promotion` — a TEMP trigger (in-test) files a job back into the
+  group as its molecules leave; the step-5 refusal must leave the child group, the job and the molecule in the
+  group and the group in place.
+- **Tests changed by design.** `GroupSidebar.test.tsx`: `mountP`'s `counts` is a `GroupDirectCounts[] | null`
+  passed as `directCounts` (was a job-count `Map` as `directJobCounts`), and "the confirmation names the
+  project, its child groups and the direct jobs" → "… jobs and molecules", expecting "The 2 jobs and 3
+  molecules …" (old rule: jobs counted from the host's job list, molecules "any"; new: both from
+  `group_direct_counts`, Clarifications at U3 item 2). `MoleculesScreen.import.test.tsx`: the mount passes the
+  new required `destination` prop (a loaded empty list, no last-used). No other existing test changed.
+- **New tests (46):** `MoleculesScreen.groups.test.tsx` 26 (new); `JobsScreen.counts.test.tsx` 2 (new);
+  `NewJobScreen.draft.test.tsx` +6; `GroupSidebar.test.tsx` +5; `projects.test.ts` +3 (`directCountsOf`);
+  `new-job-draft.test.ts` +2; `destination.test.ts` +1; `useGroupPicker.test.tsx` +1. Rust: +1.
+  `tsc` 0 errors; full vitest (`--maxWorkers=2`) 137 files, **2016 passed**; `cargo test --lib` **1667 passed**,
+  33 ignored.
+- **Negative controls (each red, restored byte-identical, sha256-checked):**
+  - token taken after the await — New Job mount load / `useGroupPicker` / Molecules load → each its own "… token
+    BEFORE asking …" test: `expected { status: 'stale', …(1) } to deeply equal { status: 'unverified', …(1) }`;
+  - Save to Library `groupId: null` → 2 red (`expected [ null ] to deeply equal [ 'g2' ]`, `… [ 'g1' ]`);
+    Add Molecule `groupId: null` → 4 red (`expected [ null ] to deeply equal [ 'A1' ]` …, the import test
+    included); the touched pick ignored → `expected 'Alpha › Step 1' to be 'Beta › Step 1'`;
+  - a last-used write injected — Add Molecule save → 3 red, `move_molecules` → 1 red, Save to Library → 1 red
+    (`expected [ { cmd: 'set_setting', …(1) } ] to deeply equal []`); Save to Library releasing the pick →
+    `expected { title: 'Water', …(35) } to match object { groupTouched: true, …(2) }`;
+  - bulk move not clearing → `expected <button class="btn btn-sm"></button> to be null`; a failure clearing →
+    `expected false to be true`; the picker's sub-group not added → `Unable to find an accessible element with
+    the role "button" and name "fresh"`; Save not waiting for the destination → `expected false to be true`;
+    `items="molecules"` dropped → `Unable to find … name "All molecules"`; export shown on molecules → 2 red
+    (`expected <button class="icon-btn" …(1)></button> to be null`); `groups:changed` not reloading → 2 red;
+  - scoping: the selection guard removed → `expected undefined to deeply equal { kind: 'group', id: 'A' }`; guard
+    AND root removed → `expected [ 'mol in A', 'mol in A1', …(2) ] to deeply equal [ 'mol in A', 'mol in A1' ]`
+    (the root alone removed stays green — the guard and the filter's root scope independently, as on Jobs);
+  - counts: `directCountsOf` inventing 0 → 5 red (`expected { jobs: +0, molecules: +0 } to deeply equal { jobs:
+    null, molecules: null }`, the three "failed read" confirmations); `directCounts` not passed (Jobs / Molecules)
+    → that screen's counts test (`expected "vi.fn()" to be called with arguments`); the sidebar dropping the
+    molecule count → 3 red;
+  - molecule seed: `sourceKind` ignored → 2 red (`expected 'group g2source job\'s group' to contain 'the
+    molecule\'s group'`); the seed not carrying the group → 2 red; New Job not passing `sourceKind` → 1 red;
+  - Rust `ctl:refusal_rollback` (`tx.commit()?` before the refusal) → `[ctl:refusal_rollback] the child group is
+    still under S (step 1 rolled back)`.
+- **No Rust production change** (one Rust test). The real DB was not opened; v26 migrates it at Anton's first
+  launch (backup `orcastudio.db.bak-2026-12-10-pre-u3` taken at Part A).
+- **Wiki:** `modules/molecules.md` (present tense; the screen and New Job sections), `modules/groups-ui.md` (two
+  hosts, the sidebar's props, counts, the molecule suggestion, Save to Library, LOW-B), `modules/frontend.md`
+  (MoleculesScreen, Save to Library, the draft's `sourceKind`), `modules/groups.md` (the rollback test), ADR-030
+  "Clarifications at U3" item 6, `index.md`.
+- **Live gate (WebKitGTK, Anton):** the Molecules two-pane layout and widths (the 220 px sidebar beside a table
+  with a checkbox column and Use / Move… / Delete); the switcher shared with Jobs (switch on one screen, the
+  other follows); checkboxes, select-all and "Move selected (N)…" with its picker; per-row "Move…"; the Group
+  picker in Add Molecule (SMILES and file import), its default; "Save to Library"'s banner path; the molecule
+  seed's "the molecule's group" suggestion in New Job; the delete dialog naming jobs + molecules on both
+  screens; the v26 migration on the real DB at first launch.
+- **Next:** verifier CODE → Anton's live gate → commit.
+
+## [2026-12-10] fix | ADR-030 U3 — verifier findings (mixed bulk move, refresh, stale detail, Save to Library gate, index)
+- **Verifier CODE on U3 A+B: PASS WITH FINDINGS (1 MED, 5 LOW)**, fixed in place.
+- **MED-1 (Anton, option i → ADR-030 "Clarifications at U3", item 7).** A mixed selection's "Move selected…"
+  picker opened on `null` with "No group" highlighted, so a reflex Enter moved everything to No project. Now
+  `<GroupPicker mixed>`: the closed field says "(mixed)", the empty-query list opens with no active row (-1),
+  Enter picks nothing until ↑/↓, the mouse or a query makes a row active. `bulkMoveOrigin(molecules, ids)`
+  gives `{ mixed: true }` or the common group (`null` when all are ungrouped — uniform, highlighted as before).
+  The button says "Move selected (N, K hidden)…" when K checked molecules are hidden by the current view.
+- **LOW-1:** a Refresh button on the Molecules screen re-runs `load()` and clears the error — the way back after
+  a failed first load. **LOW-2:** the detail panel holds the molecule's id and reads it from the reloaded list,
+  so its group path follows a move. **LOW-3:** New Job "Save to Library" is disabled (and refuses in the
+  handler) until `destinationReady`; a test pins Save to Library from an untouched NEB draft (the reactant's
+  group the picker shows). **LOW-4:** `wiki/index.md` lines for `groups.md` and `groups-ui.md` rewritten to the
+  current state. **LOW-5:** recorded in `groups-ui.md` (Jobs reads `group_direct_counts` on every reload —
+  accepted).
+- **Tests changed by design.** `MoleculesScreen.groups.test.tsx` "select-all-visible …": the button is now
+  "Move selected (3, 2 hidden)…" (was "(3)"; item 7).
+- **New tests (12):** `MoleculesScreen.groups.test.tsx` +6 (mixed → Enter moves nothing; mixed ↓ + Enter moves;
+  uniform highlights its group; all-ungrouped highlights "No group"; Refresh recovers; the detail follows a
+  move); `GroupPicker.test.tsx` +4 (mixed: no active row, ↓ activates, typing activates, non-mixed unchanged);
+  `NewJobScreen.draft.test.tsx` +2 (the gate; the NEB Save to Library). `tsc` 0 errors; full vitest 137 files,
+  **2028 passed**. No Rust change.
+- **Negative controls (each red, restored byte-identical, sha256-checked):**
+  - mixed highlighting row 0 → 4 red: `expected <li id="_r_11_-0" …(4)>…(1)</li> to be undefined`, `expected
+    'ISRIB' to be 'No group'`, and the two Molecules mixed tests (`expected <li id="_r_3_-0" …> to be undefined`,
+    `expected 'Alpha › Step 1' to be 'No group'`);
+  - `mixed` not passed by the screen (the null row active) → 2 red: `expected 'No group' to be '(mixed)'`;
+  - hidden count dropped → `Unable to find an accessible element with the role "button" and name "Move selected
+    (3, 2 hidden)…"`;
+  - Refresh not reloading → `expected +0 to be 4`;
+  - the detail panel holding the first-read molecule → `expected 'mol in A1H2O · charge 0 · mult 1 · Al…' to
+    contain 'Beta › Step 1'`;
+  - the Save to Library gate removed → `expected false to be true`; Save to Library `groupId: null` → 4 red, the
+    NEB test included (`expected [ null ] to deeply equal [ 'g2' ]`).
+- **Live gate adds:** "(mixed)" in the bulk picker and that Enter does nothing until ↓ (WebKitGTK keyboard);
+  "Move selected (N, K hidden)…"; Refresh; Save to Library disabled for a moment on first open.
+- **Next:** verifier CODE re-check → Anton's live gate → commit.

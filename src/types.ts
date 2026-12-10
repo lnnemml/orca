@@ -321,6 +321,17 @@ export interface Molecule {
   /** Role flag (schema v12): a user-saved reagent (shown in "My reagents"), not a
    * library molecule. `false` for existing molecules and `create_molecule` saves. */
   is_reagent: boolean;
+  /** The group the molecule is filed in (schema v26, ADR-030 §5 — the same tree as jobs);
+   * `null` = no project. Always `null` for a reagent. */
+  group_id: string | null;
+}
+
+/** Mirrors `src-tauri/src/models/group.rs::GroupDirectCounts` (`group_direct_counts`): what is
+ * filed DIRECTLY in one group — jobs, and library molecules (`is_reagent = 0`). One row per group. */
+export interface GroupDirectCounts {
+  group_id: string;
+  jobs: number;
+  molecules: number;
 }
 
 /** Mirrors `src-tauri/src/models/reaction.rs::Reaction` (schema v13, Phase 4.5 C1).

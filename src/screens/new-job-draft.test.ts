@@ -68,6 +68,7 @@ function molecule(over: Partial<Molecule> = {}): Molecule {
     tags: "",
     created_at: "",
     is_reagent: false,
+    group_id: null,
     ...over,
   };
 }
@@ -745,6 +746,20 @@ describe("a seed releases the group pick (ADR-030 Sticky picks)", () => {
     touch();
     expect(applySeed(moleculeSeed, mintSeedId())).toBe("applied");
     expect(draft()).toMatchObject({ groupTouched: false, pickedGroupId: null, sourceGroupId: null });
+  });
+
+  it("a molecule filed in a group: its group is suggestion #1, kind molecule; the pick is still released", () => {
+    touch();
+    const seed: DraftSeed = { kind: "molecule", molecule: molecule({ group_id: "grp-mol" }) };
+    expect(applySeed(seed, mintSeedId())).toBe("applied");
+    expect(draft()).toMatchObject({ groupTouched: false, sourceGroupId: "grp-mol", sourceKind: "molecule" });
+  });
+
+  it("the next seed after a grouped molecule starts clean: an iteration's group is a job's again", () => {
+    applySeed({ kind: "molecule", molecule: molecule({ group_id: "grp-mol" }) }, mintSeedId());
+    resetDraft();
+    expect(applySeed({ kind: "iteration", job: job({ group_id: "grp-it" }) }, mintSeedId())).toBe("applied");
+    expect(draft()).toMatchObject({ sourceGroupId: "grp-it", sourceKind: "job" });
   });
 
   it("an iteration seed releases it; the iterated job's group is the source suggestion", () => {

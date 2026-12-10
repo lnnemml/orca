@@ -252,6 +252,7 @@ export function NewJobScreen({
   const pickedGroupId = useNewJobDraft((s) => s.pickedGroupId);
   const groupTouched = useNewJobDraft((s) => s.groupTouched);
   const sourceGroupId = useNewJobDraft((s) => s.sourceGroupId);
+  const sourceKind = useNewJobDraft((s) => s.sourceKind);
   // What the default depends on: an iteration (its job's group), a NEB route (its reactant's).
   const iterSource = useNewJobDraft((s) => s.iterSource);
   const pendingNeb = useNewJobDraft((s) => s.pendingNeb);
@@ -314,7 +315,9 @@ export function NewJobScreen({
   // it stays a separate state rather than moving into the fragment.
   const [formula, setFormula] = useDraftField("formula");
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  // "Save to Library"'s banner, naming where the molecule was filed (its group's path, or "No
+  // project"); null = no banner.
+  const [savedTo, setSavedTo] = useState<string | null>(null);
   // Input Builder and Templates behave as a two-section accordion: at most one
   // open at a time, both closed by default so the editor + viewer are visible
   // immediately. Opening one closes the other; picking a template or generating
@@ -716,7 +719,7 @@ export function NewJobScreen({
   // log's, not a local one-step stash (unit 2b).
   const applyEdit = (op: Op, newScene: Scene) => {
     commit(op, newScene);
-    setSaved(false);
+    setSavedTo(null);
   };
 
   // Prune the selection to atoms still in the scene on any scene change (2c2's
@@ -876,7 +879,7 @@ export function NewJobScreen({
             { type: "replace-all-atoms", edit: { via: "xtb" } },
             replaceAllAtoms(captured, atoms),
           );
-          setSaved(false);
+          setSavedTo(null);
           const held = event.payload.held.length
             ? " · held " +
               event.payload.held
@@ -961,7 +964,7 @@ export function NewJobScreen({
       nextAtomId: 0,
     };
     addFragment(placeFragment(current, fragment));
-    setSaved(false);
+    setSavedTo(null);
   };
 
   // ── Seeds (ADR-026 items 6, 7) ──────────────────────────────────────────────
@@ -1019,7 +1022,7 @@ export function NewJobScreen({
     setCoordNotice(false);
     setDragFallbackNotice(null);
     setReplaceConfirm(false);
-    setSaved(false);
+    setSavedTo(null);
     setXtbNote(null);
     setXtbError(null);
     setXtbErrorDir(null);
@@ -1154,7 +1157,7 @@ export function NewJobScreen({
     ops.forEach(({ op, scene: resultScene }) => commit(op, resultScene));
     setGuidedReagent(null);
     setPreviewScene(null);
-    setSaved(false);
+    setSavedTo(null);
   };
 
   // If the guided reagent leaves the scene (Undo past the add, a fragment removal),
@@ -1390,14 +1393,23 @@ export function NewJobScreen({
   // Save the current geometry as a new library molecule. Geometry (canonical)
   // comes from the scene; charge/multiplicity from the live `* xyz` header (so a
   // manual header edit is honoured, matching the pre-store behaviour); the
-  // formula is whatever the last SMILES generation reported.
+  // formula is whatever the last SMILES generation reported. It is filed in the New Job picker's
+  // current destination — the value the picker shows, touched or the default — so the molecule
+  // sits beside the job being built (ADR-030 §5). Not a job create: it neither records last-used nor
+  // releases the pick ("Clarifications at U3", item 1).
   const saveToLibrary = async () => {
     if (!scene) {
       setError("No coordinates in the input to save");
       return;
     }
+    if (!destinationReady) {
+      // Until the group list and last-used have loaded, the picker's value is not the default yet.
+      setError("The group list has not loaded yet — the molecule's destination is not known");
+      return;
+    }
     setSaving(true);
     setError(null);
+    const groupId = useNewJobDraft.getState().pickedGroupId;
     try {
       const header = sceneFromOrcaInput(content);
       const charge = header ? totalCharge(header) : totalCharge(scene);
@@ -1409,8 +1421,9 @@ export function NewJobScreen({
         charge,
         multiplicity,
         tags: "",
+        groupId,
       });
-      setSaved(true);
+      setSavedTo(groupId === null ? "Saved to library — No project" : `Saved to library in ${pathOrId(groupId)}`);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -2043,7 +2056,7 @@ export function NewJobScreen({
             onAxis={setRotateAxis}
             onApply={(fragmentId, axisAtoms, angleRad) => {
               rotateFragment(fragmentId, axisAtoms, angleRad);
-              setSaved(false);
+              setSavedTo(null);
             }}
           />
         </div>
@@ -2195,6 +2208,7 @@ export function NewJobScreen({
             listLoaded={groupsLoaded}
             onChange={pickGroup}
             sourceGroupId={sourceGroupId}
+            sourceKind={sourceKind}
             recent={recent ?? []}
             sidebarGroupId={activeGroupId ?? null}
             projectRootId={projectRootId}
@@ -2340,7 +2354,7 @@ export function NewJobScreen({
         <button
           className="btn btn-sm"
           onClick={saveToLibrary}
-          disabled={saving || !scene}
+          disabled={saving || !scene || !destinationReady}
           title="Save the current geometry as a library molecule"
         >
           {saving ? "Saving…" : "Save to Library"}
@@ -2360,7 +2374,7 @@ export function NewJobScreen({
       </div>
 
       {error ? <div className="banner err">{error}</div> : null}
-      {saved ? <div className="banner ok">Saved to library</div> : null}
+      {savedTo !== null ? <div className="banner ok">{savedTo}</div> : null}
       {carryBanner ? (
         <div className="banner ok">
           {carryBanner}

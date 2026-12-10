@@ -83,6 +83,10 @@ function App() {
   // persisted across restarts. `activeGroupId` is a real group, else null — never a default.
   const [groupSelection, setGroupSelection] = useState<GroupSelection>({ kind: "all" });
   const activeGroupId = groupSelection.kind === "group" ? groupSelection.id : null;
+  // The Molecules sidebar's own selection (ADR-030 "Clarifications at U3", item 2): lifted here for
+  // the same reason (the screen remounts on navigation), separate from the Jobs one, not persisted.
+  // The active project is shared (the `active-project` store).
+  const [moleculeSelection, setMoleculeSelection] = useState<GroupSelection>({ kind: "all" });
 
   // A seeding navigation to New Job: a fresh id from the draft module's counter (not App's, so a dev
   // HMR reset of App cannot mint an id already consumed).
@@ -210,6 +214,8 @@ function App() {
       ) : screen.kind === "molecules" ? (
         <MoleculesScreen
           onUseMolecule={(molecule) => seedNewJob({ kind: "molecule", molecule })}
+          selection={moleculeSelection}
+          onSelectionChange={setMoleculeSelection}
         />
       ) : screen.kind === "reactions" ? (
         <ReactionsScreen onOpenJob={(jobId) => openDetail(jobId, false)} />

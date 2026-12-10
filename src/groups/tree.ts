@@ -7,7 +7,13 @@
 //! and the **Move-to exclusion** (a group may never be moved under itself or a
 //! descendant). Both derive from the same `descendantGroupIds` — one subtree walk, reused.
 
-import type { Group, Job } from "../types";
+import type { Group } from "../types";
+
+/** Anything filed in the group tree — a job or a library molecule (ADR-030 §5): one nullable
+ * `group_id`, `null` = no project. The filters below take any such item. */
+export interface Filed {
+  group_id: string | null;
+}
 
 /** One node of the nested render tree. */
 export interface GroupNode {
@@ -92,26 +98,30 @@ export function descendantGroupIds(groups: Group[], rootId: string): Set<string>
 }
 
 /**
- * The jobs a selection shows. `"all"` → every job; `"ungrouped"` → `group_id == null`;
- * `"group"` → jobs whose `group_id` is in the **deep** subtree set of the selected group
- * (the group OR any descendant). Job order is preserved (the caller sorts once, upstream).
+ * The items (jobs or molecules) a selection shows. `"all"` → every item; `"ungrouped"` →
+ * `group_id == null`; `"group"` → items whose `group_id` is in the **deep** subtree set of the
+ * selected group (the group OR any descendant). Order is preserved (the caller sorts once,
+ * upstream).
  */
-export function filterJobsByGroup(
-  jobs: Job[],
+export function filterByGroup<T extends Filed>(
+  items: T[],
   sel: GroupSelection,
   groups: Group[],
-): Job[] {
+): T[] {
   switch (sel.kind) {
     case "all":
-      return jobs;
+      return items;
     case "ungrouped":
-      return jobs.filter((j) => j.group_id === null);
+      return items.filter((it) => it.group_id === null);
     case "group": {
       const ids = descendantGroupIds(groups, sel.id);
-      return jobs.filter((j) => j.group_id !== null && ids.has(j.group_id));
+      return items.filter((it) => it.group_id !== null && ids.has(it.group_id));
     }
   }
 }
+
+/** {@link filterByGroup} under the Jobs table's name. */
+export const filterJobsByGroup = filterByGroup;
 
 /**
  * Valid targets for **moving a group**: every group EXCEPT `movingGroupId` and its

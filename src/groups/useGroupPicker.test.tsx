@@ -113,6 +113,33 @@ describe("useGroupPicker — the active project (ADR-030 §1, U2)", () => {
     expect(useActiveProject.getState().active).toEqual({ status: "project", rootId: "g2" });
   });
 
+  it("takes its group-list token BEFORE asking: a switch while the list is in flight is not judged stale by it (U2 LOW-A)", async () => {
+    let release!: (v: unknown) => void;
+    const held = new Promise((r) => (release = r));
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups") {
+        calls.push({ cmd, args });
+        return held;
+      }
+      return base(cmd, args);
+    });
+    renderHook(() => useGroupPicker("src"));
+    await waitFor(() => expect(calls.some((c) => c.cmd === "list_groups")).toBe(true));
+    // A project made a moment ago: the list in flight predates it.
+    await act(async () => {
+      await useActiveProject.getState().setActive("fresh");
+    });
+    await act(async () => {
+      release([{ id: "src", name: "source", parent_id: null, created_at: "" }]);
+    });
+    expect(useActiveProject.getState().active).toEqual({ status: "unverified", storedId: "fresh" });
+    expect(useActiveProject.getState().notice).toBeNull();
+    expect(calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "active_project").map((c) => c.args?.value)).toEqual([
+      "fresh",
+    ]);
+  });
+
   it("a failed list judges nothing: the stored project stays unverified and scopes nothing", async () => {
     const base = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {

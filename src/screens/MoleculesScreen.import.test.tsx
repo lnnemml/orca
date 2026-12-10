@@ -21,7 +21,16 @@ const WATER = "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
 function mount() {
   const onSaved = vi.fn();
   const onError = vi.fn();
-  const view = render(<AddMoleculeForm onSaved={onSaved} onError={onError} />);
+  // The destination (ADR-030 U3): a loaded, empty group list and no last-used → "No group".
+  const destination = {
+    groups: [],
+    groupsLoaded: true,
+    recent: [],
+    projectRootId: null,
+    sidebarGroupId: null,
+    onCreateSubgroup: vi.fn(),
+  };
+  const view = render(<AddMoleculeForm onSaved={onSaved} onError={onError} destination={destination} />);
   return { onSaved, onError, ...view };
 }
 

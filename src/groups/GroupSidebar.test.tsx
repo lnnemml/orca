@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => true), message: async () => {}, open: async () => null }));
 vi.mock("../export/save", () => ({ exportGroup: vi.fn() }));
 
-import type { Group } from "../types";
+import type { Group, GroupDirectCounts } from "../types";
 import { GroupPicker } from "./GroupPicker";
 import { GroupSidebar } from "./GroupSidebar";
 import type { GroupSelection } from "./tree";
@@ -245,7 +245,8 @@ function mountP(
     projectRootId?: string | null;
     selection?: GroupSelection;
     notice?: string | null;
-    counts?: Map<string, number>;
+    counts?: GroupDirectCounts[] | null;
+    items?: "jobs" | "molecules";
   } = {},
 ) {
   const log: string[] = [];
@@ -264,7 +265,8 @@ function mountP(
       onSwitchProject={onSwitchProject}
       projectNotice={opts.notice ?? null}
       onDismissProjectNotice={onDismissProjectNotice}
-      directJobCounts={opts.counts}
+      directCounts={opts.counts}
+      items={opts.items}
     />,
   );
   return { log, onSwitchProject, onSelect, onChanged, onDismissProjectNotice };
@@ -398,30 +400,50 @@ describe("GroupSidebar — ＋ New group (newGroupParent)", () => {
 describe("GroupSidebar — deleting a project", () => {
   const deleteBtn = (name: string) => rowOf(name).querySelector<HTMLElement>('[title="Delete project"], [title="Delete group"]')!;
 
-  it("the confirmation names the project, its child groups and the direct jobs", async () => {
+  it("the confirmation names the project, its child groups and the direct jobs and molecules", async () => {
     vi.mocked(confirm).mockClear();
     vi.mocked(invoke).mockReset();
     vi.mocked(invoke).mockResolvedValue(null);
-    mountP({ counts: new Map([["s4", 2], ["s4k", 7]]) });
+    mountP({
+      counts: [
+        { group_id: "s4", jobs: 2, molecules: 3 },
+        { group_id: "s4k", jobs: 7, molecules: 0 },
+      ],
+    });
     expect(deleteBtn("04 Stage").getAttribute("title")).toBe("Delete project");
     await act(async () => {
       fireEvent.click(deleteBtn("04 Stage"));
     });
     expect(vi.mocked(confirm)).toHaveBeenCalledWith(
       'Delete the project "04 Stage"? Its 1 child group becomes a project: “02 Step”. ' +
-        'The 2 jobs filed directly in it go to "No project". No job is deleted.',
+        'The 2 jobs and 3 molecules filed directly in it go to "No project". Nothing is deleted.',
       { title: "Delete project", kind: "warning" },
     );
   });
 
-  it("a non-root keeps today's text", async () => {
+  it("a failed counts read (null) says 'any' for both kinds — never an invented 0", async () => {
+    vi.mocked(confirm).mockClear();
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue(null);
+    mountP({ counts: null });
+    await act(async () => {
+      fireEvent.click(deleteBtn("04 Stage"));
+    });
+    expect(vi.mocked(confirm)).toHaveBeenCalledWith(
+      'Delete the project "04 Stage"? Its 1 child group becomes a project: “02 Step”. ' +
+        'Any jobs and molecules filed directly in it go to "No project". Nothing is deleted.',
+      { title: "Delete project", kind: "warning" },
+    );
+  });
+
+  it("a non-root: sub-groups, jobs and molecules move up", async () => {
     vi.mocked(confirm).mockClear();
     mountP();
     await act(async () => {
       fireEvent.click(deleteBtn("02 Step"));
     });
     expect(vi.mocked(confirm)).toHaveBeenCalledWith(
-      'Delete "02 Step"? Its sub-groups and jobs move up to the parent — no job is deleted.',
+      'Delete "02 Step"? Its sub-groups, jobs and molecules move up to the parent — nothing is deleted.',
       { title: "Delete group", kind: "warning" },
     );
   });
@@ -460,5 +482,36 @@ describe("GroupSidebar — the stale-project notice", () => {
   it("is absent without a notice", () => {
     mountP();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+describe("GroupSidebar — on the Molecules screen (items=\"molecules\", ADR-030 Clarifications at U3)", () => {
+  it("names its fixed entries for molecules: All molecules (all projects) and No project", () => {
+    mountP({ items: "molecules" });
+    expect(screen.getByRole("button", { name: "All molecules" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "All jobs" })).toBeNull();
+    expect(screen.getByRole("button", { name: "No project" }).getAttribute("title")).toMatch(/^Molecules filed in no group/);
+  });
+
+  it("with a project: no All molecules, the project's subtree only", () => {
+    mountP({ items: "molecules", projectRootId: "s4", selection: { kind: "group", id: "s4" } });
+    expect(screen.queryByRole("button", { name: "All molecules" })).toBeNull();
+    expect(screen.getByRole("button", { name: "No project" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "05 Stage" })).toBeNull();
+    expect(screen.getByRole("button", { name: "04 Stage" })).toBeTruthy();
+  });
+
+  it("offers no export action; every other group action stays", () => {
+    mountP({ items: "molecules" });
+    const row = rowOf("04 Stage");
+    expect(row.querySelector('[title="Export…"]')).toBeNull();
+    for (const t of ["New subgroup", "Rename", "Move to…", "Delete project"]) {
+      expect(row.querySelector(`[title="${t}"]`)).not.toBeNull();
+    }
+  });
+
+  it("the Jobs default keeps the export action", () => {
+    mountP();
+    expect(rowOf("04 Stage").querySelector('[title="Export…"]')).not.toBeNull();
   });
 });

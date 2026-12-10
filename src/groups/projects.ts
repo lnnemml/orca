@@ -1,8 +1,8 @@
 //! Pure cores of projects (ADR-030 §1, unit U2).
 //!
 //! A **project is a root group** (§1): no schema, no new entity. This module holds the rules that
-//! make "the active project" safe — the stale-id fallback, the scoped selection and job filter, the
-//! parent of a new group, the delete-a-project confirmation. No React, no `invoke`, no store, no
+//! make "the active project" safe — the stale-id fallback, the scoped selection and the filter of
+//! jobs or molecules, the parent of a new group, the delete confirmation. No React, no `invoke`, no store, no
 //! settings I/O — data → data. The store over them is `active-project.ts` (the only scoping root is
 //! its `verifiedRootId`); the switcher, the sidebar, the Jobs screen and the pickers consume them.
 //!
@@ -10,12 +10,13 @@
 //! orphan — a dangling `parent_id` — is a root, exactly as `projectRootOf` and `buildGroupTree`
 //! have it). Nothing here tests `parent_id === null`.
 
-import type { Group, Job } from "../types";
+import type { Group, GroupDirectCounts } from "../types";
 import { formatGroupPath, groupPath } from "./destination";
 import {
   compareGroups,
   descendantGroupIds,
-  filterJobsByGroup,
+  filterByGroup,
+  type Filed,
   type GroupSelection,
 } from "./tree";
 
@@ -142,18 +143,22 @@ export function selectionInProject(
 }
 
 /**
- * The jobs the Jobs table shows: `filterJobsByGroup` over the scoped selection — the existing
- * deep filter, not a second one. Root selected → that project's whole subtree only (no other
- * project's jobs, no `group_id NULL`); `ungrouped` → the NULL jobs whatever project is active.
+ * The items a table shows — the Jobs table's jobs, the Molecules table's molecules (ADR-030 §5):
+ * `filterByGroup` over the scoped selection — the existing deep filter, not a second one. Root
+ * selected → that project's whole subtree only (no other project's items, no `group_id NULL`);
+ * `ungrouped` → the NULL items whatever project is active.
  */
-export function filterJobsInProject(
-  jobs: Job[],
+export function filterInProject<T extends Filed>(
+  items: T[],
   sel: GroupSelection,
   rootId: string | null,
   groups: Group[],
-): Job[] {
-  return filterJobsByGroup(jobs, selectionInProject(sel, rootId, groups), groups);
+): T[] {
+  return filterByGroup(items, selectionInProject(sel, rootId, groups), groups);
 }
+
+/** {@link filterInProject} under the Jobs table's name. */
+export const filterJobsInProject = filterInProject;
 
 /**
  * The parent of a group created from the sidebar's "New group": the selected group; otherwise the
@@ -168,28 +173,51 @@ export function newGroupParent(sel: GroupSelection, rootId: string | null): stri
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
 
 /**
- * The confirmation shown before `delete_group`. A **non-root** keeps today's text. A **root** (a
- * project) names the project, lists the child groups that will become projects (ADR-019 Decision 3
- * promotion, unchanged — this is only the copy), says the jobs filed directly in it go to
- * "No project", and that no job is deleted. `directJobCount` = jobs with `group_id` = this group.
+ * What is filed directly in the group being deleted (`group_id` = its id), from
+ * `group_direct_counts` or the caller's own list. `null` = not known (the read failed or the
+ * caller does not hold that list): the confirmation then says "any", never a fabricated count.
+ */
+export interface DirectCounts {
+  jobs: number | null;
+  molecules: number | null;
+}
+
+/**
+ * One group's {@link DirectCounts} from the `group_direct_counts` answer. `null` (the read failed or
+ * has not answered) or a group the answer does not list (created after it was read) → both counts
+ * `null` ("any"): a count is only ever one the backend gave, never an invented 0.
+ */
+export function directCountsOf(
+  counts: readonly GroupDirectCounts[] | null,
+  groupId: string,
+): DirectCounts {
+  const row = counts?.find((c) => c.group_id === groupId);
+  return row === undefined ? { jobs: null, molecules: null } : { jobs: row.jobs, molecules: row.molecules };
+}
+
+/**
+ * The confirmation shown before `delete_group`, on the Jobs and the Molecules screen alike. A
+ * **non-root** says its sub-groups, jobs and molecules move up to the parent. A **root** (a
+ * project) names the project, lists the child groups that will become projects (ADR-019
+ * Decision 3 promotion, unchanged — this is only the copy), names the jobs **and** molecules
+ * filed directly in it that go to "No project" (ADR-030 §1, §5), and says nothing is deleted.
  */
 export function deleteGroupConfirmation(
   groups: Group[],
   group: Group,
-  directJobCount: number,
+  counts: DirectCounts,
 ): { title: string; message: string } {
   if (!isProjectRoot(groups, group.id)) {
     return {
       title: "Delete group",
       message:
-        `Delete "${group.name}"? Its sub-groups and jobs move up to the parent — ` +
-        "no job is deleted.",
+        `Delete "${group.name}"? Its sub-groups, jobs and molecules move up to the parent — ` +
+        "nothing is deleted.",
     };
   }
 
   const children = groups.filter((g) => g.parent_id === group.id).sort(compareGroups);
   const n = children.length;
-  const m = directJobCount;
   const parts: string[] = [`Delete the project "${group.name}"?`];
 
   if (n > 0) {
@@ -202,11 +230,32 @@ export function deleteGroupConfirmation(
   } else {
     parts.push("It has no child groups.");
   }
-  parts.push(
-    m > 0
-      ? `The ${m} ${plural(m, "job", "jobs")} filed directly in it ${plural(m, "goes", "go")} to "No project".`
-      : "No jobs are filed directly in it.",
-  );
-  parts.push("No job is deleted.");
+  parts.push(...directSentences(counts));
+  parts.push("Nothing is deleted.");
   return { title: "Delete project", message: parts.join(" ") };
+}
+
+/** The sentences on what a deleted project's direct contents do: the counted kinds that go to
+ * "No project", the unknown kinds ("any"), and the kinds with none. */
+function directSentences(counts: DirectCounts): string[] {
+  const kinds = [
+    { n: counts.jobs, one: "job", many: "jobs" },
+    { n: counts.molecules, one: "molecule", many: "molecules" },
+  ];
+  const out: string[] = [];
+  const moving = kinds.filter((k) => k.n !== null && k.n > 0);
+  if (moving.length > 0) {
+    const phrase = moving.map((k) => `${k.n} ${plural(k.n ?? 0, k.one, k.many)}`).join(" and ");
+    const verb = moving.length === 1 && moving[0].n === 1 ? "goes" : "go";
+    out.push(`The ${phrase} filed directly in it ${verb} to "No project".`);
+  }
+  const unknown = kinds.filter((k) => k.n === null);
+  if (unknown.length > 0) {
+    out.push(`Any ${unknown.map((k) => k.many).join(" and ")} filed directly in it go to "No project".`);
+  }
+  const none = kinds.filter((k) => k.n === 0);
+  if (none.length > 0) {
+    out.push(`No ${none.map((k) => k.many).join(" or ")} are filed directly in it.`);
+  }
+  return out;
 }

@@ -531,6 +531,7 @@ const WATER: Molecule = {
   tags: "",
   created_at: "",
   is_reagent: false,
+  group_id: null,
 };
 
 describe("a seed meeting a draft with work asks first", () => {
@@ -914,6 +915,26 @@ describe("the destination: ADR-030's default, last-used recording, sticky picks"
     expect(useNewJobDraft.getState().pickedGroupId).toBeNull();
   });
 
+  it("Save to Library from an untouched NEB draft files the molecule in the reactant's group the picker shows", async () => {
+    settings = { recent_group_destinations: '["g1"]' };
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "create_molecule") {
+        calls.push({ cmd, args });
+        return { id: "mol-new" };
+      }
+      return base(cmd, args);
+    });
+    await mount();
+    await generateNeb("g2");
+    expect(shownGroup()).toBe("group g2");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save to Library" }));
+    });
+    expect(calls.filter((c) => c.cmd === "create_molecule").map((c) => c.args?.groupId)).toEqual(["g2"]);
+    expect(recentWrites()).toEqual([]);
+  });
+
   it("an untouched NEB create calls no move_job, whatever the picker displays (Rust's stamp stands)", async () => {
     settings = { recent_group_destinations: '["g1"]' };
     await mount();
@@ -1051,5 +1072,136 @@ describe("the destination under an active project (ADR-030 §2 table, U2)", () =
     expect(useActiveProject.getState().active).toEqual({ status: "unverified", storedId: "P" });
     expect(screen.queryByRole("status")).toBeNull();
     expect(calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "active_project")).toEqual([]);
+  });
+});
+
+// ── ADR-030 U3: Save to Library, the molecule seed's suggestion, the load token ───────────────
+
+describe("Save to Library files the molecule where the New Job picker shows (ADR-030 §5, Clarifications at U3)", () => {
+  /** `create_molecule` answers (the default bridge leaves unknown commands unanswered). */
+  function answerCreateMolecule() {
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "create_molecule") {
+        calls.push({ cmd, args });
+        return { ...WATER, id: "mol-new", group_id: args?.groupId ?? null };
+      }
+      return base(cmd, args);
+    });
+  }
+  const saveToLibrary = async () => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save to Library" }));
+    });
+  };
+  const savedGroup = () => calls.filter((c) => c.cmd === "create_molecule").map((c) => c.args?.groupId);
+
+  it("untouched: the picker's default (last-used) is the molecule's group; the banner names its path", async () => {
+    settings = { recent_group_destinations: '["g2"]' };
+    answerCreateMolecule();
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    expect(shownGroup()).toBe("group g2");
+    await saveToLibrary();
+    expect(savedGroup()).toEqual(["g2"]);
+    expect(screen.getByText("Saved to library in group g2")).toBeTruthy();
+  });
+
+  it("a touched pick is used, and is neither recorded as last-used nor released", async () => {
+    answerCreateMolecule();
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    chooseGroup("g1");
+    const rev = useNewJobDraft.getState().groupPickRev;
+    await saveToLibrary();
+    expect(savedGroup()).toEqual(["g1"]);
+    expect(recentWrites()).toEqual([]);
+    expect(useNewJobDraft.getState()).toMatchObject({ groupTouched: true, pickedGroupId: "g1", groupPickRev: rev });
+    expect(shownGroup()).toBe("group g1");
+  });
+
+  it("is disabled until the group list and last-used have loaded (the picker's value is not the default yet)", async () => {
+    const held = deferred<Group[]>();
+    const base = invokeMock.getMockImplementation()!;
+    let first = true;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups" && first) {
+        first = false;
+        return held.promise;
+      }
+      return base(cmd, args);
+    });
+    answerCreateMolecule();
+    settings = { recent_group_destinations: '["g2"]' };
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    const button = () => screen.getByRole("button", { name: "Save to Library" }) as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    await act(async () => {
+      held.resolve(groups);
+    });
+    await flush();
+    expect(button().disabled).toBe(false);
+    await saveToLibrary();
+    expect(savedGroup()).toEqual(["g2"]);
+  });
+
+  it("No group → groupId null, and the banner says No project", async () => {
+    answerCreateMolecule();
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    expect(shownGroup()).toBe("No group");
+    await saveToLibrary();
+    expect(savedGroup()).toEqual([null]);
+    expect(screen.getByText("Saved to library — No project")).toBeTruthy();
+    expect(recentWrites()).toEqual([]);
+  });
+});
+
+describe("a molecule seed suggests the molecule's group (Clarifications at U3, item 6)", () => {
+  it("suggestion #1 is the molecule's group, labelled as such; the default stays last-used", async () => {
+    settings = { recent_group_destinations: '["g1"]' };
+    await mount({ seed: { kind: "molecule", molecule: { ...WATER, group_id: "g2" } }, seedId: mintSeedId() });
+    expect(shownGroup()).toBe("group g1");
+    fireEvent.click(groupPicker());
+    const options = pickerOptions().map((o) => o.textContent ?? "");
+    expect(options[1]).toContain("group g2");
+    expect(options[1]).toContain("the molecule's group");
+    expect(options.some((o) => o.includes("source job's group"))).toBe(false);
+  });
+
+  it("an ungrouped molecule gives no source suggestion", async () => {
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    fireEvent.click(groupPicker());
+    const options = pickerOptions().map((o) => o.textContent ?? "");
+    expect(options.some((o) => o.includes("the molecule's group") || o.includes("source job's group"))).toBe(false);
+  });
+});
+
+describe("New Job's mount load takes its group-list token BEFORE asking (U2 LOW-A)", () => {
+  it("a switch while list_groups is in flight is never judged stale by that older list", async () => {
+    const held = deferred<Group[]>();
+    const base = invokeMock.getMockImplementation()!;
+    let first = true;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups" && first) {
+        first = false;
+        calls.push({ cmd, args });
+        return held.promise;
+      }
+      return base(cmd, args);
+    });
+    render(screenEl());
+    await flush();
+    expect(calls.some((c) => c.cmd === "list_groups")).toBe(true);
+    // "＋ New project" elsewhere: the list in flight predates the new root.
+    await act(async () => {
+      await useActiveProject.getState().setActive("fresh");
+    });
+    await act(async () => {
+      held.resolve(groups);
+    });
+    await flush();
+    expect(useActiveProject.getState().active).toEqual({ status: "unverified", storedId: "fresh" });
+    expect(useActiveProject.getState().notice).toBeNull();
+    expect(calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "active_project").map((c) => c.args?.value)).toEqual([
+      "fresh",
+    ]);
   });
 });

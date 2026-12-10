@@ -9,13 +9,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use tauri::State;
 use uuid::Uuid;
 
+use crate::commands::groups::group_exists;
 use crate::commands::settings::DbState;
 use crate::error::AppError;
 use crate::models::molecule::Molecule;
 
 // --- Connection-level helpers (testable) ------------------------------------
 
-/// Insert a fresh molecule and return it fully hydrated.
+/// Insert a fresh library molecule, filed in `group_id` (`None` = no project, ADR-030 §5), and
+/// return it fully hydrated. A `group_id` that names no group is [`AppError::NotFound`] and nothing
+/// is inserted — never a molecule silently filed nowhere.
 fn create_molecule_conn(
     conn: &Connection,
     name: &str,
@@ -24,12 +27,18 @@ fn create_molecule_conn(
     charge: i32,
     multiplicity: i32,
     tags: &str,
+    group_id: Option<&str>,
 ) -> Result<Molecule, AppError> {
+    if let Some(g) = group_id {
+        if !group_exists(conn, g)? {
+            return Err(AppError::NotFound(format!("group {g}")));
+        }
+    }
     let id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO molecules (id, name, formula, xyz, charge, multiplicity, tags) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, name, formula, xyz, charge, multiplicity, tags],
+        "INSERT INTO molecules (id, name, formula, xyz, charge, multiplicity, tags, group_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, name, formula, xyz, charge, multiplicity, tags, group_id],
     )?;
     get_molecule_conn(conn, &id)
 }
@@ -67,7 +76,8 @@ fn list_reagents_conn(conn: &Connection) -> Result<Vec<Molecule>, AppError> {
 /// Save a user reagent: a molecules row with `is_reagent = 1` and a **mandatory**
 /// `charge` (ADR-014 — charge is never defaulted silently; the caller UI requires
 /// it). Multiplicity is not asked (electron parity + charge determine it; the Scene
-/// validates it) and defaults to 1; formula/tags are empty.
+/// validates it) and defaults to 1; formula/tags are empty. A reagent is global and
+/// ungrouped (ADR-030 §5): `group_id` stays NULL.
 fn create_reagent_conn(
     conn: &Connection,
     name: &str,
@@ -125,6 +135,8 @@ fn delete_molecule_conn(conn: &Connection, id: &str) -> Result<(), AppError> {
 
 // --- Tauri commands ---------------------------------------------------------
 
+/// Save a library molecule. `group_id` (JS `groupId`) absent or `null` = no project; a group that
+/// does not exist is refused (`NotFound`), nothing inserted.
 #[tauri::command]
 pub fn create_molecule(
     db: State<'_, DbState>,
@@ -134,9 +146,10 @@ pub fn create_molecule(
     charge: i32,
     multiplicity: i32,
     tags: String,
+    group_id: Option<String>,
 ) -> Result<Molecule, AppError> {
     let conn = db.lock()?;
-    create_molecule_conn(&conn, &name, &formula, &xyz, charge, multiplicity, &tags)
+    create_molecule_conn(&conn, &name, &formula, &xyz, charge, multiplicity, &tags, group_id.as_deref())
 }
 
 #[tauri::command]
@@ -241,7 +254,7 @@ mod tests {
         let (conn, dir) = test_db();
 
         let mol =
-            create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "").unwrap();
+            create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "", None).unwrap();
         assert!(!mol.is_reagent, "a create_molecule row is NOT a reagent");
 
         let na = create_reagent_conn(&conn, "Na+", NA_XYZ, 1).unwrap();
@@ -288,7 +301,7 @@ mod tests {
     fn create_lists_molecule() {
         let (conn, dir) = test_db();
 
-        let mol = create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "substrate")
+        let mol = create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "substrate", None)
             .unwrap();
         assert_eq!(mol.name, "ethanol");
         assert_eq!(mol.formula, "C2H6O");
@@ -299,6 +312,46 @@ mod tests {
         assert_eq!(all[0].id, mol.id);
         assert_eq!(all[0].xyz, ETHANOL_XYZ);
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ADR-030 §5: a molecule is created in a group, and `group_id` reads back through
+    /// `COLUMNS`/`from_row` (index 9) beside `is_reagent` (index 8). NEGATIVE CONTROL
+    /// (`ctl:from_row_order`): swap `row.get(8)` / `row.get(9)` in `from_row` → red.
+    #[test]
+    fn create_molecule_in_a_group_reads_back_its_group() {
+        let (conn, dir) = test_db();
+        conn.execute("INSERT INTO groups (id, name) VALUES ('g1', 'Sultones')", []).unwrap();
+
+        let filed =
+            create_molecule_conn(&conn, "TS1_plusA", "", ETHANOL_XYZ, -1, 1, "", Some("g1")).unwrap();
+        assert_eq!(filed.group_id.as_deref(), Some("g1"), "[ctl:from_row_order] group_id at index 9");
+        assert!(!filed.is_reagent, "[ctl:from_row_order] is_reagent at index 8");
+        let loose = create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "", None).unwrap();
+        assert_eq!(loose.group_id, None, "no group = no project");
+
+        let listed = list_molecules_conn(&conn).unwrap();
+        let by_id = |id: &str| listed.iter().find(|m| m.id == id).unwrap().group_id.clone();
+        assert_eq!(by_id(&filed.id).as_deref(), Some("g1"));
+        assert_eq!(by_id(&loose.id), None);
+        // A reagent stays ungrouped.
+        assert_eq!(create_reagent_conn(&conn, "Na+", NA_XYZ, 1).unwrap().group_id, None);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A group that does not exist is refused and nothing is inserted — never a molecule filed
+    /// nowhere. NEGATIVE CONTROL (`ctl:create_unknown_group`): drop the `group_exists` check →
+    /// the FK still refuses the INSERT, but as a `Database` error, not `NotFound` → red; drop the
+    /// check with FKs off → a row is inserted → red on the count.
+    #[test]
+    fn create_molecule_in_an_unknown_group_is_not_found_and_inserts_nothing() {
+        let (conn, dir) = test_db();
+        let err = create_molecule_conn(&conn, "x", "", ETHANOL_XYZ, 0, 1, "", Some("no-such-group"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "[ctl:create_unknown_group] {err:?}");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM molecules", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "[ctl:create_unknown_group] nothing inserted");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -317,7 +370,7 @@ mod tests {
         let (conn, dir) = test_db();
 
         let mol =
-            create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "").unwrap();
+            create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "", None).unwrap();
         let updated = update_molecule_conn(
             &conn,
             &mol.id,
@@ -351,7 +404,7 @@ mod tests {
         let (conn, dir) = test_db();
 
         let mol =
-            create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "").unwrap();
+            create_molecule_conn(&conn, "ethanol", "C2H6O", ETHANOL_XYZ, 0, 1, "", None).unwrap();
         delete_molecule_conn(&conn, &mol.id).unwrap();
 
         assert!(list_molecules_conn(&conn).unwrap().is_empty());

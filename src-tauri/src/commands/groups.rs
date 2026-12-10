@@ -1,5 +1,6 @@
 //! Group commands: the CRUD surface over the `groups` table (an adjacency-list
-//! tree) and the nullable `jobs.group_id` (schema v16, Phase 4.7.2, ADR-019).
+//! tree), the nullable `jobs.group_id` (schema v16, Phase 4.7.2, ADR-019) and the
+//! nullable `molecules.group_id` (schema v26, ADR-030 §5 — molecules in the same tree).
 //!
 //! Same shape as `commands::reactions`: each Tauri command is a thin wrapper that
 //! locks the shared connection and delegates to a `*_conn` helper taking a
@@ -7,7 +8,8 @@
 //!
 //! **Groups are pure metadata (ADR-019 Decision 0), NEVER a filesystem hierarchy.**
 //! A job keeps its isolated `job_dir` (domain rule #3) wherever it sits in the tree;
-//! moving a job is a one-row `UPDATE jobs.group_id` with ZERO filesystem operations.
+//! moving a job is a one-row `UPDATE jobs.group_id` with ZERO filesystem operations,
+//! and moving molecules is an `UPDATE molecules.group_id` (ADR-030 §0).
 //! This module makes **no filesystem calls at all** — grep it for `std::fs` / `job_dir`
 //! and you will find none. That is the invariant, not an accident.
 //!
@@ -20,13 +22,16 @@
 //!    **bounded** walk up the new parent's chain (bounded by the group count, so even a
 //!    pre-existing corrupt cycle can't hang the check).
 //!
-//! 2. **Promotion-to-parent on `delete_group`.** `jobs.group_id` is `ON DELETE SET NULL`,
-//!    so a naive `DELETE FROM groups` would drop that group's jobs to ROOT — WRONG for a
-//!    non-root group. ADR-019 Decision 3 mandates **promotion**: child groups AND jobs are
-//!    re-parented to the deleted group's PARENT, explicitly, in one transaction, BEFORE the
-//!    row is removed. `SET NULL` is only the fallback for a delete that bypasses this command.
+//! 2. **Promotion-to-parent on `delete_group`.** `jobs.group_id` and `molecules.group_id`
+//!    are `ON DELETE SET NULL`, so a naive `DELETE FROM groups` would drop that group's jobs
+//!    and molecules to "No project" — WRONG for a non-root group, and silent. ADR-019
+//!    Decision 3 (and ADR-030 §5 for molecules) mandates **promotion**: child groups, jobs AND
+//!    molecules are re-parented to the deleted group's PARENT, explicitly, in one transaction,
+//!    BEFORE the row is removed; a post-condition refuses the delete if anything still names
+//!    the group. `SET NULL` is only the fallback for a delete that bypasses this command.
 //!    (Child groups' `parent_id` has no cascade → the row delete RESTRICT-fails unless the
-//!    children are re-parented first — the same load-bearing cleanup shape as job deletion.)
+//!    children are re-parented first — the same load-bearing cleanup shape as job deletion.
+//!    Jobs and molecules have no such net: a missed UPDATE is silent, hence the post-condition.)
 
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::State;
@@ -34,11 +39,16 @@ use uuid::Uuid;
 
 use crate::commands::settings::DbState;
 use crate::error::AppError;
-use crate::models::group::Group;
+use crate::models::group::{Group, GroupDirectCounts};
+
+/// The most molecule ids one `move_molecules` call accepts (the Molecules screen's "Move
+/// selected…"). A longer list is refused whole, nothing written.
+const MOVE_MOLECULES_MAX: usize = 500;
 
 // --- Existence probes (app-level referential integrity) ---------------------
 
-fn group_exists(conn: &Connection, id: &str) -> Result<bool, AppError> {
+/// `pub(crate)` for `commands::molecules::create_molecule_conn`, which files a new molecule.
+pub(crate) fn group_exists(conn: &Connection, id: &str) -> Result<bool, AppError> {
     Ok(conn
         .query_row("SELECT 1 FROM groups WHERE id = ?1", params![id], |_| Ok(()))
         .optional()?
@@ -184,15 +194,79 @@ fn move_job_conn(
     Ok(())
 }
 
-/// Delete a group with **PROMOTION (RISK 2 / ADR-019 Decision 3)**: its child groups
-/// and its jobs are re-parented to the deleted group's OWN parent (root if it was
-/// root-level), explicitly, in one transaction, BEFORE the row is removed. A deleted
-/// folder's contents rise one level; nothing under it is destroyed, and no job is ever
-/// deleted (jobs-survive). This module touches NO filesystem — `job_dir` is untouched.
+/// File library molecules in a group (`None` = no project), ADR-030 §5 — the molecule
+/// counterpart of [`move_job_conn`], for a list ("Move selected…") or one id ("Move…").
+/// **All or nothing**, in one transaction: the whole call is refused, nothing written, on an
+/// empty list, a list over [`MOVE_MOLECULES_MAX`], a target group that does not exist, an id
+/// that names no molecule (`NotFound`), or a **reagent** (`Invalid` — reagents stay global and
+/// ungrouped). Every check runs before the first write. A repeated id counts once.
+/// Post-condition (rule #9): the rows changed equal the distinct ids, else the transaction
+/// rolls back. No filesystem op (ADR-030 §0).
+fn move_molecules_conn(
+    conn: &Connection,
+    ids: &[String],
+    group_id: Option<&str>,
+) -> Result<(), AppError> {
+    if ids.is_empty() {
+        return Err(AppError::Invalid("move_molecules: no molecule ids".into()));
+    }
+    if ids.len() > MOVE_MOLECULES_MAX {
+        return Err(AppError::Invalid(format!(
+            "move_molecules: {} ids, at most {MOVE_MOLECULES_MAX} per call",
+            ids.len()
+        )));
+    }
+    let distinct: std::collections::BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+
+    let tx = conn.unchecked_transaction()?;
+    if let Some(g) = group_id {
+        if !group_exists(&tx, g)? {
+            return Err(AppError::NotFound(format!("group {g}")));
+        }
+    }
+    for id in &distinct {
+        let is_reagent: Option<bool> = tx
+            .query_row("SELECT is_reagent FROM molecules WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        match is_reagent {
+            None => return Err(AppError::NotFound(format!("molecule {id}"))),
+            Some(true) => {
+                return Err(AppError::Invalid(format!(
+                    "molecule {id} is a reagent; reagents stay global and ungrouped"
+                )))
+            }
+            Some(false) => {}
+        }
+    }
+    let mut changed = 0;
+    for id in &distinct {
+        changed += tx.execute(
+            "UPDATE molecules SET group_id = ?1 WHERE id = ?2",
+            params![group_id, id],
+        )?;
+    }
+    if changed != distinct.len() {
+        // Dropping `tx` rolls the partial write back.
+        return Err(AppError::Internal(format!(
+            "move_molecules: {changed} rows changed for {} molecules",
+            distinct.len()
+        )));
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Delete a group with **PROMOTION (RISK 2 / ADR-019 Decision 3, ADR-030 §5)**: its child
+/// groups, its jobs and its molecules are re-parented to the deleted group's OWN parent
+/// (root / no project if it was root-level), explicitly, in one transaction, BEFORE the row
+/// is removed. A deleted folder's contents rise one level; nothing under it is destroyed, and
+/// no job or molecule is ever deleted. This module touches NO filesystem — `job_dir` is
+/// untouched.
 ///
-/// The explicit job re-parent (step 3) is load-bearing: `jobs.group_id` is
-/// `ON DELETE SET NULL`, so leaning on the cascade would send the jobs to ROOT, not to
-/// the parent. We re-parent them to the parent ourselves.
+/// The explicit job and molecule re-parents (steps 3–4) are load-bearing: both `group_id`s
+/// are `ON DELETE SET NULL`, so leaning on the cascade would send them to "No project", not
+/// to the parent — silently. The post-condition (step 5) makes a missed step loud: anything
+/// still naming the group refuses the delete and rolls the promotion back.
 fn delete_group_conn(conn: &Connection, id: &str) -> Result<(), AppError> {
     // Not-found first — nothing is touched if the id is absent.
     let group = get_group_conn(conn, id)?;
@@ -210,10 +284,51 @@ fn delete_group_conn(conn: &Connection, id: &str) -> Result<(), AppError> {
         "UPDATE jobs SET group_id = ?1 WHERE group_id = ?2",
         params![parent, id],
     )?;
-    // 4. Remove the now-empty group row.
+    // 4. Promote MOLECULES the same way (ADR-030 §5).
+    tx.execute(
+        "UPDATE molecules SET group_id = ?1 WHERE group_id = ?2",
+        params![parent, id],
+    )?;
+    // 5. Post-condition (rule #9): nothing names the group any more.
+    let left: i64 = tx.query_row(
+        "SELECT (SELECT COUNT(*) FROM groups WHERE parent_id = ?1) \
+              + (SELECT COUNT(*) FROM jobs WHERE group_id = ?1) \
+              + (SELECT COUNT(*) FROM molecules WHERE group_id = ?1)",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if left != 0 {
+        // Dropping `tx` rolls the promotion back.
+        return Err(AppError::Internal(format!(
+            "delete_group: {left} rows still name group {id} after promotion; nothing deleted"
+        )));
+    }
+    // 6. Remove the now-empty group row.
     tx.execute("DELETE FROM groups WHERE id = ?1", params![id])?;
     tx.commit()?;
     Ok(())
+}
+
+/// What is filed **directly** in each group — one row per group, zeros included, in
+/// `list_groups` order. Jobs: every job; molecules: library molecules (`is_reagent = 0`).
+/// The delete confirmation's counts on both screens (ADR-030 U3), without either screen
+/// loading the other's list.
+fn group_direct_counts_conn(conn: &Connection) -> Result<Vec<GroupDirectCounts>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT g.id, COALESCE(j.n, 0), COALESCE(m.n, 0) FROM groups g \
+         LEFT JOIN (SELECT group_id, COUNT(*) AS n FROM jobs \
+                    WHERE group_id IS NOT NULL GROUP BY group_id) j ON j.group_id = g.id \
+         LEFT JOIN (SELECT group_id, COUNT(*) AS n FROM molecules \
+                    WHERE group_id IS NOT NULL AND is_reagent = 0 GROUP BY group_id) m \
+                ON m.group_id = g.id \
+         ORDER BY g.created_at, g.id",
+    )?;
+    let counts = stmt
+        .query_map([], |r| {
+            Ok(GroupDirectCounts { group_id: r.get(0)?, jobs: r.get(1)?, molecules: r.get(2)? })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(counts)
 }
 
 // --- Tauri command wrappers (thin: lock DbState, delegate to the _conn fn) ---
@@ -265,9 +380,25 @@ pub fn move_job(
 }
 
 #[tauri::command]
+pub fn move_molecules(
+    db: State<'_, DbState>,
+    ids: Vec<String>,
+    group_id: Option<String>,
+) -> Result<(), AppError> {
+    let conn = db.lock()?;
+    move_molecules_conn(&conn, &ids, group_id.as_deref())
+}
+
+#[tauri::command]
 pub fn delete_group(db: State<'_, DbState>, id: String) -> Result<(), AppError> {
     let conn = db.lock()?;
     delete_group_conn(&conn, &id)
+}
+
+#[tauri::command]
+pub fn group_direct_counts(db: State<'_, DbState>) -> Result<Vec<GroupDirectCounts>, AppError> {
+    let conn = db.lock()?;
+    group_direct_counts_conn(&conn)
 }
 
 #[cfg(test)]
@@ -299,6 +430,22 @@ mod tests {
             params![id, format!("job {id}"), "! r2SCAN-3c Opt"],
         )
         .expect("insert job");
+    }
+
+    /// Insert a molecule directly, filed in `group_id`; `reagent` sets `is_reagent`.
+    fn insert_molecule(conn: &Connection, id: &str, group_id: Option<&str>, reagent: bool) {
+        conn.execute(
+            "INSERT INTO molecules (id, name, xyz, group_id, is_reagent) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, format!("molecule {id}"), "1\n\nH 0 0 0\n", group_id, reagent],
+        )
+        .expect("insert molecule");
+    }
+
+    fn molecule_group(conn: &Connection, id: &str) -> Option<String> {
+        conn.query_row("SELECT group_id FROM molecules WHERE id = ?1", params![id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .expect("molecule should exist")
     }
 
     fn group_parent(conn: &Connection, id: &str) -> Option<String> {
@@ -485,11 +632,17 @@ mod tests {
         let t = create_group_conn(&conn, "T", Some(&s.id)).unwrap();
         insert_job(&conn, "j1");
         move_job_conn(&conn, "j1", Some(&s.id)).unwrap();
+        insert_molecule(&conn, "m1", Some(&s.id), false);
+        insert_molecule(&conn, "m-in-t", Some(&t.id), false);
 
         delete_group_conn(&conn, &s.id).unwrap();
 
         assert_eq!(group_parent(&conn, &t.id), None);
         assert_eq!(job_group(&conn, "j1"), None);
+        // A molecule filed directly in the deleted project goes to "No project" (ADR-030 §1);
+        // one in a child group stays in that group, which became a project.
+        assert_eq!(molecule_group(&conn, "m1"), None);
+        assert_eq!(molecule_group(&conn, "m-in-t").as_deref(), Some(t.id.as_str()));
         assert!(matches!(
             get_group_conn(&conn, &s.id),
             Err(AppError::NotFound(_))
@@ -498,20 +651,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Count of (jobs + child-groups) under a group is conserved under its parent across
-    /// a delete — promoted, none lost (ADR-019 Decision 3 post-condition, rule #9).
+    /// Count of (jobs + child-groups + molecules) under a group is conserved under its parent
+    /// across a delete — promoted, none lost (ADR-019 Decision 3 (b) post-condition, rule #9;
+    /// molecules by ADR-030 §5). A reagent elsewhere is untouched. NEGATIVE CONTROL
+    /// (`ctl:promote_molecules`): remove the molecule UPDATE in `delete_group_conn` → the in-command
+    /// post-condition refuses the delete (red here); remove the UPDATE and that post-condition too
+    /// → the molecules fall to NULL and the molecule count below is red.
     #[test]
     fn delete_group_conserves_count_under_parent() {
         let (conn, dir) = test_db();
         let r = create_group_conn(&conn, "R", None).unwrap();
         let s = create_group_conn(&conn, "S", Some(&r.id)).unwrap();
-        // Two child groups + three jobs under S.
+        // Two child groups + three jobs + two molecules under S; a molecule already in R; a reagent.
         let _t1 = create_group_conn(&conn, "T1", Some(&s.id)).unwrap();
         let _t2 = create_group_conn(&conn, "T2", Some(&s.id)).unwrap();
         for j in ["j1", "j2", "j3"] {
             insert_job(&conn, j);
             move_job_conn(&conn, j, Some(&s.id)).unwrap();
         }
+        insert_molecule(&conn, "m1", Some(&s.id), false);
+        insert_molecule(&conn, "m2", Some(&s.id), false);
+        insert_molecule(&conn, "m-in-r", Some(&r.id), false);
+        insert_molecule(&conn, "reagent", None, true);
+        let molecules_under = |g: &str| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM molecules WHERE group_id = ?1", params![g], |r| r.get(0))
+                .unwrap()
+        };
+        let molecules_before = molecules_under(&s.id) + molecules_under(&r.id);
+        assert_eq!(molecules_before, 3);
 
         let child_groups_before: i64 = conn
             .query_row(
@@ -530,7 +697,8 @@ mod tests {
         assert_eq!(child_groups_before, 2);
         assert_eq!(jobs_before, 3);
 
-        delete_group_conn(&conn, &s.id).unwrap();
+        let deleted = delete_group_conn(&conn, &s.id);
+        assert!(deleted.is_ok(), "[ctl:promote_molecules] the delete: {deleted:?}");
 
         // Everything that was under S is now under R — count conserved, none lost.
         let child_groups_after: i64 = conn
@@ -549,6 +717,12 @@ mod tests {
             .unwrap();
         assert_eq!(child_groups_after, child_groups_before);
         assert_eq!(jobs_after, jobs_before);
+        assert_eq!(
+            molecules_under(&r.id),
+            molecules_before,
+            "[ctl:promote_molecules] the molecules rose to the parent, none fell to No project"
+        );
+        assert_eq!(molecule_group(&conn, "reagent"), None, "the reagent is untouched");
 
         // Post-condition: no job's group_id points at a non-existent group.
         let dangling: i64 = conn
@@ -560,6 +734,155 @@ mod tests {
             )
             .unwrap();
         assert_eq!(dangling, 0, "no dangling group_id after promotion");
+        let dangling_molecules: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM molecules WHERE group_id IS NOT NULL \
+                 AND group_id NOT IN (SELECT id FROM groups)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dangling_molecules, 0, "no dangling molecule group_id after promotion");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A step-5 refusal in `delete_group_conn` leaves NOTHING promoted: the child group, the job
+    /// and the molecule stay in the group, the group stays, and every earlier step of the same
+    /// transaction is rolled back (ADR-030 U3 Part A LOW-4). The corrupt state is built in-test: a
+    /// TEMP trigger simulates a missed promotion — once the molecules leave the group, it files a
+    /// job back into it, so the post-condition sees a referrer after steps 1–4 really changed rows.
+    /// NEGATIVE CONTROL (`ctl:refusal_rollback`): `tx.commit()?` before the refusal's `return Err`
+    /// → the promotions persist → red on the child group's parent.
+    #[test]
+    fn delete_group_refusal_rolls_back_every_earlier_promotion() {
+        let (conn, dir) = test_db();
+        let r = create_group_conn(&conn, "R", None).unwrap();
+        let s = create_group_conn(&conn, "S", Some(&r.id)).unwrap();
+        let t = create_group_conn(&conn, "T", Some(&s.id)).unwrap();
+        insert_job(&conn, "j1");
+        move_job_conn(&conn, "j1", Some(&s.id)).unwrap();
+        insert_job(&conn, "sentinel"); // ungrouped until the trigger fires
+        insert_molecule(&conn, "m1", Some(&s.id), false);
+        conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER refile AFTER UPDATE OF group_id ON molecules \
+             WHEN OLD.group_id = '{sid}' \
+             BEGIN UPDATE jobs SET group_id = OLD.group_id WHERE id = 'sentinel'; END;",
+            sid = s.id
+        ))
+        .unwrap();
+
+        let err = delete_group_conn(&conn, &s.id).unwrap_err();
+        assert!(matches!(err, AppError::Internal(_)), "the post-condition refuses: {err:?}");
+
+        assert!(group_exists(&conn, &s.id).unwrap(), "[ctl:refusal_rollback] the group is not deleted");
+        assert_eq!(
+            group_parent(&conn, &t.id),
+            Some(s.id.clone()),
+            "[ctl:refusal_rollback] the child group is still under S (step 1 rolled back)"
+        );
+        assert_eq!(
+            job_group(&conn, "j1"),
+            Some(s.id.clone()),
+            "[ctl:refusal_rollback] the job is still in S (step 3 rolled back)"
+        );
+        assert_eq!(
+            molecule_group(&conn, "m1"),
+            Some(s.id.clone()),
+            "[ctl:refusal_rollback] the molecule is still in S (step 4 rolled back)"
+        );
+        assert_eq!(job_group(&conn, "sentinel"), None, "the trigger's own write is rolled back too");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `move_molecules` files a list and un-files it; a repeated id counts once; no filesystem op.
+    #[test]
+    fn move_molecules_sets_and_clears_group_id() {
+        let (conn, dir) = test_db();
+        let g = create_group_conn(&conn, "study", None).unwrap();
+        for m in ["m1", "m2", "m3"] {
+            insert_molecule(&conn, m, None, false);
+        }
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        move_molecules_conn(&conn, &ids(&["m1", "m2", "m1"]), Some(&g.id)).unwrap();
+        assert_eq!(molecule_group(&conn, "m1").as_deref(), Some(g.id.as_str()));
+        assert_eq!(molecule_group(&conn, "m2").as_deref(), Some(g.id.as_str()));
+        assert_eq!(molecule_group(&conn, "m3"), None, "not in the list, not moved");
+
+        move_molecules_conn(&conn, &ids(&["m2"]), None).unwrap();
+        assert_eq!(molecule_group(&conn, "m2"), None, "None = no project");
+        assert_eq!(molecule_group(&conn, "m1").as_deref(), Some(g.id.as_str()));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// All or nothing: every refusal leaves every molecule where it was. A good id beside a bad
+    /// one is NOT moved. NEGATIVE CONTROLS: `ctl:move_reagent` — drop the reagent refusal → the
+    /// reagent is filed → red; `ctl:move_partial` — write each id as it is checked AND commit the
+    /// transaction up front (autocommit) → `m1` is moved before `nope` is refused → red; the same
+    /// interleaved writes inside the open transaction stay green: the rollback holds.
+    #[test]
+    fn move_molecules_refuses_and_writes_nothing() {
+        let (conn, dir) = test_db();
+        let g = create_group_conn(&conn, "study", None).unwrap();
+        insert_molecule(&conn, "m1", None, false);
+        insert_molecule(&conn, "m2", None, false);
+        insert_molecule(&conn, "k", None, true);
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let unmoved = |conn: &Connection, why: &str| {
+            for m in ["m1", "m2", "k"] {
+                assert_eq!(molecule_group(conn, m), None, "{why}: {m} unmoved");
+            }
+        };
+
+        let err = move_molecules_conn(&conn, &ids(&["m1", "nope", "m2"]), Some(&g.id)).unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
+        unmoved(&conn, "[ctl:move_partial] an unknown id");
+
+        let err = move_molecules_conn(&conn, &ids(&["m1", "k"]), Some(&g.id)).unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "[ctl:move_reagent] {err:?}");
+        unmoved(&conn, "[ctl:move_reagent] a reagent");
+
+        let err = move_molecules_conn(&conn, &ids(&["m1"]), Some("no-such-group")).unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
+        unmoved(&conn, "an unknown group");
+
+        assert!(matches!(move_molecules_conn(&conn, &[], Some(&g.id)), Err(AppError::Invalid(_))));
+        let too_many: Vec<String> = (0..=MOVE_MOLECULES_MAX).map(|_| "m1".to_string()).collect();
+        assert!(matches!(move_molecules_conn(&conn, &too_many, Some(&g.id)), Err(AppError::Invalid(_))));
+        unmoved(&conn, "an empty or an over-long list");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The direct counts: one row per group, zeros included; only what is filed directly (not in
+    /// sub-groups); reagents not counted.
+    #[test]
+    fn group_direct_counts_counts_jobs_and_library_molecules_directly_in_each_group() {
+        let (conn, dir) = test_db();
+        let r = create_group_conn(&conn, "R", None).unwrap();
+        let s = create_group_conn(&conn, "S", Some(&r.id)).unwrap();
+        let e = create_group_conn(&conn, "E", None).unwrap();
+        for (j, g) in [("j1", &r.id), ("j2", &s.id), ("j3", &s.id)] {
+            insert_job(&conn, j);
+            move_job_conn(&conn, j, Some(g)).unwrap();
+        }
+        insert_job(&conn, "loose");
+        insert_molecule(&conn, "m1", Some(&s.id), false);
+        insert_molecule(&conn, "m2", None, false);
+        // A reagent can only reach a group by a raw write; it is still not counted.
+        insert_molecule(&conn, "k", Some(&s.id), true);
+
+        // `list_groups` order is `created_at, id`; groups made in one second tie on `created_at`,
+        // so compare by id.
+        let mut counts = group_direct_counts_conn(&conn).unwrap();
+        counts.sort_by(|a, b| a.group_id.cmp(&b.group_id));
+        let row = |id: &str, jobs: i64, molecules: i64| GroupDirectCounts { group_id: id.into(), jobs, molecules };
+        let mut want = vec![row(&r.id, 1, 0), row(&s.id, 2, 1), row(&e.id, 0, 0)];
+        want.sort_by(|a, b| a.group_id.cmp(&b.group_id));
+        assert_eq!(counts, want);
 
         std::fs::remove_dir_all(&dir).ok();
     }

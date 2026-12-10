@@ -188,11 +188,30 @@ shows the draft as it was left.
   fan-out core" below.
   Also hosts the convergence dashboard, the output console/search, the ensemble panel, **New
   iteration**, and Open Folder — all below.
-- **`MoleculesScreen`** — a `.jobs-table` (Name / Formula / Charge / Tags / Created (`formatLaptopUtc`) / Use+Delete);
-  row-click toggles a detail panel (a `MoleculeViewer` of the stored xyz + an info line). An inline
-  `AddMoleculeForm` (Name, Charge/Mult, the shared Import-file / SMILES→Generate 3D row, Tags, a live
-  preview, Save → `create_molecule`). Delete → `delete_molecule` + reload; **Use** → `onUseMolecule`
-  bubbles to `App`, which opens New Job carrying the molecule. **Deliberately not Scene-backed** — it
+- **`MoleculesScreen`** — **two-pane**, like Jobs (ADR-030 §5, "Clarifications at U3"): the same
+  `GroupSidebar` (`items="molecules"`: the project switcher, "All molecules" (all projects only) / "No
+  project", the active project's tree, every group action but export) beside a `.jobs-table` (a checkbox /
+  Name / Formula / Charge / Tags / Created (`formatLaptopUtc`) / Use + Move… + Delete) of the library molecules
+  filtered by `filterInProject(molecules, selection, projectRootId, groups)`; reagents are not listed. Its
+  `GroupSelection` is **lifted to `App`** (`moleculeSelection` — the screen remounts on navigation),
+  separate from the Jobs one; the active project is shared. `load()` reads `list_molecules`, `list_groups`
+  (token taken before asking, `revalidate`, a generation counter) and `group_direct_counts` (the delete
+  confirmation), once the `groups:changed` listener is attached and again on every `groups:changed`; a
+  guard keeps the selection inside the project (`selectionInProject`). **Checkboxes** (header =
+  select-all-visible; a local `Set` that survives sidebar changes) + **"Move selected (N)…"** ("(N, K
+  hidden)…" when the view hides K of them) → a `<GroupPicker>` (opened on the selection's common group; a
+  mixed selection opens as "(mixed)" with no active row; the sidebar group a suggestion) → one `move_molecules(ids, groupId)`, then the selection clears and the list reloads; a failed
+  move shows its error and keeps the selection. **Refresh** re-runs `load()` (the way back after a failed
+  load). Per-row **"Move…"** → the picker on the molecule's group →
+  `move_molecules([id], …)`. A sub-group created in either picker joins the list at once. Row-click toggles a
+  detail panel — held by id, so it follows a move — with a `MoleculeViewer` of the stored xyz and an info line ending in the molecule's group path or
+  "No project". An inline `AddMoleculeForm` (Name, Charge/Mult, the shared Import-file / SMILES→Generate 3D
+  row, **Group** — a `<GroupPicker>` holding `resolveDefaultDestination({ context: "molecule", … })` until
+  touched, Save disabled until the group list and last-used have loaded — Tags, a live preview, Save →
+  `create_molecule(…, groupId)` with the picker's value). No molecule path writes last-used. Delete →
+  `delete_molecule` + reload; **Use** → `onUseMolecule`
+  bubbles to `App`, which opens New Job carrying the molecule. Contract: `modules/molecules.md`,
+  `modules/groups-ui.md`. **Deliberately not Scene-backed** — it
   manages library molecules as stored xyz *strings* (the DB format), so it keeps `atomLinesToXyz` +
   `MoleculeViewer xyzData`; migrating it to a Scene would be churn with regression risk and remove no
   duplication.
@@ -403,7 +422,11 @@ Geometry flows through `useSceneStore` (Zustand, `src/scene/store.ts` — the ap
   generation before their `await` and drop a result that arrives after a reset or seed, with a notice.
   `formula` is a draft field apart from the scene (RDKit metadata for the library record, orthogonal
   to Scene geometry). **Save to Library** stores
-  the canonical `mergeToXyz(scene)` + charge/mult read from the live `* xyz` header.
+  the canonical `mergeToXyz(scene)` + charge/mult read from the live `* xyz` header, filed in the
+  destination picker's current value (`pickedGroupId`; the button waits until the destination is ready), and
+  the banner names the path ("Saved to library in
+  ‹path›" / "— No project"); it neither records last-used nor releases the pick (ADR-030 "Clarifications at
+  U3", item 1).
 - **Reset notice** — a `.banner.warn` with Undo (`undoReset`) / Dismiss (`dismissResetNotice`), shown
   **only** when a manual coordinate edit merged **>1** fragment (a single-fragment collapse is a
   geometric no-op, so it stays silent).
@@ -600,7 +623,7 @@ lifted out of the component. `NewJobScreen` reads and writes every draft field t
 state (selection, previews, dock and accordion, busy flags, notices) stays local. When the generation
 changes (a cleared draft, an applied seed), one layout effect clears the previous job's selection, edit
 preview, rotate preview and axis, guided placement, the coordinate and drag-fallback notices, the
-Replace-input confirm, the "Saved" flag, the xtb note and error, and the error banner. The dock and
+Replace-input confirm, the "Saved to library" banner, the xtb note and error, and the error banner. The dock and
 accordion, busy flags and the draft notice are not touched.
 
 - **The draft is a pair.** The draft is this store plus `useSceneStore`. The store holds **no scene
@@ -610,9 +633,10 @@ accordion, busy flags and the draft notice are not touched.
   - The **work slice** (`DraftWork`, `initialWork()`) holds:
     - `title`, `content`, `selectedTemplateId`, `pendingNeb`, `smiles`, `formula`;
     - the NEB endpoint picks `nebReactantId`/`nebProductId`;
-    - `sourceGroupId`: the group of the job the draft was seeded from (an iteration's job; a conformer
-      seed's GOAT job or re-opt child), the destination picker's suggestion #1; null for a molecule seed
-      or none;
+    - `sourceGroupId` + `sourceKind`: the group of what the draft was seeded from — an iteration's job, a
+      conformer seed's GOAT job or re-opt child (`"job"`: "source job's group"), or a library molecule filed in
+      a group (`"molecule"`: "the molecule's group", ADR-030 "Clarifications at U3", item 6) — the destination
+      picker's suggestion #1, never the default; null for an ungrouped molecule or no seed;
     - the iteration context: `iterSource` (the job), `iterFrames`, `selectedFrame`,
       `iterFrameSeed`, `carryBanner`, `carryRefusal`, `snapshotRejected`, `logRejected`;
     - `replaceMode` + `replaceSnapshot`;

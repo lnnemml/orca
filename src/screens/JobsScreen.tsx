@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 
-import type { Group, Job, JobStatus, ServerProfile } from "../types";
+import type { Group, GroupDirectCounts, Job, JobStatus, ServerProfile } from "../types";
 import { formatEnergy, formatLaptopUtc, formatWallTime } from "../format";
 import { GroupSidebar } from "../groups/GroupSidebar";
 import type { GroupSelection } from "../groups/tree";
@@ -11,6 +11,7 @@ import { useActiveProject, useActiveProjectRootId } from "../groups/active-proje
 import { filterJobsBySearch } from "../groups/search";
 import { GroupPicker } from "../groups/GroupPicker";
 import { createSubgroup } from "../groups/useGroupPicker";
+import { readDirectCounts } from "../groups/direct-counts";
 import { InlineRename } from "../jobs/InlineRename";
 import { CopyId } from "../jobs/CopyId";
 import { duplicateTitleRows, withoutSeconds } from "../jobs/job-id";
@@ -123,6 +124,10 @@ export function JobsScreen({
   // a disabled Run, never Run and never a claim that its profile is gone. The read has its own
   // catch, so a profile failure never fails the job list.
   const [profiles, setProfiles] = useState<readonly ServerProfile[] | null>(null);
+  // What is filed directly in each group (`group_direct_counts`), read with every reload of the
+  // group list — the delete confirmation's job and molecule counts. `null` = not read (the read
+  // failed): the confirmation says "any". Its own catch: a failed count never fails the list.
+  const [directCounts, setDirectCounts] = useState<readonly GroupDirectCounts[] | null>(null);
 
   // Reloads overlap (a `job:status` reload, Refresh, a sidebar mutation): only the newest load's answer
   // is applied, so a superseded one never overwrites newer jobs and groups.
@@ -131,7 +136,7 @@ export function JobsScreen({
     const gen = ++loadGen.current;
     const token = useActiveProject.getState().beginGroupLoad();
     try {
-      const [jobList, groupList, profileList] = await Promise.all([
+      const [jobList, groupList, profileList, counts] = await Promise.all([
         invoke<Job[]>("list_jobs"),
         // Every load of the group list judges the active project; a failed one judges nothing.
         invoke<Group[]>("list_groups").catch((e: unknown) => {
@@ -139,6 +144,7 @@ export function JobsScreen({
           throw e;
         }),
         invoke<ServerProfile[]>("list_server_profiles").catch(() => null),
+        readDirectCounts(),
       ]);
       if (gen !== loadGen.current) return;
       setJobs(jobList);
@@ -146,6 +152,7 @@ export function JobsScreen({
       setGroupsLoaded(true);
       useActiveProject.getState().revalidate({ ok: true, items: groupList }, token);
       setProfiles(Array.isArray(profileList) ? profileList : null);
+      setDirectCounts(counts);
       const liveRemote = jobList.filter((j) => remoteView(j, null).kind === "live").map((j) => j.id);
       void remoteTracker.current?.read(liveRemote);
     } catch (e) {
@@ -264,13 +271,6 @@ export function JobsScreen({
     if (!same) onSelectionChange(next);
   }, [selection, groups, groupsLoaded, projectRootId, onSelectionChange]);
 
-  // Jobs filed directly in each group — the delete-a-project confirmation counts them.
-  const directJobCounts = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const j of jobs) if (j.group_id !== null) m.set(j.group_id, (m.get(j.group_id) ?? 0) + 1);
-    return m;
-  }, [jobs]);
-
   // Compose: the project-scoped group filter FIRST, then the search/status filter (4.7.4).
   const groupJobs = filterJobsInProject(jobs, selection, projectRootId, groups);
   const visibleJobs = filterJobsBySearch(groupJobs, query, statuses);
@@ -362,7 +362,7 @@ export function JobsScreen({
           onSwitchProject={switchProject}
           projectNotice={projectNotice}
           onDismissProjectNotice={() => useActiveProject.getState().dismissNotice()}
-          directJobCounts={directJobCounts}
+          directCounts={directCounts}
         />
 
         <div className="jobs-main">

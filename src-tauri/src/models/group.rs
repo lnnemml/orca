@@ -43,3 +43,14 @@ impl Group {
         })
     }
 }
+
+/// What is filed **directly** in one group (`group_id` = its id; not its sub-groups): the counts the
+/// delete confirmation names on both the Jobs and the Molecules screen (ADR-030 §5, U3), read by
+/// `group_direct_counts` so neither screen loads the other's list to word it. `molecules` counts
+/// library molecules only (`is_reagent = 0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupDirectCounts {
+    pub group_id: String,
+    pub jobs: i64,
+    pub molecules: i64,
+}

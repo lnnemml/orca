@@ -18,12 +18,14 @@ import {
   searchGroupsByPath,
   suggestDestinations,
   type DestinationOrder,
+  type SourceKind,
   type SuggestionReason,
 } from "./destination";
 
 /** Why a suggestion is offered, as the row says it (ADR-030 §2.3). */
 const REASON_LABEL: Record<SuggestionReason, string> = {
   source: "source job's group",
+  molecule: "the molecule's group",
   recent: "recently used",
   sidebar: "open in the sidebar",
 };
@@ -57,8 +59,14 @@ export interface GroupPickerProps {
   /** The VERIFIED active project's root (`useActiveProjectRootId`); search, the "All groups" list and
    *  the recents are scoped to it, and a "Search all projects" box widens search and list. `null` = all. */
   projectRootId?: string | null;
-  /** Suggestion #1: the group of the job this one comes from. */
+  /** Suggestion #1: the group of the job this one comes from — or, with `sourceKind="molecule"`, of
+   *  the library molecule New Job was seeded with (labelled "the molecule's group"). */
   sourceGroupId?: string | null;
+  /** What `sourceGroupId` is the group of. Default `"job"`. */
+  sourceKind?: SourceKind;
+  /** What is being filed, as the sub-group warning names it ("the job will sit beside it"). Default
+   *  `"the job"`; the Molecules screen says "the molecule" / "the molecules". */
+  itemNoun?: string;
   /** The last-used destinations, newest first (settings `recent_group_destinations`). */
   recent?: readonly string[];
   /** The group open in the Jobs sidebar (a suggestion, never the default). */
@@ -75,6 +83,11 @@ export interface GroupPickerProps {
   onDismiss?: () => void;
   /** The compact size of the spawn panels and the Move pickers. */
   compact?: boolean;
+  /** The items being filed sit in DIFFERENT groups (the Molecules "Move selected…" over a mixed
+   *  selection, ADR-030 "Clarifications at U3", item 7): there is no current value to keep, so the
+   *  closed field says "(mixed)" and the empty-query list opens with **no active row** — Enter picks
+   *  nothing until the user moves (↑/↓, the mouse) or types. `value` is ignored for the display. */
+  mixed?: boolean;
 }
 
 /** One selectable row of the open picker. */
@@ -179,6 +192,8 @@ export function GroupPicker({
   order = "leaves-first",
   projectRootId = null,
   sourceGroupId,
+  sourceKind = "job",
+  itemNoun = "the job",
   recent,
   sidebarGroupId,
   onCreateSubgroup,
@@ -186,6 +201,7 @@ export function GroupPicker({
   autoOpen = false,
   onDismiss,
   compact = false,
+  mixed = false,
 }: GroupPickerProps) {
   const [open, setOpen] = useState(autoOpen);
   const [query, setQuery] = useState("");
@@ -222,6 +238,7 @@ export function GroupPicker({
     }
     const suggested = suggestDestinations({
       sourceGroupId,
+      sourceKind,
       recent: [...(recent ?? [])],
       sidebarGroupId,
       groups,
@@ -240,12 +257,13 @@ export function GroupPicker({
       .filter((r) => !excluded.has(r.group.id) && !suggestedIds.has(r.group.id))
       .map((r) => ({ kind: "group", section: "all", ...r }));
     return [...none, ...suggestedRows, ...allRows];
-  }, [groups, query, excludeIds, allowUngrouped, order, projectRootId, scopeRootId, sourceGroupId, recent, sidebarGroupId]);
+  }, [groups, query, excludeIds, allowUngrouped, order, projectRootId, scopeRootId, sourceGroupId, sourceKind, recent, sidebarGroupId]);
 
-  // On open, the current value is highlighted (so Enter keeps it); a new query starts at the top.
-  const valueIndex = rows.findIndex((r) => (r.kind === "none" ? value === null : r.group.id === value));
+  // On open, the current value is highlighted (so Enter keeps it); a new query starts at the top. A
+  // mixed selection has no current value: no row is active (-1) until the user moves or types.
+  const valueIndex = mixed ? -1 : rows.findIndex((r) => (r.kind === "none" ? value === null : r.group.id === value));
   useEffect(() => {
-    if (open) setActive(query.trim() === "" && valueIndex >= 0 ? valueIndex : 0);
+    if (open) setActive(query.trim() === "" ? (mixed ? -1 : valueIndex >= 0 ? valueIndex : 0) : 0);
     // Only on opening, a query change and a scope change — a list that reloads must not move it.
   }, [open, query, allProjects]);
 
@@ -394,7 +412,9 @@ export function GroupPicker({
           }
         }}
       >
-        {value === null ? (
+        {mixed ? (
+          <span className="group-picker-none">(mixed)</span>
+        ) : value === null ? (
           <span className="group-picker-none">{noneLabel}</span>
         ) : valueListed ? (
           <PathText path={valuePath} />
@@ -407,7 +427,7 @@ export function GroupPicker({
 
       {subgroups > 0 ? (
         <div className="group-picker-warn" role="note">
-          This group has {subgroupCount(subgroups)} — the job will sit beside{" "}
+          This group has {subgroupCount(subgroups)} — {itemNoun} will sit beside{" "}
           {subgroups === 1 ? "it, not in it" : "them, not in them"}.
         </div>
       ) : null}

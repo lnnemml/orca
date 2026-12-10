@@ -379,3 +379,37 @@ describe("GroupPicker — Tab leaves the open panel closed (U1 LOW)", () => {
     expect(screen.queryByRole("combobox")).not.toBeNull();
   });
 });
+
+describe("GroupPicker — mixed (items in different groups; ADR-030 Clarifications at U3, item 7)", () => {
+  const selectedRow = () => screen.queryAllByRole("option").find((o) => o.getAttribute("aria-selected") === "true");
+
+  it("the closed field says (mixed); open, no row is active and Enter picks nothing", () => {
+    const { onChange } = mount({ mixed: true, autoOpen: true });
+    expect(trigger().textContent).toBe("(mixed)");
+    expect(selectedRow()).toBeUndefined();
+    key("Enter");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("↓ makes the first row active; then Enter picks it", () => {
+    const { onChange } = mount({ mixed: true, autoOpen: true });
+    key("ArrowDown");
+    expect(selectedRow()?.textContent).toBe("No group");
+    key("Enter");
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it("typing is navigating: the first match is active", () => {
+    const { onChange } = mount({ mixed: true, autoOpen: true });
+    fireEvent.change(search(), { target: { value: "isrib" } });
+    key("Enter");
+    expect(onChange).toHaveBeenCalledWith("isrib");
+  });
+
+  it("without mixed, a null value still opens with 'No group' active (unchanged)", () => {
+    const { onChange } = mount({ autoOpen: true });
+    expect(selectedRow()?.textContent).toBe("No group");
+    key("Enter");
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+});

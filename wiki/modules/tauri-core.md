@@ -16,7 +16,7 @@ never runs a binary). The runtime mechanics of running ORCA live in
 ## Files
 
 - `lib.rs` — Tauri builder, setup hook, exit handling, invoke-handler registration.
-- `db.rs` — SQLite open + versioned migrations (v1–v25).
+- `db.rs` — SQLite open + versioned migrations (v1–v26).
 - `results.rs` — store/read parsed results (all four artifact readers) into the `results` table
   (ADR-012); the completion hook lives in `local_backend`. See `modules/artifact-readers.md`.
 - `orca_json.rs` — spawn `orca_2json` (ADR-009), lazy-cached gbw→JSON in the job dir (unit 3.7).
@@ -272,6 +272,17 @@ survives a restart.
   is built by `migrate_to(conn, 24)`), `the_v25_arm_reruns_over_its_own_column`,
   `the_v25_check_rejects_a_user_row_and_an_empty_target`, and the ignored real-copy test
   `real_v24_db_copy_migrates_to_v25_without_touching_any_row` (`ORCASTUDIO_V24_DB_COPY`).
+- **v26** — **molecules in the group tree** (ADR-030 §5, unit U3). One column,
+  `molecules.group_id TEXT REFERENCES groups(id) ON DELETE SET NULL` — the v16 `jobs.group_id` form; every
+  existing molecule takes NULL (no project). `delete_group_conn` promotes molecules explicitly (SET NULL is
+  the fallback only). Guarded ALTER on `molecules.id` and on the column; the arm is gated on `target >= 26`,
+  so `migrate_to(conn, 25)` builds a v25 fixture. `Molecule` carries it as `group_id`, after `is_reagent`
+  (`COLUMNS`/`from_row` index 9). Tests: `fresh_db_migrates_to_v26_with_molecule_group_id`,
+  `migrate_v25_to_v26_keeps_every_row_and_leaves_group_id_null` (every table compared value by value; the
+  molecule `m-full` holds every v25 column non-NULL, beside a reagent; the fixture is built by
+  `migrate_to(conn, 25)`), `the_v26_arm_reruns_over_its_own_column`,
+  `the_v26_fk_refuses_a_missing_group_and_falls_back_to_null`, and the ignored real-copy test
+  `real_v25_db_copy_migrates_to_v26_without_touching_any_row` (`ORCASTUDIO_V25_DB_COPY`).
 - The queue statuses (`queued`, `cancelled`) and `parsed` needed **no migration** — `status` is TEXT.
 - Migration tests assert preservation across each step (…`migrate_v6_to_v7_adds_homo_lumo_gap`,
   `migrate_v7_to_v8_backfills_energy_from_results`, `migrate_v8_to_v9_adds_manual_tables_and_preserves_data`,
@@ -439,16 +450,19 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   the isolated dir at run (rule #3). Both endpoint jobs must exist (→ `NotFound`); the child joins the
   **reactant's** pathway, its NEB role from `! NEB-TS`, no lineage column. The same-order + charge
   post-conditions live in the pure `buildNebInput`, which throws before the command is called.
-- **Molecules:** `create_molecule(name, formula, xyz, charge, multiplicity, tags)`,
-  `list_molecules()` (newest first), `get_molecule(id)`, `update_molecule(id, …)` (full update),
-  `delete_molecule(id)` — each `NotFound` on a missing id.
+- **Molecules:** `create_molecule(name, formula, xyz, charge, multiplicity, tags, group_id?)` (an
+  unknown group → `NotFound`, nothing inserted), `list_molecules()` (newest first), `get_molecule(id)`,
+  `update_molecule(id, …)` (full update; does not touch `group_id`), `delete_molecule(id)` — each
+  `NotFound` on a missing id. Contract: `modules/molecules.md`.
 - **Groups (v16, Phase 4.7.2, ADR-019; `commands/groups.rs`, `Group` in `models/group.rs`):**
   `create_group(name, parent_id: Option<String>) -> Group` (parent must exist or `NotFound`),
   `list_groups() -> Vec<Group>` (all nodes; the UI builds the tree from `parent_id`),
   `rename_group(id, name) -> Group`, `move_group(id, new_parent_id: Option<String>)` (**cycle-guarded**
   reparent; `None` = to root), `move_job(job_id, group_id: Option<String>)` (`None` = ungroup;
-  one-row `UPDATE`, **no fs op**), `delete_group(id)` (**promotion**: child groups + jobs re-parented
-  to the deleted group's parent, then the row removed). Pure metadata — **zero filesystem access** in
+  one-row `UPDATE`, **no fs op**), `move_molecules(ids, group_id: Option<String>)` (v26: all or nothing,
+  refuses a reagent), `delete_group(id)` (**promotion**: child groups + jobs + molecules re-parented
+  to the deleted group's parent, a post-condition, then the row removed), `group_direct_counts()` (what
+  is filed directly in each group: jobs and library molecules). Pure metadata — **zero filesystem access** in
   the whole module. Contract + the two load-bearing rules: `modules/groups.md`.
 - **CPU / xtb:** `get_cpu_presets() -> Vec<CpuPresetInfo>`; `xtb_version`, `xtb_optimize`,
   `xtb_cancel` (see below).

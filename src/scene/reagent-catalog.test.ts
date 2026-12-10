@@ -18,6 +18,7 @@ function reagentRow(over: Partial<Molecule> = {}): Molecule {
     tags: "",
     created_at: "now",
     is_reagent: true,
+    group_id: null,
     ...over,
   };
 }
