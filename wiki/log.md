@@ -15279,3 +15279,33 @@ Part A was verified PASS WITH FINDINGS (tree 198036e4). Two guard findings addre
   return, click-outside, sizes; see the U1 Part B report. Accepted quirk: "Find conformers" from an
   untouched NEB draft files the GOAT job into the reactant's group and records it.
 - **Next.** Verifier CODE → Anton's live gate → commit; then U2 (projects).
+
+## [2026-12-10] decision | ADR-031 accepted — geometry lineage (C5), checked against coordinates
+- **What.** The Draft (2026-12-07; Anton's D1–D4 and three ADR-030 rounds of findings) is rewritten into a full
+  ADR.
+  - **Schema.** `jobs.source_ref` / `source_job_id` / `source_note` (next free version), with three states
+    (Recorded / Unrecorded / None) carried by one Rust type, `SourceStamp`, and v20-form CHECKs.
+  - **The Rust writers** each claim a source and compare the input's `* xyz` block with the resolved source,
+    max |Δ| ≤ 1e-6 Å: the OptTS refines (scan profile, 2D node, NEB TS, Connectivity, through a required
+    `sourceFrame`), the DFT re-opt, the NEB reactant, and MCP `create_job`. The builders emit `toFixed(8)`
+    (`scene.ts:96`), which corrects the Draft's "full JS precision".
+  - **A non-match creates the job without a source**, with the reason stored (D4).
+  - **The stamp is written by the same INSERT**, through `create_job_with_source_conn`.
+  - **Deletion** nulls `source_job_id` in `delete_job_conn`, following the v15 pattern.
+- **Forks (Anton, 2026-12-10).**
+  - F1: `mode:` in v1, for Connectivity only, as a lineage-only `LineageRef`; Rust recomputes it through
+    `mode_column`, and MCP cannot accept it.
+  - F2: a 2D node is `scan:<k>`, with a `read_scan_surface` fallback gated on a three-column `.dat`.
+  - F3: the reason is stored in `source_note`.
+  - F4: MCP `get_job` / `list_jobs` return the fields (unit L5).
+  - F5 (after round 1): existing re-opt children are backfilled by a checked pass, not by SQL.
+- **Orchestrator's calls.** Molecules get no columns until a molecule writer exists. The FK has no `ON DELETE`
+  action. Backfill runs as one startup pass that never fails setup, wired in L3.
+- **DESIGN.** r1 FAIL (1 HIGH: an unchecked SQL backfill contradicted D4, resolved by F5; 4 MED: the fallback
+  was too wide, an MCP delete race, the `list_jobs` cap, unit split; 10 LOW). r2 PASS WITH FINDINGS (1 MED:
+  startup-pass error handling; 5 LOW), applied.
+- **ADR-027** gets a pointer amendment (2D frames; the lineage fields). Its decision-4 and read-tool text
+  changes with L1 and L5.
+- **Next:** L1, the grammar and the resolvers (Rust, no schema, opus): `LineageRef`, the canonical `Display`,
+  the F2 gate and fallback, the `Mode` resolver, the shared comparison helper, `SourceStamp` and `stamp_for`,
+  and every §3 control. Then L2 → L3 → L4 → L5. New Job lineage stays with ADR-029.
