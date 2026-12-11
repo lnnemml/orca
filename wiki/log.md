@@ -16678,3 +16678,57 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
 - **ADR-031 is complete (L1–L5).** New Job's own lineage stays with ADR-029 (D2): jobs created in the builder have no source.
 - **Next:** wave 2's remaining items — A10 (real start/end times), B12 (SI export), B11 (profile table), A8 (auto-retry),
   B13 (reconnect) — and the carried LOWs of U3, U4, L5.
+
+## [2026-12-11] decision | Wave 2 rest: order and the A10 forks
+- **Order (Anton, 2026-12-11, on the orchestrator's lean):** a frontend LOW unit first (U3 A/C, U4 A/B — no
+  `src-tauri`), then **A10** (real start/end times, with the L5 LOWs and U4 C folded in, since it edits the same MCP job
+  tools), **A8** (auto-retry of `lost`, next to A10 because both change the wrapper and the poller — one ADR-024
+  amendment line of work), **B13** (MCP reconnect; ADR-027 "Restarts" amendment), **B12** (SI export; ADR-021
+  amendment), **B11** (profile table; a new ADR and Anton's chemistry gate) last.
+- **A10 forks (Anton accepted the leans):** (1) a remote job's `started_at` is the server's `.started` time when the
+  marker is there (also for jobs that finished while the app was down), not the poller's first sighting; (2) the end
+  time comes from a new explicit `.finished` marker the wrapper writes, server clock, just before `.exit_code` — not
+  from a file mtime; (3) schema v28 records each time's basis (server / observed), the UI and MCP say which, and a
+  duration is computed only from two times on the same clock. Old jobs without a marker stay "observed". The three go
+  into an ADR-024 amendment, through verifier DESIGN, after a prober run on uni (rule #10).
+- Found while mapping (to fix where the unit touches them): `overview.md` lists `uploading`/`syncing` states that
+  `JobStatus` does not have; `tauri-core.md`'s state machine omits `cancelling` and `lost`; the method-signature filter
+  is duplicated in `signature.rs` and `compare.ts` with different SMD rules (B11 decides). `recent_group_destinations`
+  is still unwritten on the real DB because no job has been created since 2026-12-07 — not exercised, not a defect.
+
+## [2026-12-11] fix | Wave 2 LOWs — picker reload after a local create, Save to Library retry, guard tests
+- **Carried LOWs of ADR-030 U3 (`3c5ea7e`) and U4 (`93e39bd`), frontend only.** (U4-A) `useGroupListReload` now returns a
+  stable `reload()` — one more read through the SAME `createGroupListReader`, so it bumps the generation and supersedes a
+  read in flight (never a direct `setGroups`). A picker-created sub-group (`useGroupPicker.onCreateSubgroup`, New Job's
+  picker) is still appended at once, then `reload()` confirms it: a `list_groups` asked before the create and answered
+  after it is dropped by the existing `current(mine)` check, so the group stays and New Job's `revalidateGroup` no longer
+  resets the fresh pick as "deleted". (U3-C) New Job "Save to Library" and Molecules' Add Molecule Save say "Couldn't load
+  groups." beside the disabled button when the list failed, with a **Retry** (New Job: `reload()`; Molecules: `load()`,
+  via `destination.groupsFailed` / `onRetryGroups`); the untouched default still waits for a list. Molecules had the same
+  dead-end (its `load()` failure left `groupsLoaded` false with only the error banner). (U4-B) `useGroupPicker.test.tsx`
+  mocks `@tauri-apps/api/event` (8 `console.warn` -> 0) and pins the failed-registration contract: warn once, read
+  anyway, no handler registered. (U3-A) a test per handler — New Job `saveToLibrary`, Add Molecule `save` — calls the
+  React `onClick` directly while not ready (a disabled button swallows a DOM click) and asserts no `create_molecule`.
+- **Negative controls (each shown red, then restored byte-identical, sha256):** NC1 `onCreateSubgroup` without `reload()`
+  (picker, then New Job) -> the stale-read race tests red; NC2 `reload` bypassing the generation (`read().then(apply)`) ->
+  `group-list-reload.hook.test.tsx` "an older read answering after the reload does not win" and both race tests red;
+  NC3 each handler guard removed -> `create_molecule` recorded, red (New Job and Molecules); NC4 Retry unwired -> red
+  (New Job, Molecules); and `listen` rejection branch without the read -> the picker never fills, red.
+- **Duplicate append (verifier LOW-2):** both appends (`useGroupPicker`, New Job's picker) use the id check Molecules'
+  `createPickerSubgroup` has (`prev.some(x => x.id === g.id)`): a `groups:changed` read that answers before the
+  `create_group` IPC resolves already holds the group, and a failing reload would keep a duplicate. One test per site;
+  control: restore `[...prev, g]` -> `expected [ 'src', 'g2', 'new', 'new' ] to deeply equal [ 'src', 'g2', 'new' ]`
+  (picker) and `expected [ …(2) ] to have a length of 1 but got 2` (New Job), both red, restored byte-identical.
+- **Molecules wording (verifier LOW-4):** Molecules' `load()` is all-or-nothing (molecules, groups, counts), so its
+  reason reads "Couldn't load the library." (New Job, which reads only the group list, keeps "Couldn't load groups.").
+- **Counts (this machine, final):** `tsc --noEmit` clean; vitest 149 files passed, 2135 passed, 0 skipped (14 new
+  tests over the 2121 before: hook 3, picker 4, New Job groups-changed 2, New Job draft 3, Molecules groups 2). The
+  verifier's worktree printed 148 passed | 1 skipped files, 2131 passed | 2 skipped (2133 total) for the tree before
+  the LOW-2 tests; the first draft of this entry said "2133 passed, 0 skipped", which was wrong for that tree. I could
+  not reproduce the skip here (all files run); a worktree-only skip is the likely cause.
+- **Correction (U3-B):** the U3 log line "2028 passed" was a typo for 2026 passed + 2 skipped; the old entry is not edited.
+- **Consciously closed (verifier LOW-3):** Molecules' own `createPickerSubgroup` appends (deduplicated) without a fresh
+  read, so the same stale-read race could drop a picker-created group from its list. Left as is: display-only, it
+  self-heals on the success-path `load()` that follows a save or move, and Rust validates the group id on the write.
+  A later unit may move Molecules onto the shared reader. Render (the reason's look beside the button) is for the
+  live gate.

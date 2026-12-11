@@ -7,7 +7,7 @@
  * is kept, `revalidateGroup` runs on the new list, and the listener goes with the screen.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -52,6 +52,8 @@ let groups: Group[];
 let failGroups: boolean;
 /** When set, the NEXT `list_groups` answers with this promise (the test settles it). */
 let holdGroups: Promise<unknown> | null;
+/** When set, `create_group` commits at once but answers only when this settles (the IPC in flight). */
+let holdCreate: Promise<void> | null;
 const listCalls = () => invokeMock.mock.calls.filter(([c]) => c === "list_groups").length;
 
 beforeEach(() => {
@@ -59,9 +61,10 @@ beforeEach(() => {
   groups = [P, S1, Q];
   failGroups = false;
   holdGroups = null;
+  holdCreate = null;
   listeners.length = 0;
   invokeMock.mockReset();
-  invokeMock.mockImplementation(async (cmd: string) => {
+  invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case "list_server_profiles":
         return [];
@@ -72,6 +75,12 @@ beforeEach(() => {
         const held = holdGroups;
         holdGroups = null;
         return held ?? groups;
+      }
+      case "create_group": {
+        const created = g("N", String(args?.name), (args?.parentId as string | null) ?? null);
+        groups = [...groups, created];
+        await holdCreate;
+        return created;
       }
       case "list_jobs":
       case "list_molecules":
@@ -217,5 +226,56 @@ describe("New Job on groups:changed (ADR-027 B7 item 9)", () => {
     expect(mine[0]!.unlistened).toBe(true);
     emitGroupsChanged();
     expect(listCalls()).toBe(1);
+  });
+});
+
+describe("New Job's picker creates a sub-group while a re-read is in flight (U4-A)", () => {
+  // CONTROL: drop `reloadGroups()` from the picker's `onCreateSubgroup` → the list asked before the
+  // create answers after it without "N": `revalidateGroup` calls the fresh pick deleted and resets it → red.
+  it("the stale answer does not drop the new group, and the fresh pick is not reset as deleted", async () => {
+    await mount();
+    let releaseStale!: (v: unknown) => void;
+    holdGroups = new Promise((r) => (releaseStale = r));
+    emitGroupsChanged(); // a read asked before the create: held
+    expect(listCalls()).toBe(2);
+    fireEvent.click(document.getElementById("job-group")!);
+    fireEvent.click(screen.getByRole("button", { name: "New sub-group in «Step 1»…" }));
+    fireEvent.change(screen.getByLabelText("New sub-group name"), { target: { value: "a GOAT" } });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByLabelText("New sub-group name"), { key: "Enter" });
+    });
+    await flush();
+    expect(listCalls()).toBe(3); // the fresh read the create started
+    await act(async () => {
+      releaseStale([P, S1, Q]); // the list from before the create
+    });
+    await flush();
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: "N", groupTouched: true });
+    expect(shownGroup()).toBe("Project › Step 1 › a GOAT");
+  });
+
+  // CONTROL: restore `[...prev, g]` without the id check → a read that already holds "N" answers before
+  // `create_group` resolves, the append duplicates it, and the failed reload keeps both → red.
+  it("a read that already holds the new group, answered before the create resolves, does not duplicate it", async () => {
+    await mount();
+    let releaseCreate!: () => void;
+    holdCreate = new Promise<void>((r) => (releaseCreate = r));
+    fireEvent.click(document.getElementById("job-group")!);
+    fireEvent.click(screen.getByRole("button", { name: "New sub-group in «Step 1»…" }));
+    fireEvent.change(screen.getByLabelText("New sub-group name"), { target: { value: "a GOAT" } });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByLabelText("New sub-group name"), { key: "Enter" });
+    });
+    expect(invokeMock.mock.calls.some(([c]) => c === "create_group")).toBe(true); // committed, answer held
+    emitGroupsChanged(); // a groups:changed read: it already holds "N"
+    await flush();
+    failGroups = true; // the reload after the create fails
+    await act(async () => {
+      releaseCreate();
+    });
+    await flush();
+    fireEvent.click(document.getElementById("job-group")!); // reopen: the list the picker holds
+    const rows = screen.getAllByRole("option").filter((o) => o.textContent?.includes("a GOAT"));
+    expect(rows).toHaveLength(1);
   });
 });

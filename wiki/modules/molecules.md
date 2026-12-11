@@ -134,7 +134,9 @@ the CRUD and reagent tests. `move_molecules_*`, `group_direct_counts_*` and the 
   touched or the displayed default — beside the job being built, ADR-030 §5); the banner names the path
   ("Saved to library in ‹path›" / "Saved to library — No project"). It neither records last-used nor
   releases the pick. Like Add Molecule's Save, it is disabled until the group list and last-used have loaded
-  (before that the picker's value is not the default yet). From an untouched NEB draft it files the molecule
+  (before that the picker's value is not the default yet); when the group list (Molecules: the screen load) failed, New Job says "Couldn't load groups." and Molecules
+  "Couldn't load the library." beside the button, each with a **Retry**, and each Save handler refuses on its own while not ready
+  (`modules/groups-ui.md`). From an untouched NEB draft it files the molecule
   in the reactant's group — the value the picker shows.
 - **A molecule seed** ("Use") carries the molecule's group as the picker's suggestion #1, labelled "the
   molecule's group" (`sourceKind: "molecule"`; ADR-030 "Clarifications at U3", item 6); an ungrouped molecule

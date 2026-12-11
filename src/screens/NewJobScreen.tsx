@@ -252,6 +252,9 @@ export function NewJobScreen({
   // Whether `list_groups` answered: until it has (loading, or failed) a kept pick missing from
   // `groups` is shown as itself, never as "No group" (ADR-026 item 9).
   const [groupsLoaded, setGroupsLoaded] = useState(false);
+  // Whether the latest read of the list failed: with `groupsLoaded` still false it is why "Save to
+  // Library" is disabled, and the Retry beside it reads again.
+  const [groupsFailed, setGroupsFailed] = useState(false);
   // The last-used destinations; null until read (a failed read is `[]`).
   const [recent, setRecent] = useState<string[] | null>(null);
   const pickedGroupId = useNewJobDraft((s) => s.pickedGroupId);
@@ -273,18 +276,21 @@ export function NewJobScreen({
   // default, with a notice (ADR-026 item 9, ADR-030 §2). The same list judges the active project
   // first, so the default is computed for the project as it now stands. A failed list changes
   // nothing — the previous list and the untouched default stay — and only the latest read applies.
+  // `reloadGroups` is one more read through the same reader: this screen's own create and the Retry
+  // use it, so they supersede a read already in flight (a list asked before a create cannot drop it).
   // The last-used destinations are read with the first list only: a re-read keeps the held ones, so
   // a re-read in flight across this screen's own create cannot put back the list from before it.
   const recentRef = useRef<string[] | null>(null);
   useEffect(() => {
     recentRef.current = recent;
   }, [recent]);
-  useGroupListReload<string[]>(
+  const reloadGroups = useGroupListReload<string[]>(
     () => Promise.all([invoke<unknown>("list_groups"), recentRef.current ?? loadRecentDestinations()]),
     (list, rec) => {
       const held = recentRef.current ?? rec;
       setGroups(list);
       setGroupsLoaded(true);
+      setGroupsFailed(false);
       setRecent((prev) => prev ?? rec);
       const root = verifiedRootId(useActiveProject.getState().active);
       const d = useNewJobDraft.getState();
@@ -295,6 +301,7 @@ export function NewJobScreen({
       }
     },
     () => {
+      setGroupsFailed(true);
       void loadRecentDestinations().then((rec) => setRecent((prev) => prev ?? rec));
     },
   );
@@ -2231,7 +2238,8 @@ export function NewJobScreen({
             projectRootId={projectRootId}
             onCreateSubgroup={(parentId, name) =>
               createSubgroup(parentId, name).then((g) => {
-                setGroups((prev) => [...prev, g]);
+                setGroups((prev) => (prev.some((x) => x.id === g.id) ? prev : [...prev, g]));
+                reloadGroups();
                 return g.id;
               })
             }
@@ -2376,6 +2384,20 @@ export function NewJobScreen({
         >
           {saving ? "Saving…" : "Save to Library"}
         </button>
+        {groupsFailed && !groupsLoaded ? (
+          <>
+            <span className="muted">Couldn't load groups.</span>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setGroupsFailed(false);
+                reloadGroups();
+              }}
+            >
+              Retry
+            </button>
+          </>
+        ) : null}
         {/* Door 2 (unit 2d): the deliberate escape from the read-only coordinate
             block — paste a whole different calculation. Hidden while already
             unlocked / confirming (the banners below own that flow). */}

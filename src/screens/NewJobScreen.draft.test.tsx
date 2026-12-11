@@ -1199,6 +1199,83 @@ describe("Save to Library files the molecule where the New Job picker shows (ADR
   });
 });
 
+/**
+ * Run an element's React `onClick` the way a stale or programmatic call would: not through the DOM,
+ * where a disabled button swallows the click, but straight at the handler its props carry.
+ */
+async function callOnClick(el: HTMLElement) {
+  const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
+  const onClick = (el as unknown as Record<string, { onClick?: () => unknown }>)[key ?? ""]?.onClick;
+  if (!onClick) throw new Error("the element has no React onClick");
+  await act(async () => {
+    await onClick();
+  });
+}
+
+describe("Save to Library when the group list is not loaded (U3-A guard, U3-C reason and retry)", () => {
+  const saveButton = () => screen.getByRole("button", { name: "Save to Library" }) as HTMLButtonElement;
+  const createMolecules = () => calls.filter((c) => c.cmd === "create_molecule");
+  // `create_molecule` answers, so a handler whose guard is gone finishes (and the test goes red on the
+  // recorded call) instead of waiting on the bridge's never-answered default.
+  beforeEach(() => {
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "create_molecule") {
+        calls.push({ cmd, args });
+        return { ...WATER, id: "mol-new", group_id: args?.groupId ?? null };
+      }
+      return base(cmd, args);
+    });
+  });
+
+  // CONTROL: delete the `!destinationReady` early return in `saveToLibrary` → the handler files the
+  // molecule by a default that has not loaded (`create_molecule` is called) → red.
+  it("the handler refuses on its own when the destination is not ready (the disabled button is not the only guard)", async () => {
+    groupsFail = true;
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    expect(saveButton().disabled).toBe(true);
+    await callOnClick(saveButton());
+    expect(createMolecules()).toEqual([]);
+    expect(screen.getByText("The group list has not loaded yet — the molecule's destination is not known")).toBeTruthy();
+  });
+
+  it("a failed group list says why Save is disabled, and Retry reads again and enables it", async () => {
+    settings = { recent_group_destinations: '["g2"]' };
+    groupsFail = true;
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByText("Couldn't load groups.")).toBeTruthy();
+    // The untouched default was not recomputed over an empty list: nothing is picked yet.
+    expect(useNewJobDraft.getState()).toMatchObject({ pickedGroupId: null, groupTouched: false });
+    const before = calls.filter((c) => c.cmd === "list_groups").length;
+    groupsFail = false;
+    // CONTROL: leave the Retry button's onClick unwired → no second read, Save stays disabled → red.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flush();
+    expect(calls.filter((c) => c.cmd === "list_groups").length).toBe(before + 1);
+    expect(screen.queryByText("Couldn't load groups.")).toBeNull();
+    expect(saveButton().disabled).toBe(false);
+    expect(shownGroup()).toBe("group g2"); // the default, computed from the list that has now loaded
+  });
+
+  it("no reason is shown while the first read is simply still in flight", async () => {
+    const held = deferred<Group[]>();
+    const base = invokeMock.getMockImplementation()!;
+    let first = true;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups" && first) {
+        first = false;
+        return held.promise;
+      }
+      return base(cmd, args);
+    });
+    await mount({ seed: { kind: "molecule", molecule: WATER }, seedId: mintSeedId() });
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.queryByText("Couldn't load groups.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+});
+
 describe("a molecule seed suggests the molecule's group (Clarifications at U3, item 6)", () => {
   it("suggestion #1 is the molecule's group, labelled as such; the default stays last-used", async () => {
     settings = { recent_group_destinations: '["g1"]' };

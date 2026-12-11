@@ -86,7 +86,7 @@ export function useGroupPicker(seedGroupId: string | null): GroupPickerState {
   // group: the closed picker's path follows). A failed read keeps the previous list; only the latest
   // read applies; every read judges the active project (ADR-027 B7 item 9, ADR-030 §1). The pick is
   // an id and is kept; no revalidation here — the agent deletes no group.
-  useGroupListReload(readGroupsOnly, setGroups);
+  const reloadGroups = useGroupListReload(readGroupsOnly, setGroups);
   useEffect(() => {
     void loadRecentDestinations().then(setRecent);
   }, []);
@@ -97,11 +97,17 @@ export function useGroupPicker(seedGroupId: string | null): GroupPickerState {
     setGroupTouched(true);
     setPickedGroupId(groupId);
   }, []);
-  const onCreateSubgroup = useCallback(async (parentId: string, name: string) => {
-    const g = await createSubgroup(parentId, name);
-    setGroups((prev) => [...prev, g]);
-    return g.id;
-  }, []);
+  // The new group shows at once (appended); then a fresh read confirms it. The read supersedes any
+  // read already in flight, whose list was asked before the create and would drop the new group.
+  const onCreateSubgroup = useCallback(
+    async (parentId: string, name: string) => {
+      const g = await createSubgroup(parentId, name);
+      setGroups((prev) => (prev.some((x) => x.id === g.id) ? prev : [...prev, g]));
+      reloadGroups();
+      return g.id;
+    },
+    [reloadGroups],
+  );
   const assignPicked = useCallback(
     async (jobId: string) => {
       const decision = resolveGroupAssignment(groupTouched, pickedGroupId);

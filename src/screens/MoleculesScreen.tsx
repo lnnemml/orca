@@ -82,6 +82,10 @@ export function MoleculesScreen({ onUseMolecule, selection, onSelectionChange }:
   const [groups, setGroups] = useState<Group[]>([]);
   // Whether a `list_groups` has answered: until then nothing is judged against `groups`.
   const [groupsLoaded, setGroupsLoaded] = useState(false);
+  // Whether the latest load failed (any part of it: molecules, groups or counts — the load is
+  // all-or-nothing, so the text says "the library"): with `groupsLoaded` still false it is why Add
+  // Molecule's Save is disabled, and the form's Retry loads again.
+  const [groupsFailed, setGroupsFailed] = useState(false);
   // What is filed directly in each group — the delete confirmation's counts; null = not read.
   const [directCounts, setDirectCounts] = useState<readonly GroupDirectCounts[] | null>(null);
   // The last-used destinations: READ for the Add Molecule default, never written by a molecule
@@ -122,13 +126,17 @@ export function MoleculesScreen({ onUseMolecule, selection, onSelectionChange }:
       setMolecules(moleculeList);
       setGroups(groupList);
       setGroupsLoaded(true);
+      setGroupsFailed(false);
       useActiveProject.getState().revalidate({ ok: true, items: groupList }, token);
       setDirectCounts(counts);
       // A checked molecule that no longer exists (deleted) leaves the selection.
       const ids = new Set(moleculeList.map((m) => m.id));
       setChecked((prev) => ([...prev].every((id) => ids.has(id)) ? prev : new Set([...prev].filter((id) => ids.has(id)))));
     } catch (e) {
-      if (gen === loadGen.current) setError(String(e));
+      if (gen === loadGen.current) {
+        setError(String(e));
+        setGroupsFailed(true);
+      }
     } finally {
       if (gen === loadGen.current) setLoading(false);
     }
@@ -340,6 +348,11 @@ export function MoleculesScreen({ onUseMolecule, selection, onSelectionChange }:
               destination={{
                 groups,
                 groupsLoaded,
+                groupsFailed,
+                onRetryGroups: () => {
+                  setGroupsFailed(false);
+                  void load();
+                },
                 recent,
                 projectRootId,
                 sidebarGroupId,
@@ -487,6 +500,11 @@ export interface MoleculeDestination {
   groups: Group[];
   /** Whether `list_groups` answered (the picker shows a missing value as itself until then). */
   groupsLoaded: boolean;
+  /** Whether the latest screen load failed (not necessarily `list_groups`): with `groupsLoaded` false,
+   *  the form says "Couldn't load the library." and offers a Retry. */
+  groupsFailed: boolean;
+  /** Load the screen again (the Retry beside a failed load). */
+  onRetryGroups: () => void;
   /** The last-used destinations (read only); `null` until read. */
   recent: string[] | null;
   /** The VERIFIED active project's root; `null` = all projects. */
@@ -790,6 +808,14 @@ export function AddMoleculeForm({ onSaved, onError, destination }: AddMoleculeFo
       </div>
 
       <div className="row" style={{ justifyContent: "flex-end" }}>
+        {destination.groupsFailed && !destination.groupsLoaded ? (
+          <>
+            <span className="muted">Couldn't load the library.</span>
+            <button className="btn btn-sm" onClick={destination.onRetryGroups}>
+              Retry
+            </button>
+          </>
+        ) : null}
         <button
           className="btn btn-primary"
           onClick={save}

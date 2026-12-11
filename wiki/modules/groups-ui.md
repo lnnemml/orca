@@ -16,7 +16,7 @@ project; one active project, shared by both screens, scopes the sidebar, the tab
 (the five spawn sites pass the verified root to their picker),
 `src/groups/GroupPicker.tsx` (+`.test.tsx`, the picker), `src/groups/recent-destinations.ts` (+`.test.ts`,
 the last-used I/O), `src/groups/useGroupPicker.ts` (+`.test.tsx`, `.groups-changed.test.tsx`; the derived-spawn
-hook, `useJobGroupId`, `createSubgroup`), `src/groups/group-list-reload.ts` (+`.test.ts`, the `groups:changed`
+hook, `useJobGroupId`, `createSubgroup`), `src/groups/group-list-reload.ts` (+`.test.ts`, `.hook.test.tsx`, the `groups:changed`
 re-read shared by the pickers), `src/groups/GroupSidebar.tsx` (+`.test.tsx`), `src/groups/direct-counts.ts` (`readDirectCounts`),
 `src/jobs/CopyId.tsx` (+`.test.tsx`),
 `src/jobs/job-id.ts`, `src/screens/JobsScreen.tsx` (two-pane host; `JobsScreen.id.test.tsx`,
@@ -447,7 +447,11 @@ the host decides what a pick means and owns the group list. It replaces the flat
 - **New sub-group in «leaf»…** (`onCreateSubgroup(parentId, name) => Promise<id>`): a name field under the
   list; the host calls `create_group` (`createSubgroup` in `useGroupPicker.ts`) and adds the group to its
   list, and the new id becomes the value and the focus returns to the trigger. A failed create is shown in the
-  panel and picks nothing.
+  panel and picks nothing. The host appends the group at once and then **starts a fresh read** of the list
+  (`reload()` of `useGroupListReload`), so a read asked before the create cannot answer after it and drop it
+  (New Job and `useGroupPicker` do). All three appends skip a group the list already holds (a read can answer before
+  the create resolves). The Molecules screen's append is not followed by a read: a display-only race that heals on
+  its next `load()`.
 - **`mixed`** (the Molecules "Move selected…" over molecules in different groups; ADR-030 "Clarifications at
   U3", item 7): the closed field says "(mixed)" and the empty-query list opens with **no active row** — Enter
   picks nothing until ↑/↓, the mouse or a query makes a row active (a query starts at its first match). A
@@ -491,7 +495,8 @@ in: ‹path›".
 - **"Save to Library"** files the molecule into the picker's **current value** (`pickedGroupId` — touched or
   the default it shows) via `create_molecule(…, groupId)`; the banner names where ("Saved to library in
   ‹path›" / "Saved to library — No project"). It is disabled until the destination is ready (the group list
-  and last-used loaded). It is not a job create: it neither records last-used nor releases the pick (ADR-030
+  and last-used loaded). When `list_groups` failed the reason ("Couldn't load groups.") and a **Retry** stand
+  beside it; the handler itself refuses while not ready, whatever the button says. It is not a job create: it neither records last-used nor releases the pick (ADR-030
   "Clarifications at U3", item 1).
 - **A pick** is `pickGroup(id)` (touched). **A seed releases it** (untouched, no group until the default
   resolves), and so does **a successful create that clears the draft** (Create / Create & Run, after its
@@ -553,15 +558,25 @@ load — re-reads `list_groups` on `groups:changed` through one helper (ADR-027 
   `groups:changed` (`subscribeGroupsChanged`) for the component's life: the first read waits for the listener
   to attach ("listen first, then ask"); a registration that fails is logged and the list is read anyway; the
   listener and the reader are disposed on unmount. The latest `read`/`apply`/`failed` are used; `bridge` must
-  be stable. `readGroupsOnly` is the `read` of a view that needs the list only.
+  be stable. `readGroupsOnly` is the `read` of a view that needs the list only. It returns a stable
+  **`reload()`**: one more read through the **same reader**, so it bumps the generation and supersedes a read
+  already in flight, and it obeys the other two rules (a failure keeps the list; the token is taken first). A
+  view's own create and a Retry use it; it is never a direct `setGroups`. A no-op after unmount.
 
 New Job's `read` is `list_groups` with the last-used destinations — read with the **first** list only; a
 re-read keeps the held ones (`recentRef`), so a re-read in flight across New Job's own create cannot put back
 the list from before it. Its `apply` runs `revalidateGroup` on every new list; its `failed` reads the recents
-only if none are held. An agent's change records nothing in `recent_group_destinations`. The Jobs and
+only if none are held and marks the list failed. With the list still not loaded, "Save to Library" says
+"Couldn't load groups." beside its disabled button and a **Retry** calls `reload()`; nothing is picked or
+recomputed meanwhile (the untouched default waits for a list). The Molecules screen's Add Molecule form has the
+same Retry (`destination.groupsFailed` / `onRetryGroups`, which loads the screen again); its reason reads "Couldn't
+load the library." because that load is all-or-nothing (molecules, groups, counts), not only `list_groups`. An agent's change records nothing in `recent_group_destinations`. The Jobs and
 Molecules screens keep the same three rules (latest wins, a failure keeps the list, the token before asking)
 inside their own `load()`, which reads the rows with the groups. Tests: `group-list-reload.test.ts`,
-`useGroupPicker.groups-changed.test.tsx`, `NewJobScreen.groups-changed.test.tsx`.
+`group-list-reload.hook.test.tsx` (`reload()` obeys the generation), `useGroupPicker.groups-changed.test.tsx`,
+`useGroupPicker.test.tsx` (the create-vs-stale-read race; a failed `listen` registration leaves the mount
+read), `NewJobScreen.groups-changed.test.tsx`, `NewJobScreen.draft.test.tsx` and
+`MoleculesScreen.groups.test.tsx` (the handler guards, the reason and Retry).
 
 ## The one Rust touch
 

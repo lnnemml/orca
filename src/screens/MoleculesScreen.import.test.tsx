@@ -25,6 +25,8 @@ function mount() {
   const destination = {
     groups: [],
     groupsLoaded: true,
+    groupsFailed: false,
+    onRetryGroups: vi.fn(),
     recent: [],
     projectRootId: null,
     sidebarGroupId: null,

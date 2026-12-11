@@ -2,42 +2,73 @@
 /**
  * The derived-spawn picker hook (ADR-030 §2): the source's group is the default, and a child's
  * destination is remembered as last-used only when the picker was TOUCHED and only after its
- * `move_job` succeeded.
+ * `move_job` succeeded. A sub-group created in the picker starts a fresh read, so a read asked before
+ * it cannot answer after it and drop it; a `groups:changed` listener that fails to register leaves
+ * the picker on its mount read.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
+
+import type { Group } from "../types";
 
 const invokeMock = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => invokeMock(cmd, args),
 }));
 
+/** The `groups:changed` handlers the hook registered, and the `listen` they went through. */
+const handlers: ((e: { payload: unknown }) => void)[] = [];
+const listenMock = vi.fn(async (_event: string, handler: (e: { payload: unknown }) => void) => {
+  handlers.push(handler);
+  return () => {};
+});
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (event: string, handler: (e: { payload: unknown }) => void) => listenMock(event, handler),
+}));
+
 import { useGroupPicker } from "./useGroupPicker";
 import { resetActiveProjectForTests, useActiveProject } from "./active-project";
 
+const g = (id: string, name: string): Group => ({ id, name, parent_id: null, created_at: "" });
+
 let calls: { cmd: string; args?: Record<string, unknown> }[];
 let moveFails: boolean;
+/** What `list_groups` answers (`create_group` adds to it, as the database would). */
+let serverGroups: Group[];
+/** When set, the NEXT `list_groups` answers with this promise (the test settles it). */
+let holdGroups: Promise<unknown> | null;
+/** When set, `create_group` commits at once but answers only when this settles (the IPC in flight). */
+let holdCreate: Promise<void> | null;
 
 beforeEach(() => {
   resetActiveProjectForTests();
   calls = [];
   moveFails = false;
+  serverGroups = [g("src", "source"), g("g2", "other")];
+  holdGroups = null;
+  holdCreate = null;
+  handlers.length = 0;
+  listenMock.mockClear();
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     calls.push({ cmd, args });
     switch (cmd) {
-      case "list_groups":
-        return [
-          { id: "src", name: "source", parent_id: null, created_at: "" },
-          { id: "g2", name: "other", parent_id: null, created_at: "" },
-        ];
+      case "list_groups": {
+        const held = holdGroups;
+        holdGroups = null;
+        return held ?? serverGroups;
+      }
       case "get_settings":
         return {};
       case "move_job":
         if (moveFails) throw new Error("group gone");
         return null;
-      case "create_group":
-        return { id: "new", name: String(args?.name), parent_id: args?.parentId ?? null, created_at: "" };
+      case "create_group": {
+        const created = { id: "new", name: String(args?.name), parent_id: (args?.parentId as string | null) ?? null, created_at: "" };
+        serverGroups = [...serverGroups, created];
+        await holdCreate;
+        return created;
+      }
       default:
         return null;
     }
@@ -102,6 +133,84 @@ describe("useGroupPicker — last-used only for a touched pick, after the move",
     expect(id).toBe("new");
     expect(calls.find((c) => c.cmd === "create_group")?.args).toEqual({ name: "a GOAT", parentId: "src" });
     expect(result.current.groups.map((g) => g.id)).toContain("new");
+  });
+
+  // CONTROL: make `onCreateSubgroup` not call `reloadGroups()` (NC1), or let the reload read bypass
+  // the reader's generation (NC2: `read().then(apply)` directly) → the stale list, answering last,
+  // replaces `groups` without "new" → red.
+  it("a list asked BEFORE a create and answered AFTER it does not drop the new sub-group", async () => {
+    const { result } = await mountHook();
+    let releaseStale!: (v: unknown) => void;
+    holdGroups = new Promise((r) => (releaseStale = r));
+    act(() => handlers.forEach((h) => h({ payload: null }))); // a groups:changed → the stale read, held
+    await waitFor(() => expect(calls.filter((c) => c.cmd === "list_groups")).toHaveLength(2));
+    await act(async () => {
+      await result.current.onCreateSubgroup("src", "a GOAT");
+    });
+    await waitFor(() => expect(calls.filter((c) => c.cmd === "list_groups")).toHaveLength(3)); // the fresh read
+    await act(async () => {
+      releaseStale([g("src", "source"), g("g2", "other")]); // from before the create
+    });
+    expect(result.current.groups.map((x) => x.id)).toEqual(["src", "g2", "new"]);
+  });
+
+  // CONTROL: restore `[...prev, g]` without the id check → a read that already holds "new" answers
+  // before `create_group` resolves, the append duplicates it, and the failed reload keeps both → red.
+  it("a read that already holds the new group, answered before the create resolves, does not duplicate it", async () => {
+    const { result } = await mountHook();
+    let releaseCreate!: () => void;
+    holdCreate = new Promise<void>((r) => (releaseCreate = r));
+    const base = invokeMock.getMockImplementation()!;
+    let creating!: Promise<string>;
+    act(() => {
+      creating = result.current.onCreateSubgroup("src", "a GOAT");
+    });
+    await waitFor(() => expect(calls.some((c) => c.cmd === "create_group")).toBe(true)); // committed, answer held
+    act(() => handlers.forEach((h) => h({ payload: null }))); // a groups:changed read: it already holds "new"
+    await waitFor(() => expect(result.current.groups.map((x) => x.id)).toEqual(["src", "g2", "new"]));
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups") throw new Error("db locked"); // the reload after the create fails
+      return base(cmd, args);
+    });
+    await act(async () => {
+      releaseCreate();
+      await creating;
+    });
+    expect(result.current.groups.map((x) => x.id)).toEqual(["src", "g2", "new"]);
+  });
+
+  it("a fresh read that fails after a create keeps the group shown at once", async () => {
+    const { result } = await mountHook();
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_groups") throw new Error("db locked");
+      return base(cmd, args);
+    });
+    await act(async () => {
+      await result.current.onCreateSubgroup("src", "a GOAT");
+    });
+    expect(result.current.groups.map((x) => x.id)).toEqual(["src", "g2", "new"]);
+  });
+});
+
+describe("useGroupPicker — the groups:changed subscription", () => {
+  // The contract (`useGroupListReload`): a registration that fails is logged and the list is read
+  // anyway; it then does not follow the agent's changes. CONTROL: skip the read in the rejection
+  // branch → `groups` never fills → red.
+  it("a failed listener registration leaves the picker on its mount read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      listenMock.mockRejectedValueOnce(new Error("no event bridge"));
+      const { result } = await mountHook();
+      expect(result.current.groups.map((x) => x.id)).toEqual(["src", "g2"]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toContain("groups:changed listener did not attach");
+      expect(calls.filter((c) => c.cmd === "list_groups")).toHaveLength(1);
+      // Nothing was registered, so nothing follows a change.
+      expect(handlers).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

@@ -15,11 +15,14 @@
  *   failure judges nothing.
  *
  * `createGroupListReader` is the pure core (no React); `useGroupListReload` subscribes it to
- * `groups:changed` for a component's life ("listen first, then ask", ADR-024 o16.7). The Jobs and
+ * `groups:changed` for a component's life ("listen first, then ask", ADR-024 o16.7) and hands back the
+ * same reader's `load` as `reload`: a view's own create (a picker's new sub-group) and a Retry after a
+ * failed read go through it, so they bump the generation and supersede a read already in flight — a
+ * list asked before the create can no longer answer after it and drop the new group. The Jobs and
  * Molecules screens read their groups together with their rows in one `load()` and keep their own
  * copy of the same three rules.
  */
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { Group } from "../types";
@@ -88,13 +91,17 @@ export function createGroupListReader<A>({ read, apply, failed }: GroupListReade
  * is logged and the list is read anyway — it then simply does not follow the agent's changes.
  * `read`/`apply`/`failed` may change between renders; the latest ones are used. `bridge` must be stable
  * (module-level, like `tauriBridge`): a new one re-subscribes and reads again.
+ *
+ * Returns a stable `reload()`: one more read through the same reader, under the same three rules (it
+ * is not a way to set the list directly). A no-op before the effect has run and after unmount.
  */
 export function useGroupListReload<A>(
   read: GroupListRead<A>,
   apply: (groups: Group[], alongside: A) => void,
   failed?: (error: unknown) => void,
   bridge: Pick<Bridge, "listen"> = tauriBridge,
-): void {
+): () => void {
+  const readerRef = useRef<GroupListReader | null>(null);
   const latest = useRef({ read, apply, failed });
   useEffect(() => {
     latest.current = { read, apply, failed };
@@ -105,6 +112,7 @@ export function useGroupListReload<A>(
       apply: (groups, alongside) => latest.current.apply(groups, alongside),
       failed: (e) => latest.current.failed?.(e),
     });
+    readerRef.current = reader;
     const sub = subscribeGroupsChanged(bridge, () => void reader.load());
     void sub.ready.then(
       (attached) => {
@@ -117,7 +125,9 @@ export function useGroupListReload<A>(
     );
     return () => {
       reader.dispose();
+      readerRef.current = null;
       sub.dispose();
     };
   }, [bridge]);
+  return useCallback(() => void readerRef.current?.load(), []);
 }

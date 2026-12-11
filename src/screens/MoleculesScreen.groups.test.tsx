@@ -65,6 +65,8 @@ let settings: Record<string, string>;
 let failMove: boolean;
 /** When set, the NEXT `list_groups` answers with this promise (the test resolves it). */
 let holdGroups: Promise<Group[]> | null;
+/** While set, `list_groups` fails (the database is locked). */
+let failGroups: boolean;
 let calls: { cmd: string; args?: Record<string, unknown> }[];
 let selections: GroupSelection[];
 
@@ -81,6 +83,7 @@ beforeEach(() => {
   settings = {};
   failMove = false;
   holdGroups = null;
+  failGroups = false;
   calls = [];
   selections = [];
   confirmMock.mockClear();
@@ -93,6 +96,7 @@ beforeEach(() => {
       case "list_molecules":
         return molecules;
       case "list_groups": {
+        if (failGroups) throw new Error("database is locked");
         const held = holdGroups;
         holdGroups = null;
         return held ?? groups;
@@ -467,6 +471,52 @@ describe("Molecules — Add Molecule / import: the destination the picker shows"
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => release(groups));
     await waitFor(() => expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+describe("Molecules — Add Molecule when the group list failed (U3-A guard, U3-C reason and retry)", () => {
+  const saveButton = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+  /** Run the button's React `onClick` the way a stale call would: a disabled button swallows a DOM click. */
+  async function callOnClick(el: HTMLElement) {
+    const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
+    const onClick = (el as unknown as Record<string, { onClick?: () => unknown }>)[key ?? ""]?.onClick;
+    if (!onClick) throw new Error("the element has no React onClick");
+    await act(async () => {
+      await onClick();
+    });
+  }
+  async function mountFailedAndGenerate() {
+    failGroups = true;
+    useActiveProject.setState({ stored: "", active: { status: "all" } });
+    render(<Host />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add Molecule" }));
+    postSidecarMock.mockResolvedValue({ xyz: "1\nh\nH 0 0 0\n", charge: 0, formula: "H" });
+    fireEvent.change(screen.getByPlaceholderText("SMILES, e.g. CCO"), { target: { value: "[H]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate 3D" }));
+    await waitFor(() => expect(postSidecarMock).toHaveBeenCalled());
+    await act(async () => {});
+  }
+
+  // CONTROL: delete the `!destinationReady` early return in the form's `save` → `create_molecule` is
+  // called with a default that never loaded → red.
+  it("the Save handler refuses on its own while the destination is not ready", async () => {
+    await mountFailedAndGenerate();
+    expect(saveButton().disabled).toBe(true);
+    await callOnClick(saveButton());
+    expect(calls.filter((c) => c.cmd === "create_molecule")).toEqual([]);
+    expect(screen.getByText("The group list has not loaded yet — the molecule's destination is not known")).toBeTruthy();
+  });
+
+  it("says why Save is disabled; Retry loads the screen again and enables it", async () => {
+    await mountFailedAndGenerate();
+    expect(screen.getByText("Couldn't load the library.")).toBeTruthy();
+    const before = calls.filter((c) => c.cmd === "list_groups").length;
+    failGroups = false;
+    // CONTROL: leave `onRetryGroups` unwired (a no-op) → no second read, Save stays disabled → red.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(calls.filter((c) => c.cmd === "list_groups").length).toBe(before + 1);
+    expect(screen.queryByText("Couldn't load the library.")).toBeNull();
   });
 });
 
