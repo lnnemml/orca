@@ -19,6 +19,18 @@ There is **no `reopt_batch` table**: the conformer set of one fan-out is *derive
 are NULL on every non-child job. **Jobs-survive** (as v13/v14): deleting the source GOAT job
 nulls these links in the commands, it never cascades to delete the children.
 
+**Geometry lineage (ADR-031).** The v15 pair is a *claim*, not a checked source: it says which
+member the child was fanned out from, not that the child's coordinates are that member's. The checked
+record is the v27 `source_ref` / `source_job_id` stamp (`job:<ensemble>/goat:<index>`, both 0-based),
+written only after the child's own `* xyz` block was compared with the ensemble member within 1e-6 Å.
+For children created before the writers exist, `lineage::backfill::backfill_sources_conn` runs that
+check from the GOAT job's directory: a match is Recorded, while a missing (or remote-only) directory,
+a non-match (member ± 1) and a negative index leave the child with no source — never a ref copied from
+the v15 pair by SQL (F5). The pass is implemented and tested but **not wired** until ADR-031 L3, which
+also stamps `create_reopt_job` at create time. Deleting the GOAT job nulls the child's
+`source_job_id` beside the v15 pair and keeps its `source_ref` (`modules/tauri-core.md`, "Deleting a
+job").
+
 ## The child-input builder — `src/scene/reopt.ts`
 
 `buildReoptInput(sourceInputText, conformer, opts)` emits one child's ORCA input, PURE and

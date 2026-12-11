@@ -16,7 +16,7 @@ never runs a binary). The runtime mechanics of running ORCA live in
 ## Files
 
 - `lib.rs` — Tauri builder, setup hook, exit handling, invoke-handler registration.
-- `db.rs` — SQLite open + versioned migrations (v1–v26).
+- `db.rs` — SQLite open + versioned migrations (v1–v27).
 - `results.rs` — store/read parsed results (all four artifact readers) into the `results` table
   (ADR-012); the completion hook lives in `local_backend`. See `modules/artifact-readers.md`.
 - `orca_json.rs` — spawn `orca_2json` (ADR-009), lazy-cached gbw→JSON in the job dir (unit 3.7).
@@ -32,20 +32,42 @@ never runs a binary). The runtime mechanics of running ORCA live in
   connects it to setup, `ExitRequested` and `main.rs`). Its commands are the grant
   commands and the switch's `mcp_status`/`mcp_set_enabled` in `commands/mcp.rs`. See
   `modules/mcp-server.md`.
-- `lineage.rs` — geometry lineage (ADR-031), the pure core so far: `LineageRef` (MCP's `SourceRef` or
-  the lineage-only `job:<id>/mode:<k>:<±δ>`), its canonical `Display` and `parse_canonical` (a text is
-  accepted only if it formats back to itself; shared fixture `tests/fixtures/lineage/lineage_refs.json`);
-  `SourceStamp` (`Recorded { source_ref, source_job_id }` / `Unrecorded { note }` (≤ 500 bytes) / `None`),
-  whose `recorded` asserts the canonical round-trip and derives `source_job_id` from the ref; and
+- `lineage.rs` — geometry lineage (ADR-031): `LineageRef` (MCP's `SourceRef` or the lineage-only
+  `job:<id>/mode:<k>:<±δ>`), its canonical `Display` and `parse_canonical` (a text is accepted only if it
+  formats back to itself; shared fixture `tests/fixtures/lineage/lineage_refs.json`); `SourceStamp`
+  (`Recorded { source_ref, source_job_id }` / `Unrecorded { note }` (≤ 500 bytes) / `None`), whose
+  `recorded` asserts the canonical round-trip and derives `source_job_id` from the ref; and
   `stamp_for(conn, claimed, input)`, which resolves the claimed ref on the caller's connection (MCP's
   `resolve_db_conn`; a `mode:` ref is recomputed in Rust from `.hess` column `k` via `mode_column`) and
   compares it with the input's strict `* xyz` block through `assemble::check_same_atoms` (1e-6 Å). A match
   is Recorded; anything else is Unrecorded with the reason; only a failed round-trip is an `Err`. A NaN
   on either side is a mismatch (lineage's finite pre-check names it; `check_same_atoms` refuses it too).
-  `SourceStamp::Recorded`'s fields are public (the ADR's shape), so "`source_job_id` = f(ref), and the ref
-  round-trips" holds only for a stamp built by `SourceStamp::recorded`: **L2's writers must take every
-  Recorded from `recorded()`** (or the variant gets a private payload). No schema and no caller yet
-  (`#[allow(dead_code)]` in `lib.rs`): the columns and the writers come with ADR-031's later units.
+  `stamp_for_with_step` is the same body, also naming the step that refused (`RefusedAt::Resolve` /
+  `Compare`) for the backfill's counts.
+  - **The write boundary: `SourceStamp::columns`.** `Recorded`'s fields are public (the ADR's shape), so
+    every write of the three columns goes through `columns()`, which refuses (as `AppError::Internal`) a
+    Recorded whose ref does not pass `parse_canonical` or whose `source_job_id` is neither `f(ref)` nor
+    `None`, and an Unrecorded note that is empty or over 500 bytes. The id written is **recomputed** as
+    `f(ref)` and written through `(SELECT id FROM jobs WHERE id = ?)`, so a source that does not exist at
+    the write leaves the ref with a NULL id (the deleted-source state of §6), never a 787.
+  - **`lineage/backfill.rs`** — the startup pass of ADR-031 §7, **not wired** (L3 wires it between
+    `init_db` and `app.manage`, behind the `lineage_backfill` settings key).
+    `backfill_sources_conn(conn) -> BackfillReport` never fails: re-opt children (the v15 pair, unstamped)
+    go through `stamp_for_with_step` with the claim `job:<ensemble>/goat:<index>` against the child's own
+    input — Recorded is written, anything else stays None (counts `recorded`, `unreadable` (did not
+    resolve, or a negative index), `non_match`, `errors`); MCP jobs get the `source` of their lowest-id
+    `create_job` audit row with a `proposed`/`submitted` disposition and JSON-object args holding a string
+    `source` (step A's row: step C's duplicate and the reconciliation's `{"outcome_of":"reconciliation"}`
+    are passed over), parsed by `SourceRef::parse` and written Recorded (counts `recorded`,
+    `source_deleted` (of those, the source job is gone: ref kept, id NULL), `not_json`, `no_source`,
+    `unparsable` (a value the audit's `clip` cut ends in `…`), `errors`). An `Err` for one job is logged
+    with its id and counted, and the pass goes on; `completed` is false only when a part cannot list its
+    rows. One stderr line carries the counts. Every write goes through
+    `write_backfilled_stamp_conn(conn, job_id, &SourceStamp)`: Recorded only, only where all three columns
+    are NULL (so a second run changes nothing), never a job as its own source. On a migrated copy of the
+    real database (706 jobs) the pass records 17 re-opt children and 587 MCP jobs, nothing else counted,
+    and a second run records nothing.
+  - `#[allow(dead_code)]` on the module in `lib.rs` until L3 wires the writers and the pass.
 - `main.rs` — `orcastudio --mcp` runs the MCP stdio relay and exits, before `run()` (no window, no
   GTK); anything else runs the app.
 - `models/{job,molecule}.rs` — row structs (`COLUMNS` + `from_row`).
@@ -297,6 +319,23 @@ survives a restart.
   `migrate_to(conn, 25)`), `the_v26_arm_reruns_over_its_own_column`,
   `the_v26_fk_refuses_a_missing_group_and_falls_back_to_null`, and the ignored real-copy test
   `real_v25_db_copy_migrates_to_v26_without_touching_any_row` (`ORCASTUDIO_V25_DB_COPY`).
+- **v27** — **geometry lineage** (ADR-031 §1, unit L2). Three nullable `jobs` columns in order and one
+  index: `source_ref TEXT`; `source_job_id TEXT REFERENCES jobs(id) CHECK (source_job_id IS NULL OR
+  source_ref IS NOT NULL)`; `source_note TEXT CHECK (source_note IS NULL OR (source_ref IS NULL AND
+  length(CAST(source_note AS BLOB)) <= 500))`; `idx_jobs_source_job ON jobs(source_job_id)`. The CHECKs are
+  the v20 form, so the three states of `SourceStamp` hold in the database too. The FK has **no**
+  `ON DELETE` action (the v15 pattern): `delete_job_conn` nulls `source_job_id`, and a path that forgets
+  fails with 787. Schema only — no ref is written by SQL; the re-opt and MCP backfill is the checked pass
+  in `lineage/backfill.rs` (F5). Guarded ALTERs on `jobs.id` and per column; the arm is gated on
+  `target >= 27`, so `migrate_to(conn, 26)` builds a v26 fixture. `Job` carries the three fields after
+  `mcp_target` (`COLUMNS`/`from_row` indices 27–29; the TS `Job` mirrors them). Tests:
+  `fresh_db_migrates_to_v27_with_the_lineage_columns` (the FK's `on_delete` is `NO ACTION`),
+  `migrate_v26_to_v27_keeps_every_row_and_backfills_nothing` (every table compared value by value; the
+  job `full` carries a v15 re-opt pair, so a SQL backfill would show), `the_v27_arm_reruns_over_its_own_columns`,
+  `the_v27_checks_reject_every_violating_row` (an id without a ref, a ref beside a note, a 502-byte note of
+  251 characters, an id naming no job → 787; each by UPDATE and the first two by INSERT), and the ignored
+  real-copy test `real_v26_db_copy_migrates_to_v27_without_touching_any_row` (`ORCASTUDIO_V26_DB_COPY`;
+  on the 2026-12-11 copy: 13 tables, 706 jobs, 1308 audit rows unchanged, integrity ok, 0 FK violations).
 - The queue statuses (`queued`, `cancelled`) and `parsed` needed **no migration** — `status` is TEXT.
 - Migration tests assert preservation across each step (…`migrate_v6_to_v7_adds_homo_lumo_gap`,
   `migrate_v7_to_v8_backfills_energy_from_results`, `migrate_v8_to_v9_adds_manual_tables_and_preserves_data`,
@@ -407,7 +446,10 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   lifecycle's `set_enabled` is that row's only writer — ADR-027 M2 amendment, item 2,
   [mcp-server.md](mcp-server.md)), `get_sidecar_status() -> SidecarStatus { status, port, version, expected_version }`.
 - **Jobs:** `create_job(title, input_content, scene_json: Option<String>, scene_log_json: Option<String>) -> Job` (UUID, inserts
-  `draft`, snapshot written once); `list_jobs() -> Vec<Job>` (`created_at DESC`); `get_job(id)`
+  `draft`, snapshot written once; its `create_job_conn` is a thin wrapper over
+  `create_job_with_source_conn(…, stamp: &SourceStamp)`, which writes the ADR-031 source stamp in the
+  **same INSERT** — `create_job_conn` passes `SourceStamp::None`, and no command passes another stamp
+  until ADR-031 L3); `list_jobs() -> Vec<Job>` (`created_at DESC`); `get_job(id)`
   (`NotFound`); `rename_job(id, title) -> Job` — rename a job's **display title** only (unit 3):
   **NotFound-first** (a gone id refuses before any validation), then the stored value is the
   **trimmed** title and an **empty/whitespace-only** result is **REFUSED** (`AppError::Backend`, not a
@@ -564,10 +606,14 @@ guarded, its isolated `job_dir`. The contract, with the two ratified decisions:
   pointed at this GOAT source becomes a standalone job; (2) `DELETE FROM reaction_reference_jobs
   WHERE job_id = ?` — the reaction survives, losing only this reference; (3) `DELETE FROM jobs` —
   **cascades** to the `results` row (`results.job_id … ON DELETE CASCADE`; never deleted by hand).
-  `jobs.pathway_id` points OUT and vanishes with the row (no orphan). A raw `DELETE FROM jobs`
-  without steps (1)–(2) trips the RESTRICT FKs — proven by the **negative-control** test
-  `raw_delete_without_cleanup_hits_fk_constraint` (asserts `is_err()`; if enforcement were off it
-  would go green wrongly).
+  `jobs.pathway_id` points OUT and vanishes with the row (no orphan). Beside step (1), in the same
+  transaction, `UPDATE jobs SET source_job_id = NULL WHERE source_job_id = ?` (ADR-031 §6): a job
+  derived from this one keeps its `source_ref` (and an Unrecorded job its note) and loses only the id,
+  so its card can still say "джерело видалено". A raw `DELETE FROM jobs` without these steps trips the
+  RESTRICT FKs — proven by the **negative-control** tests `raw_delete_without_cleanup_hits_fk_constraint`
+  (asserts `is_err()`; if enforcement were off it would go green wrongly) and
+  `deleting_a_source_nulls_the_id_and_keeps_the_ref` (the raw delete of a lineage source fails with
+  787; through `delete_job_conn` it succeeds and the child keeps its ref).
 - **Jobs-survive both ways** — like `delete_reaction` (v13) and `remove_reference_job` (v14):
   deleting a job never deletes another job (the re-opt child is nulled, not cascaded) and never
   deletes a reaction (its reference row is dropped, the reaction stays).

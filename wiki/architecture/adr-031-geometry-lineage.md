@@ -1,7 +1,7 @@
 # ADR-031: Geometry lineage — where a job's coordinates came from
 
 **Status:** **Accepted** · 2026-12-10 (Anton) — designed from the Draft of 2026-12-07; DESIGN round 1 FAIL →
-revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units L1–L5 are not started.
+revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10); L2–L5 not started.
 **Relates:** [ADR-030](adr-030-organization-workspace.md) (split from its §4 at revision 3; its picker does
 not read lineage), [ADR-027](adr-027-mcp-orchestration-server.md) (decision 4, the source grammar,
 `mcp/resolve.rs`; the `mcp_audit` row; amended by this ADR in two places, §9),

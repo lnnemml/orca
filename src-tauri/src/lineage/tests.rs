@@ -22,7 +22,7 @@ use orcastudio_core::emit::fmt_coord;
 
 const REFS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lineage/lineage_refs.json"));
 
-fn fixtures() -> PathBuf {
+pub(crate) fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
@@ -201,7 +201,7 @@ fn an_unrecorded_note_is_cut_to_500_bytes_at_a_char_boundary() {
 // ───────────────────────────── the check (§3) ─────────────────────────────
 
 /// One job row with a job dir and, optionally, its stored results.
-fn job(db: &TestDb, id: &str, status: &str, input: &str, results: Option<Value>) -> PathBuf {
+pub(crate) fn job(db: &TestDb, id: &str, status: &str, input: &str, results: Option<Value>) -> PathBuf {
     let dir = db.dir.join("jobs").join(id);
     std::fs::create_dir_all(&dir).unwrap();
     db.conn
@@ -232,7 +232,7 @@ fn results(final_geometry: &Geometry, extra: Value) -> Value {
     v
 }
 
-fn copy_files(from: &Path, to: &Path) {
+pub(crate) fn copy_files(from: &Path, to: &Path) {
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
         if e.file_type().unwrap().is_file() {
@@ -241,19 +241,19 @@ fn copy_files(from: &Path, to: &Path) {
     }
 }
 
-type Geometry = (Vec<String>, Vec<[f64; 3]>);
+pub(crate) type Geometry = (Vec<String>, Vec<[f64; 3]>);
 
 fn first_frame(path: &Path) -> Geometry {
     XyzFile::from_path(path).unwrap().first_frame().unwrap()
 }
 
-fn frames(path: &Path) -> Vec<Geometry> {
+pub(crate) fn frames(path: &Path) -> Vec<Geometry> {
     XyzFile::from_path(path).unwrap().frames_witness().into_iter().map(|(e, x, _)| (e, x)).collect()
 }
 
 /// An input the way the app writes one: `header`, then the scene emitter's block (`fmt_coord`,
 /// `toFixed(8).padStart(14)`, the element `padEnd(2)`).
-fn input_of(header: &str, g: &Geometry) -> String {
+pub(crate) fn input_of(header: &str, g: &Geometry) -> String {
     let rows: Vec<String> =
         g.0.iter().zip(&g.1).map(|(e, x)| format!("{e:<2}{}{}{}", fmt_coord(x[0]), fmt_coord(x[1]), fmt_coord(x[2]))).collect();
     format!("{header}* xyz 0 1\n{}\n*\n", rows.join("\n"))

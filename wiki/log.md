@@ -16102,3 +16102,84 @@ Uncommitted; on top of U4 A1+A2 (verified PASS WITH FINDINGS at tree `2e3bcc1`).
     test's port of `modeFrameCoords`.
 - **Wiki.** `modules/mcp-server.md` (the comparison's NaN rule), `modules/tauri-core.md` (NaN; the L2 note).
 - **Next:** verifier CODE re-check, then L2 (schema v27 — stop tauri dev, back up the DB).
+
+## [2026-12-10] milestone | ADR-031 L1 committed `97bd2ae`
+- Verifier CODE round 1 PASS WITH FINDINGS (2 MED, 4 LOW; the two MED — an unpinned NaN guard and an unpinned
+  1e-6 Å tolerance — and LOW-3 fixed in place), round 2 PASS at tree `0a99b70`; committed with the tree-hash
+  binding. No live or chemistry gate for L1 (nothing renders, no job is created).
+- **Carried to L2:** every `SourceStamp::Recorded` is built through `recorded()` (its fields are public) — pin it
+  with a test or a private payload. **To L3:** a TS-generated mode-child fixture (`buildConnectivityChildren` on
+  the saddle → Rust `stamp_for` → Recorded) before its live gate; Anton's chemistry gate on a real Connectivity
+  child; `compare_with_input` judges only the first `* xyz` block (relevant to the NEB buffer).
+- **Next:** L2 — the schema (v27), the stamp and the backfill. Stop `tauri dev` and back up the DB first.
+
+## [2026-12-11] feat | ADR-031 L2 — schema v27 (job sources), the stamp and the backfill (not wired)
+- **Schema v27** (`db.rs`): three nullable `jobs` columns in order — `source_ref TEXT`; `source_job_id TEXT
+  REFERENCES jobs(id) CHECK (source_job_id IS NULL OR source_ref IS NOT NULL)`; `source_note TEXT CHECK
+  (source_note IS NULL OR (source_ref IS NULL AND length(CAST(source_note AS BLOB)) <= 500))` — and
+  `idx_jobs_source_job`. ADD COLUMN in the v20 form (each CHECK names only its own and earlier new columns), so no
+  table rebuild; guarded ALTERs; gated `target >= 27`; the FK has no `ON DELETE`. Schema only: no ref by SQL (F5).
+- **The stamp's write boundary** (`lineage.rs`): `SourceStamp::columns()` — every write of the three columns goes
+  through it (verifier LOW-1 of L1). It refuses, as `Internal`, a Recorded whose ref fails `parse_canonical` or
+  whose id is neither `f(ref)` nor `None`, and an empty or > 500-byte note; the id written is recomputed as
+  `f(ref)`, through `(SELECT id FROM jobs WHERE id = ?)`, so a missing source keeps the ref with a NULL id (§5/§6),
+  never a 787. `stamp_for_with_step` = `stamp_for`'s body plus the refusing step (for the backfill's counts);
+  `stamp_for` is a thin wrapper, its L1 tests unchanged (only six helpers in `lineage/tests.rs` became
+  `pub(crate)` for reuse).
+- **The insert** (`commands/jobs.rs`): `create_job_with_source_conn(conn, title, input, scene_json,
+  scene_log_json, &SourceStamp)` — the stamp in the **same INSERT** (§5); `create_job_conn` wraps it with
+  `SourceStamp::None`, so every existing caller is unchanged. No command passes another stamp yet (L3).
+- **The delete** (§6): `delete_job_conn` nulls `source_job_id` of jobs derived from the deleted one, in its
+  transaction beside the v15 nulling; ref and note stay.
+- **The backfill** (`lineage/backfill.rs`, **not wired** — L3): `backfill_sources_conn(conn) -> BackfillReport`
+  (never fails; one stderr line; `completed` false only when a listing fails). Re-opt part: the claim
+  `job:<ensemble>/goat:<index>` through `stamp_for_with_step` against the child's own input; Recorded written,
+  everything else None (counts `recorded`/`unreadable`/`non_match`/`errors`; a negative index is `unreadable`).
+  MCP part: the lowest-id `create_job` audit row with a `proposed`/`submitted` disposition and JSON-object args
+  holding a string `source` (counts `recorded`/`source_deleted`/`not_json`/`no_source`/`unparsable`/`errors`).
+  Writer `write_backfilled_stamp_conn`: Recorded only, only into an all-NULL row, never a job as its own source.
+- **`Job` model**: `source_ref`, `source_job_id`, `source_note` appended (`COLUMNS`/`from_row` 27–29); TS `Job` in
+  `types.ts` mirrors them, 15 test fixtures gain the three nulls.
+- **Real-copy migration** (`real_v26_db_copy_migrates_to_v27_without_touching_any_row`, on a scratch copy of
+  `orcastudio.db.bak-2026-12-11-pre-l2`): 13 tables unchanged value by value — jobs 706 (31 columns), groups 117,
+  molecules 32, mcp_audit 1308, results 638, manual_sections 1586, mcp_grants 8, settings 10, pathways 3,
+  reactions 3, reaction_reference_jobs 4, server_profiles 1, manual_provenance 1; every job's three source columns
+  NULL; `integrity_check` ok; 0 FK violations. **The pass on that migrated copy**
+  (`real_v27_db_copy_backfill_finishes_and_is_idempotent`, ignored): re-opt recorded 17, unreadable 0, non_match 0,
+  errors 0; MCP recorded 587 (source deleted 0), not_json 0, no_source 0, unparsable 0, errors 0; the second run
+  records 0 and changes no job; integrity ok, 0 FK violations.
+- **Negative controls** (each broken, red, restored byte-identical — sha256 checked):
+  - `ctl:v27_full_row` (`UPDATE jobs SET title = ''` in the arm) → "[ctl:v27_full_row] jobs: no row changed".
+  - `ctl:v27_no_backfill` (SQL backfill of the v15 pair in the arm) → "[ctl:v27_no_backfill] every existing job is None".
+  - `ctl:v27_guard` (unguarded ALTER) → "duplicate column name: source_ref".
+  - `ctl:v27_check_id` (CHECK dropped) → "[ctl:v27_check_id] an id without a ref".
+  - `ctl:v27_check_both` (`source_ref IS NULL AND` dropped) → "[ctl:v27_check_both] a ref and a note".
+  - `ctl:v27_check_bytes` (`length(source_note)`, no BLOB cast) → "[ctl:v27_check_bytes] 251 characters, 502 bytes".
+  - `ctl:v27_fk` (REFERENCES dropped) → "[ctl:v27_fk] an id naming no job must fail the FK: Ok(1)".
+  - `ctl:from_row_sources` (`row.get(27)`/`(28)` swapped) → "[ctl:from_row_sources]" assertion failed.
+  - `ctl:insert_atomic` (INSERT then UPDATE of the stamp; a temp trigger aborts stamp UPDATEs) →
+    "[ctl:insert_atomic]: … the stamp is written by the INSERT, never by an UPDATE".
+  - `ctl:columns_canonical` (`parse_loose` for `parse_canonical`) → "[ctl:columns_canonical] Recorded { source_ref:
+    \"job:…/scan:007\" … }: Ok(Job …)" and "[ctl:columns_canonical] a ref that is not canonical".
+  - `ctl:columns_id` (id check disabled) → "[ctl:columns_id] Recorded { source_ref: \"job:7030…\", source_job_id:
+    Some(\"1ba9…\") }: Ok(Job …)" and "[ctl:columns_id] an id that is not the ref's".
+  - `ctl:delete_nulls_source` (the nulling line removed) → "[ctl:delete_nulls_source] the delete succeeds:
+    … extended_code: 787 … FOREIGN KEY constraint failed".
+  - `ctl:backfill_writer_unstamped` (`IS NULL` guards dropped from the writer) → "[ctl:backfill_writer_unstamped] a
+    stamped row is not rewritten".
+  - `ctl:backfill_only_recorded` (a non-match's note written) → "[ctl:backfill_only_recorded] c-plus1 stays None,
+    with no note".
+  - `ctl:backfill_err_continues` (`Err` returned instead of counted) → "[ctl:backfill_err_continues] the re-opt counts".
+  - `ctl:backfill_lowest_id` (`ORDER BY id DESC`) → "[ctl:backfill_lowest_id] step A's row".
+  - `ctl:backfill_deleted_source` (`source_job_id = ?3`, no existence subselect) → "[ctl:backfill_deleted_source]".
+  - `ctl:backfill_disposition` — per-row filter dropped → "[ctl:backfill_disposition] the lowest-id row WITH a
+    disposition, not the lower outcome row"; listing filter dropped → the MCP-counts assertion red. (The per-row
+    mutation first stayed **green** with only `m-nulldisp`; the fixture `m-nulldisp-first` was added so it bites.)
+  - `ctl:backfill_idempotent` (listing `IS NULL` guards dropped) → "[ctl:backfill_idempotent]" second-run counts.
+- **Tests.** 13 new non-ignored (db 4, models 1, jobs 3, backfill 5) + 2 ignored real-copy; full `cargo test --lib`
+  1743 passed, 0 failed, 35 ignored; `npx tsc --noEmit` clean; `npx vitest run` 141 files, 2054 tests passed.
+  `orcastudio-core` not touched.
+- **Wiki.** `modules/tauri-core.md` (v27, `lineage.rs` write boundary + backfill, the insert, the delete),
+  `modules/conformer-reoptimization.md` (the v15 pair is a claim; the checked stamp). `orcastudio-core.md` does not
+  describe the touched code (the WASM crate is unchanged), so it is not edited.
+- **Next:** verifier CODE, then L3 (the writers, and the pass wired behind `lineage_backfill`).

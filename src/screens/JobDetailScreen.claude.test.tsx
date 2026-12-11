@@ -52,6 +52,9 @@ function job(over: Partial<Job> = {}): Job {
     grant_id: null,
     mcp_state: null,
     mcp_target: null,
+    source_ref: null,
+    source_job_id: null,
+    source_note: null,
     ...over,
   };
 }

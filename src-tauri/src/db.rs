@@ -181,12 +181,24 @@ use crate::error::AppError;
 ///   (`is_reagent = 1`) stay ungrouped: `move_molecules` refuses them. Guarded ALTER (column_exists
 ///   on `molecules.id` and on the column itself). Existing rows: NULL (no backfill).
 ///
+/// - v27: geometry lineage (ADR-031 §1, unit L2). Three nullable `jobs` columns and one index:
+///   `source_ref TEXT` (the canonical lineage ref, `lineage::LineageRef`'s `Display`);
+///   `source_job_id TEXT REFERENCES jobs(id) CHECK (source_job_id IS NULL OR source_ref IS NOT NULL)`
+///   (`f(source_ref)` or NULL; no `ON DELETE`: `delete_job_conn` nulls it, and a path that forgets
+///   fails on the FK with 787); `source_note TEXT CHECK (source_note IS NULL OR (source_ref IS NULL AND
+///   length(CAST(source_note AS BLOB)) <= 500))` (why a claimed source was not recorded, at most 500
+///   bytes); `idx_jobs_source_job ON jobs(source_job_id)`. The CHECKs are the v20 form — each names
+///   only its own column and earlier new ones — so a job is in exactly one of the three states of
+///   `lineage::SourceStamp` in the database too. Schema only: the re-opt and MCP backfill is the
+///   checked pass `lineage::backfill::backfill_sources_conn`, never this migration's SQL (F5). Guarded
+///   ALTERs (column_exists, on `jobs.id` and per column). Existing rows: all three NULL (None).
+///
 /// Unit 5.4b takes **no** schema version (ADR-024 o25.3): the re-enqueue counter is the server's
 /// `.reenqueue-1` claim, and the terminal `lost` status needs no CHECK (the status column has none)
 /// — `finalize_job_conn` writes it and NULLs the pending columns as for any terminal state.
 ///
 /// [`Job::is_remote`]: crate::models::job::Job::is_remote
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 
 /// The longest `mcp_audit.args` the database accepts, in characters (the v24 CHECK). The writer
 /// (`mcp::audit`) builds a bounded text below it, and cuts and marks anything over it.
@@ -211,9 +223,9 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
 }
 
 /// [`migrate`] stopping at `target`, which must lie in `23..=SCHEMA_VERSION`: every arm up to v23
-/// runs, and each later arm (v24, v25, v26) only when `target` reaches its version. The app
+/// runs, and each later arm (v24, v25, v26, v27) only when `target` reaches its version. The app
 /// always migrates to [`SCHEMA_VERSION`]; a lower target exists so a test can build a real v23 (or
-/// v24, v25) database that the later arms have **never** touched — a fixture built by migrating to the
+/// v24, v25, v26) database that the later arms have **never** touched — a fixture built by migrating to the
 /// current version and then dropping the later objects would already carry any damage those arms
 /// did to existing rows (the M1b verifier's MED-1).
 fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
@@ -711,6 +723,35 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
             )?;
         }
         version = 26;
+    }
+
+    // --- v26 -> v27: geometry lineage (ADR-031 §1, unit L2). Three nullable `jobs` columns in
+    // order, each CHECK naming only its own column and the earlier new one (the v20 form), so SQLite
+    // tests it against every existing row, which has all three NULL. The FK has no `ON DELETE`: the
+    // one delete path nulls `source_job_id` (§6). Guarded on `jobs.id` and per column, so a re-run is
+    // a no-op. No backfill here: that is the checked startup pass (§7, F5). ---
+    if version < 27 && target >= 27 {
+        if column_exists(conn, "jobs", "id")? {
+            let columns = [
+                ("source_ref", "TEXT"),
+                (
+                    "source_job_id",
+                    "TEXT REFERENCES jobs(id) CHECK (source_job_id IS NULL OR source_ref IS NOT NULL)",
+                ),
+                (
+                    "source_note",
+                    "TEXT CHECK (source_note IS NULL OR \
+                         (source_ref IS NULL AND length(CAST(source_note AS BLOB)) <= 500))",
+                ),
+            ];
+            for (col, def) in columns {
+                if !column_exists(conn, "jobs", col)? {
+                    conn.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {col} {def};"))?;
+                }
+            }
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_jobs_source_job ON jobs(source_job_id);")?;
+        }
+        version = 27;
     }
 
     // Persist the resulting version so subsequent runs skip completed steps.
@@ -2640,8 +2681,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orcastudio-v26-fresh-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let conn = init_db(&dir).unwrap();
-        assert_eq!(SCHEMA_VERSION, 26);
-        assert_eq!(current_version(&conn).unwrap(), 26);
+        assert!(SCHEMA_VERSION >= 26);
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
         assert!(column_exists(&conn, "molecules", "group_id").unwrap());
         conn.execute("INSERT INTO molecules (id, name, xyz) VALUES ('n', 'n', '1\n\nH 0 0 0\n')", []).unwrap();
         let g: Option<String> = conn.query_row("SELECT group_id FROM molecules WHERE id = 'n'", [], |r| r.get(0)).unwrap();
@@ -2746,6 +2787,189 @@ mod tests {
         assert_eq!(fk_violations, 0);
         eprintln!(
             "v25 -> v26: {} tables unchanged; {molecules} molecules, all group_id NULL; integrity {integrity}; 0 FK violations",
+            before.len()
+        );
+    }
+
+    // --- v27: the lineage columns (ADR-031 §1, unit L2) -------------------------------------------
+
+    /// A real v26 database the v27 arm has **never** run on (MED-1, as for v24–v26):
+    /// [`v25_db_with_molecules`] migrated by `migrate_to(.., 26)`, a molecule filed in a group, and an
+    /// MCP audit row whose `source` names a job — the row the startup pass reads, never this migration.
+    /// The fully seeded job `full` carries the v15 re-opt pair (`src`, 3), so a migration that
+    /// backfilled a ref by SQL would change it.
+    fn v26_db_with_lineage_material() -> Connection {
+        let conn = v25_db_with_molecules();
+        migrate_to(&conn, 26).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 26);
+        assert!(!column_exists(&conn, "jobs", "source_ref").unwrap(), "the v27 arm never ran");
+        conn.execute_batch(
+            "UPDATE molecules SET group_id = 'g-child' WHERE id = 'm-full';
+             INSERT INTO mcp_audit (tool, args, disposition, reasons, job_id, grant_id) \
+                 VALUES ('create_job', '{\"source\":\"job:full\"}', 'submitted', '[]', 'm-queued', 'g1');",
+        )
+        .unwrap();
+        let pair: (Option<String>, Option<i64>) = conn
+            .query_row("SELECT source_ensemble_job_id, source_conformer_index FROM jobs WHERE id = 'full'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(pair, (Some("src".into()), Some(3)), "the fixture holds a v15 re-opt pair");
+        conn
+    }
+
+    /// The three lineage columns of every job, by id.
+    fn job_sources(conn: &Connection) -> Vec<(String, Option<String>, Option<String>, Option<String>)> {
+        let mut stmt = conn.prepare("SELECT id, source_ref, source_job_id, source_note FROM jobs ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// v27 on a fresh database: the three columns in order after `mcp_target`, a new row has all three
+    /// NULL, `source_job_id` is an FK to `jobs(id)` with **no** `ON DELETE` action (the v15 pattern:
+    /// `delete_job_conn` nulls it), and the index exists.
+    #[test]
+    fn fresh_db_migrates_to_v27_with_the_lineage_columns() {
+        let dir = std::env::temp_dir().join(format!("orcastudio-v27-fresh-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let conn = init_db(&dir).unwrap();
+        assert_eq!(SCHEMA_VERSION, 27);
+        assert_eq!(current_version(&conn).unwrap(), 27);
+        let cols = column_names(&conn, "jobs");
+        assert_eq!(&cols[cols.len() - 4..], ["mcp_target", "source_ref", "source_job_id", "source_note"]);
+        conn.execute("INSERT INTO jobs (id, title, input_content) VALUES ('n', 't', '! SP')", []).unwrap();
+        assert_eq!(job_sources(&conn), vec![("n".into(), None, None, None)]);
+        let fk: (String, String, String) = conn
+            .query_row(
+                "SELECT \"table\", \"to\", on_delete FROM pragma_foreign_key_list('jobs') WHERE \"from\" = 'source_job_id'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(fk, ("jobs".into(), "id".into(), "NO ACTION".into()));
+        let index: String = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_jobs_source_job'", [], |r| r.get(0))
+            .unwrap();
+        assert!(index.contains("jobs(source_job_id)"), "{index}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rule #9 on the v27 migration: every table of a real v26 database keeps every row and every
+    /// value, column for column — the fully seeded `full` (with its v15 re-opt pair) among them — and
+    /// every job is None: no ref is written by SQL (F5). NEGATIVE CONTROLS: an `UPDATE jobs SET
+    /// title = ''` (or any write of an existing column) in the v27 arm → `ctl:v27_full_row` red; a SQL
+    /// backfill of the v15 pair (`UPDATE jobs SET source_ref = 'job:' || source_ensemble_job_id ||
+    /// '/goat:' || source_conformer_index WHERE …`) in the arm → `ctl:v27_no_backfill` red.
+    #[test]
+    fn migrate_v26_to_v27_keeps_every_row_and_backfills_nothing() {
+        let conn = v26_db_with_lineage_material();
+        let before = snapshot_tables(&conn, "");
+        assert!(before.iter().any(|(t, _, rows)| t == "jobs" && rows.len() == 14), "the fixture has its 14 jobs");
+        assert!(before.iter().any(|(t, _, rows)| t == "mcp_audit" && rows.len() == 2), "and its 2 audit rows");
+        migrate(&conn).expect("v26 -> v27");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "[ctl:v27_full_row] {table}: no row changed");
+        }
+        let stamped: Vec<_> =
+            job_sources(&conn).into_iter().filter(|(_, r, i, n)| r.is_some() || i.is_some() || n.is_some()).collect();
+        assert_eq!(stamped, vec![], "[ctl:v27_no_backfill] every existing job is None");
+        migrate(&conn).expect("v27 -> v27 no-op");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// NEGATIVE CONTROL for the guarded ALTERs (`ctl:v27_guard`): re-running the v27 arm over a
+    /// database that already has the columns (the version set back to 26, nothing dropped) is a no-op,
+    /// not a "duplicate column" error, and keeps a stored stamp. Make an ALTER unguarded → red.
+    #[test]
+    fn the_v27_arm_reruns_over_its_own_columns() {
+        let conn = v26_db_with_lineage_material();
+        migrate(&conn).expect("v26 -> v27");
+        conn.execute("UPDATE jobs SET source_ref = 'job:full', source_job_id = 'full' WHERE id = 'm-queued'", []).unwrap();
+        conn.execute("UPDATE settings SET value = '26' WHERE key = 'schema_version'", []).unwrap();
+        let rerun = migrate(&conn);
+        assert!(rerun.is_ok(), "[ctl:v27_guard] the v27 arm again, over its own columns: {rerun:?}");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        let s: (Option<String>, Option<String>) = conn
+            .query_row("SELECT source_ref, source_job_id FROM jobs WHERE id = 'm-queued'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(s, (Some("job:full".into()), Some("full".into())), "the re-run keeps a stored stamp");
+    }
+
+    /// The §1 guards, each with its violating row (ADR-031 §1: "a negative-control test writes each
+    /// violating row and expects the write to fail"), by UPDATE (the backfill's write) and by INSERT
+    /// (the job insert's): an id without a ref (`ctl:v27_check_id`), a note beside a ref
+    /// (`ctl:v27_check_both`), a note over 500 **bytes** (`ctl:v27_check_bytes` — 251 two-byte letters
+    /// are 251 characters but 502 bytes), and an id naming no job (`ctl:v27_fk`, SQLite 787). The three
+    /// legal states pass, a 500-byte note included. NEGATIVE CONTROLS: drop each CHECK clause (or the
+    /// `CAST(… AS BLOB)`, so `length` counts characters) from the arm → its line is red.
+    #[test]
+    fn the_v27_checks_reject_every_violating_row() {
+        let conn = v26_db_with_lineage_material();
+        migrate(&conn).unwrap();
+        let set = |sql: &str| conn.execute(&format!("UPDATE jobs SET {sql} WHERE id = 'm-proposed'"), []);
+        let insert = |cols: &str, vals: &str| {
+            conn.execute(&format!("INSERT INTO jobs (id, title, input_content, {cols}) VALUES ('x', 't', '! SP', {vals})"), [])
+        };
+        assert!(set("source_job_id = 'full'").is_err(), "[ctl:v27_check_id] an id without a ref");
+        assert!(insert("source_job_id", "'full'").is_err(), "[ctl:v27_check_id] the same by INSERT");
+        assert!(set("source_ref = 'job:full', source_note = 'n'").is_err(), "[ctl:v27_check_both] a ref and a note");
+        assert!(insert("source_ref, source_note", "'job:full', 'n'").is_err(), "[ctl:v27_check_both] by INSERT");
+        let too_long = "ж".repeat(251);
+        assert!(
+            conn.execute("UPDATE jobs SET source_note = ?1 WHERE id = 'm-proposed'", [&too_long]).is_err(),
+            "[ctl:v27_check_bytes] 251 characters, 502 bytes"
+        );
+        let fk = conn.execute("UPDATE jobs SET source_ref = 'job:gone', source_job_id = 'gone' WHERE id = 'm-proposed'", []);
+        match fk {
+            Err(rusqlite::Error::SqliteFailure(e, _)) => assert_eq!(e.extended_code, 787, "[ctl:v27_fk] {e:?}"),
+            other => panic!("[ctl:v27_fk] an id naming no job must fail the FK: {other:?}"),
+        }
+        assert_eq!(job_sources(&conn).iter().filter(|(id, ..)| id == "x").count(), 0, "no violating row was inserted");
+
+        // The three legal states (§1).
+        set("source_ref = 'job:full/goat:3', source_job_id = 'full'").expect("Recorded");
+        set("source_ref = NULL, source_job_id = NULL").expect("back to None");
+        set("source_ref = 'smiles:CCO'").expect("Recorded with no id (a SMILES)");
+        set("source_ref = NULL").unwrap();
+        let at_bound = "ж".repeat(250);
+        assert_eq!(at_bound.len(), 500);
+        conn.execute("UPDATE jobs SET source_note = ?1 WHERE id = 'm-proposed'", [&at_bound]).expect("Unrecorded at 500 bytes");
+        set("source_note = NULL").expect("None");
+    }
+
+    /// The v27 migration on a copy of a real v26 database (rule #9). Every table keeps every row and
+    /// every value, column for column; every job is None (no SQL backfill, F5); the integrity and FK
+    /// checks pass. Run by hand on a scratch copy — this test migrates the file it is given:
+    /// `ORCASTUDIO_V26_DB_COPY=/scratch/orcastudio.db cargo test real_v26_db_copy -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs ORCASTUDIO_V26_DB_COPY = a scratch copy of a real v26 orcastudio.db"]
+    fn real_v26_db_copy_migrates_to_v27_without_touching_any_row() {
+        let Ok(path) = std::env::var("ORCASTUDIO_V26_DB_COPY") else {
+            panic!("set ORCASTUDIO_V26_DB_COPY to a scratch copy of a v26 database");
+        };
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 26, "the copy must be a v26 database");
+        let before = snapshot_tables(&conn, "");
+        migrate(&conn).expect("v26 -> v27 on the real copy");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "{table}: no row changed");
+            eprintln!("{table}: {} rows, {} columns unchanged", rows.len(), cols.len());
+        }
+        let (jobs, stamped): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COUNT(source_ref) + COUNT(source_job_id) + COUNT(source_note) FROM jobs",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stamped, 0, "no backfill: every job is None");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk_violations, 0);
+        eprintln!(
+            "v26 -> v27: {} tables unchanged; {jobs} jobs, all three source columns NULL; integrity {integrity}; 0 FK violations",
             before.len()
         );
     }

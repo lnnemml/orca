@@ -1,8 +1,11 @@
 //! Geometry lineage (ADR-031): where a job's coordinates came from, **checked against the
 //! coordinates**. This module is the pure core (unit L1): the ref grammar and its canonical form
 //! ([`LineageRef`]), the three states a job's source can be in ([`SourceStamp`]), and the one
-//! decision every Rust writer except MCP makes ([`stamp_for`]). No schema and no writer yet: the
-//! columns arrive in L2, the writers in L3.
+//! decision every Rust writer except MCP makes ([`stamp_for`]). The columns are schema v27 (L2);
+//! every write of them goes through [`SourceStamp::columns`] — the job insert
+//! (`commands::jobs::create_job_with_source_conn`) and the backfill writer
+//! ([`backfill::write_backfilled_stamp_conn`]). The startup pass [`backfill::backfill_sources_conn`]
+//! exists and is tested, and is **not wired** until L3; the derived-create writers are L3.
 //!
 //! **The grammar (§2).** A lineage ref is MCP's [`SourceRef`] (`job:`, `/scan:`, `/neb:`, `/goat:`,
 //! `molecule:`, `smiles:`) or the lineage-only `job:<id>/mode:<k>:<±δ>` (F1). MCP's parser is not
@@ -167,20 +170,86 @@ impl SourceStamp {
     }
 }
 
+/// The three `jobs` columns a [`SourceStamp`] is written as (§1), checked at the write boundary by
+/// [`SourceStamp::columns`]. `source_job_id` is the id **to write if that job exists**: both writers
+/// (`commands::jobs::create_job_with_source_conn`, `backfill::write_backfilled_stamp_conn`) write it
+/// through `(SELECT id FROM jobs WHERE id = ?)`, so a source deleted before the write leaves the
+/// ref and a NULL id — the deleted-source state of §6, reached early (§5, §7) — never a 787.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StampColumns<'a> {
+    pub source_ref: Option<&'a str>,
+    pub source_job_id: Option<String>,
+    pub source_note: Option<&'a str>,
+}
+
+impl SourceStamp {
+    /// The columns this stamp is written as. **Every writer goes through this** (verifier LOW-1 of
+    /// L1): `Recorded`'s fields are public, so a hand-built Recorded could carry a ref that is not
+    /// canonical or an id that is not the ref's. Here a Recorded is accepted only if its ref passes
+    /// [`LineageRef::parse_canonical`] — what [`SourceStamp::recorded`] asserts — and its
+    /// `source_job_id` is `f(ref)` or `None` (§1's invariant); the id written is then **recomputed**
+    /// as `f(ref)`, never taken from the caller. An Unrecorded note must be 1 to
+    /// [`SOURCE_NOTE_MAX_BYTES`] bytes (the reason is never blank). Any refusal is an internal error:
+    /// a bug in our own code, not a fact about the source.
+    pub(crate) fn columns(&self) -> Result<StampColumns<'_>, AppError> {
+        match self {
+            SourceStamp::Recorded { source_ref, source_job_id } => {
+                let r = LineageRef::parse_canonical(source_ref)
+                    .map_err(|e| AppError::Internal(format!("refusing to write lineage ref `{source_ref}`: {e}")))?;
+                let f = r.source_job_id();
+                if source_job_id.is_some() && source_job_id.as_deref() != f {
+                    return Err(AppError::Internal(format!(
+                        "refusing to write lineage ref `{source_ref}` with source_job_id {source_job_id:?}: the ref names {f:?}"
+                    )));
+                }
+                Ok(StampColumns { source_ref: Some(source_ref), source_job_id: f.map(str::to_string), source_note: None })
+            }
+            SourceStamp::Unrecorded { note } => {
+                if note.is_empty() || note.len() > SOURCE_NOTE_MAX_BYTES {
+                    return Err(AppError::Internal(format!(
+                        "refusing to write a source note of {} bytes (1..={SOURCE_NOTE_MAX_BYTES})",
+                        note.len()
+                    )));
+                }
+                Ok(StampColumns { source_ref: None, source_job_id: None, source_note: Some(note) })
+            }
+            SourceStamp::None => Ok(StampColumns { source_ref: None, source_job_id: None, source_note: None }),
+        }
+    }
+}
+
+/// Which step of §3 turned a claim into Unrecorded: step 1 (the claimed ref did not resolve to
+/// atoms) or step 2 (the atoms did not match the input). The backfill counts the two apart (§7:
+/// "unreadable" and "non-match"); the stamp is the same either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedAt {
+    Resolve,
+    Compare,
+}
+
 /// Decide a derived job's [`SourceStamp`] (ADR-031 §3): resolve `claimed` to atoms on the caller's
 /// connection (read-only; no lock is taken), and compare them with the `* xyz` block of `input`,
 /// the text ORCA will run. `Ok(Recorded)` on a match, `Ok(Unrecorded)` with the reason otherwise —
 /// a read error inside the resolver included. `Err` only when the canonical round-trip of the ref
 /// to be recorded fails (a bug in our format, §2).
 pub fn stamp_for(conn: &Connection, claimed: &LineageRef, input: &str) -> Result<SourceStamp, AppError> {
+    stamp_for_with_step(conn, claimed, input).map(|(stamp, _)| stamp)
+}
+
+/// [`stamp_for`]'s body, also naming the step that refused (`None` on a match).
+pub(crate) fn stamp_for_with_step(
+    conn: &Connection,
+    claimed: &LineageRef,
+    input: &str,
+) -> Result<(SourceStamp, Option<RefusedAt>), AppError> {
     let label = claimed.to_string();
     let atoms = match resolve_claimed(conn, claimed, &label) {
         Ok(atoms) => atoms,
-        Err(note) => return Ok(SourceStamp::unrecorded(note)),
+        Err(note) => return Ok((SourceStamp::unrecorded(note), Some(RefusedAt::Resolve))),
     };
     match compare_with_input(input, &atoms, &label) {
-        Ok(()) => SourceStamp::recorded(claimed),
-        Err(note) => Ok(SourceStamp::unrecorded(note)),
+        Ok(()) => Ok((SourceStamp::recorded(claimed)?, None)),
+        Err(note) => Ok((SourceStamp::unrecorded(note), Some(RefusedAt::Compare))),
     }
 }
 
@@ -272,6 +341,8 @@ fn compare_with_input(input: &str, atoms: &[SourceAtom], label: &str) -> Result<
         AtomsMismatch::Offset { atom, element, off_ang } => format!("atom {atom} ({element}) lies {off_ang:.1e} Å from `{label}`"),
     })
 }
+
+pub(crate) mod backfill;
 
 #[cfg(test)]
 pub(crate) mod tests;

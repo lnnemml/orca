@@ -1735,7 +1735,7 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
         - [ ] **Wave 2 — job organization, design first:** projects (C1), placement (C3) + MCP
               move/rename (B7), molecules in the tree — **ADR-030 accepted 2026-12-07** (units U1 picker
               ✅ `ef33e27` (live gate 2026-12-07), U2 projects ✅ `3995bbb` (live gate 2026-12-10), U3 molecules ✅ `3c5ea7e` (live gate 2026-12-10), U4 MCP B7 ✅ `93e39bd` (live gate 2026-12-10; its **ADR-027 B7 amendment accepted 2026-12-10**) — ADR-030 complete); source chain (C5) → **ADR-031 accepted 2026-12-10** (units L1
-              grammar + resolvers, L2 schema, L3 writers + backfill, L4 card, L5 MCP reads); real start/end times (A10), SI export (B12), profile table (B11); A8 auto-retry,
+              grammar + resolvers ✅ `97bd2ae`, L2 schema, L3 writers + backfill, L4 card, L5 MCP reads); real start/end times (A10), SI export (B12), profile table (B11); A8 auto-retry,
               B13 reconnect
         - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
               A2 `%DOCKER` nested `END` (probe + ADR-027 amendment); A9 memory model (probe, before DLPNO)

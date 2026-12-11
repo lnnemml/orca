@@ -17,6 +17,7 @@ use crate::error::AppError;
 use crate::commands::remote_jobs::SubmitResponse;
 use crate::execution_backend::{Backend, ExecutionBackend, JobHandle};
 use crate::in_flight::InFlight;
+use crate::lineage::SourceStamp;
 use crate::models::job::{Job, JobStatus};
 
 // --- Connection-level helpers (testable) ------------------------------------
@@ -32,6 +33,9 @@ use crate::models::job::{Job, JobStatus};
 /// instead — the job is NOT blocked, and parse falls back to the derived identity map.
 /// This is the single mint site, so a clone / "new iteration" (which also calls
 /// `create_job`) mints its OWN map from its OWN text — never inherited.
+///
+/// Writes no geometry source ([`SourceStamp::None`]): a thin wrapper over
+/// [`create_job_with_source_conn`], kept for every caller that claims no source.
 pub(crate) fn create_job_conn(
     conn: &Connection,
     title: &str,
@@ -39,6 +43,26 @@ pub(crate) fn create_job_conn(
     scene_json: Option<&str>,
     scene_log_json: Option<&str>,
 ) -> Result<Job, AppError> {
+    create_job_with_source_conn(conn, title, input_content, scene_json, scene_log_json, &SourceStamp::None)
+}
+
+/// [`create_job_conn`] with the job's geometry source (ADR-031 §5): the stamp's three columns
+/// (`source_ref`, `source_job_id`, `source_note`) are written by the **same INSERT** as the job, so
+/// a job never exists with its source still undecided, whatever happens to a caller's later UPDATEs.
+/// The columns come from [`SourceStamp::columns`] (a Recorded that is not canonical, or names an id
+/// other than its ref's, refuses as an internal error before anything is written), and
+/// `source_job_id` is written only if that job exists at the insert (§5: a source deleted between a
+/// resolve and the insert leaves the ref with a NULL id, the deleted-source state of §6, instead of
+/// failing the FK).
+pub(crate) fn create_job_with_source_conn(
+    conn: &Connection,
+    title: &str,
+    input_content: &str,
+    scene_json: Option<&str>,
+    scene_log_json: Option<&str>,
+    stamp: &SourceStamp,
+) -> Result<Job, AppError> {
+    let source = stamp.columns()?;
     let id = Uuid::new_v4().to_string();
     let index_map_json = serde_json::to_string(&crate::results::mint_stored_index_map(
         input_content,
@@ -47,10 +71,12 @@ pub(crate) fn create_job_conn(
     .map_err(|e| AppError::Internal(format!("serialize index_map_json: {e}")))?;
     // scene_json (the map-minting contract, unit 1e) and scene_log_json (the
     // history, unit 2b) are written by the SAME INSERT — atomic by construction,
-    // so a later restore can cross-check the two against each other.
+    // so a later restore can cross-check the two against each other. The source
+    // stamp rides in the same statement (ADR-031 §5).
     conn.execute(
-        "INSERT INTO jobs (id, title, input_content, status, scene_json, index_map_json, scene_log_json) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO jobs (id, title, input_content, status, scene_json, index_map_json, scene_log_json, \
+                           source_ref, source_job_id, source_note) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT s.id FROM jobs s WHERE s.id = ?9), ?10)",
         params![
             id,
             title,
@@ -58,7 +84,10 @@ pub(crate) fn create_job_conn(
             JobStatus::Draft.as_str(),
             scene_json,
             index_map_json,
-            scene_log_json
+            scene_log_json,
+            source.source_ref,
+            source.source_job_id,
+            source.source_note
         ],
     )?;
     get_job_conn(conn, &id)
@@ -522,6 +551,10 @@ pub(crate) fn delete_job_conn(conn: &Connection, id: &str) -> Result<Option<Stri
          WHERE source_ensemble_job_id = ?1",
         params![id],
     )?;
+    // Lineage (ADR-031 §6): a job derived from this one loses the id and keeps its ref (and note),
+    // so its card still names what the source was ("джерело видалено"). The FK has no `ON DELETE`
+    // action: a delete path that forgot this would fail on it (787), never keep a dangling id.
+    tx.execute("UPDATE jobs SET source_job_id = NULL WHERE source_job_id = ?1", params![id])?;
     tx.execute(
         "DELETE FROM reaction_reference_jobs WHERE job_id = ?1",
         params![id],
@@ -2494,6 +2527,118 @@ mod tests {
             "raw delete of a referenced job must fail the FK constraint too"
         );
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // --- ADR-031 L2: the source stamp on the insert, and the delete's nulling ---------------
+
+    /// The three lineage columns of a job.
+    fn stamp_columns(conn: &Connection, id: &str) -> (Option<String>, Option<String>, Option<String>) {
+        conn.query_row("SELECT source_ref, source_job_id, source_note FROM jobs WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+    }
+
+    fn job_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0)).unwrap()
+    }
+
+    /// ADR-031 §5: the one INSERT writes each of the three states, the returned `Job` carries them,
+    /// and `create_job_conn` writes None (the ~50 existing callers are unchanged). The id is `f(ref)`,
+    /// recomputed; a ref whose job does not exist keeps the ref with a NULL id (§5's deleted-between
+    /// case) instead of failing the FK. A stamp `columns` refuses leaves no job. **Atomic by
+    /// construction:** a temp trigger aborts any UPDATE of the stamp columns, so a create that wrote
+    /// its stamp by a later UPDATE would fail here with its row already inserted and unstamped.
+    /// NEGATIVE CONTROL (`ctl:insert_atomic`): INSERT without the three columns, then
+    /// `UPDATE jobs SET source_ref = …` → the trigger aborts it → the Recorded create is red.
+    #[test]
+    fn create_job_with_source_conn_writes_the_stamp_in_its_one_insert() {
+        let (conn, dir) = test_db();
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER no_stamp_update BEFORE UPDATE OF source_ref, source_job_id, source_note ON jobs \
+             BEGIN SELECT RAISE(ABORT, 'the stamp is written by the INSERT, never by an UPDATE'); END;",
+        )
+        .unwrap();
+        let none = create_job_conn(&conn, "plain", "! HF", None, None).unwrap();
+        assert_eq!(stamp_columns(&conn, &none.id), (None, None, None));
+        assert_eq!((none.source_ref, none.source_job_id, none.source_note), (None, None, None));
+
+        let goat_ref = crate::lineage::LineageRef::parse_canonical(&format!("job:{}/goat:1", none.id)).unwrap();
+        let rec = SourceStamp::recorded(&goat_ref).unwrap();
+        let child = create_job_with_source_conn(&conn, "child", "! HF", None, None, &rec).expect("[ctl:insert_atomic]");
+        let want_ref = format!("job:{}/goat:1", none.id);
+        assert_eq!(stamp_columns(&conn, &child.id), (Some(want_ref.clone()), Some(none.id.clone()), None));
+        assert_eq!((child.source_ref.as_deref(), child.source_job_id.as_deref()), (Some(want_ref.as_str()), Some(none.id.as_str())));
+
+        let un = create_job_with_source_conn(&conn, "un", "! HF", None, None, &SourceStamp::unrecorded("atom 3 lies 1e-1 Å")).unwrap();
+        assert_eq!(stamp_columns(&conn, &un.id), (None, None, Some("atom 3 lies 1e-1 Å".into())));
+
+        let gone = SourceStamp::recorded(&crate::lineage::LineageRef::parse_canonical("job:gone/scan:2").unwrap()).unwrap();
+        let orphan = create_job_with_source_conn(&conn, "orphan", "! HF", None, None, &gone).unwrap();
+        assert_eq!(stamp_columns(&conn, &orphan.id), (Some("job:gone/scan:2".into()), None, None), "§5: ref kept, no 787");
+
+        let before = job_count(&conn);
+        let too_long = SourceStamp::Unrecorded { note: "x".repeat(501) };
+        assert!(matches!(
+            create_job_with_source_conn(&conn, "t", "! HF", None, None, &too_long),
+            Err(AppError::Internal(_))
+        ));
+        assert_eq!(job_count(&conn), before, "a refused stamp leaves no job behind");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Verifier LOW-1 of L1: `SourceStamp::Recorded`'s fields are public, so the insert refuses a
+    /// hand-built Recorded whose ref is not canonical, or whose id is not `f(ref)`, before anything
+    /// is written. NEGATIVE CONTROLS: drop the `parse_canonical` check from `SourceStamp::columns`
+    /// (`ctl:columns_canonical`) → the `scan:007` job is inserted → red; drop the id check
+    /// (`ctl:columns_id`) → the foreign-id job is inserted → red.
+    #[test]
+    fn the_insert_refuses_a_hand_built_recorded_stamp() {
+        let (conn, dir) = test_db();
+        let src = create_job_conn(&conn, "src", "! HF", None, None).unwrap();
+        let other = create_job_conn(&conn, "other", "! HF", None, None).unwrap();
+        let before = job_count(&conn);
+        let hand_built = |source_ref: String, id: Option<String>| SourceStamp::Recorded { source_ref, source_job_id: id };
+        for (stamp, ctl) in [
+            (hand_built(format!("job:{}/scan:007", src.id), Some(src.id.clone())), "ctl:columns_canonical"),
+            (hand_built(format!("job:{}/mode:6:0.3", src.id), Some(src.id.clone())), "ctl:columns_canonical"),
+            (hand_built(format!("job:{}", src.id), Some(other.id.clone())), "ctl:columns_id"),
+            (hand_built("molecule:m".into(), Some(src.id.clone())), "ctl:columns_id"),
+        ] {
+            let r = create_job_with_source_conn(&conn, "t", "! HF", None, None, &stamp);
+            assert!(matches!(r, Err(AppError::Internal(_))), "[{ctl}] {stamp:?}: {r:?}");
+        }
+        assert_eq!(job_count(&conn), before, "no refused stamp left a job");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ADR-031 §6: deleting a source job nulls its derived jobs' `source_job_id`, keeps their
+    /// `source_ref` (and an Unrecorded sibling's note), deletes no other job, and succeeds. NEGATIVE
+    /// CONTROL (`ctl:delete_nulls_source`): a raw `DELETE` without the nulling fails with SQLite 787
+    /// (the FK has no `ON DELETE` action) — shown here — and removing the nulling line from
+    /// `delete_job_conn` turns the delete below into that same 787 → red.
+    #[test]
+    fn deleting_a_source_nulls_the_id_and_keeps_the_ref() {
+        let (conn, dir) = test_db();
+        let src = create_job_conn(&conn, "TS", "! OptTS", None, None).unwrap();
+        let r = crate::lineage::LineageRef::parse_canonical(&format!("job:{}/mode:6:+0.3", src.id)).unwrap();
+        let child = create_job_with_source_conn(&conn, "fwd", "! Opt", None, None, &SourceStamp::recorded(&r).unwrap()).unwrap();
+        let noted = create_job_with_source_conn(&conn, "edited", "! Opt", None, None, &SourceStamp::unrecorded("atom 1 lies")).unwrap();
+        assert_eq!(child.source_job_id.as_deref(), Some(src.id.as_str()));
+
+        let raw = conn.execute("DELETE FROM jobs WHERE id = ?1", params![src.id]);
+        match raw {
+            Err(rusqlite::Error::SqliteFailure(e, _)) => assert_eq!(e.extended_code, 787, "{e:?}"),
+            other => panic!("a raw delete of a source must fail the FK: {other:?}"),
+        }
+
+        let before = job_count(&conn);
+        delete_job_conn(&conn, &src.id).expect("[ctl:delete_nulls_source] the delete succeeds");
+        assert_eq!(job_count(&conn), before - 1, "only the source row is gone");
+        let want = format!("job:{}/mode:6:+0.3", src.id);
+        assert_eq!(stamp_columns(&conn, &child.id), (Some(want), None, None), "the ref stays, the id is gone");
+        assert_eq!(stamp_columns(&conn, &noted.id), (None, None, Some("atom 1 lies".into())), "a note is untouched");
         std::fs::remove_dir_all(&dir).ok();
     }
 

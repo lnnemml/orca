@@ -231,6 +231,20 @@ pub struct Job {
     /// created before v25 (such a draft is not runnable). `submit_job` refuses an MCP draft on any
     /// other target (`mcp::steps::refuse_off_target_conn`).
     pub mcp_target: Option<String>,
+    /// Where the job's coordinates came from (schema v27, ADR-031 §1): the canonical lineage ref
+    /// (`lineage::LineageRef`'s `Display`), set only when they were **checked equal** to the source's.
+    /// With `source_job_id` and `source_note` it is one of the three states of
+    /// `lineage::SourceStamp` (the v27 CHECKs hold the same rule): Recorded (`source_ref` set,
+    /// `source_note` `None`), Unrecorded (`source_note` set, the other two `None`) or None (all
+    /// three `None`: no writer claimed a source — New Job, older jobs, file imports). Written by the
+    /// job's insert (`commands::jobs::create_job_with_source_conn`) or the startup backfill, and never
+    /// rewritten.
+    pub source_ref: Option<String>,
+    /// `f(source_ref)`: the source job's id for every job kind, `None` for a `molecule:` or `smiles:`
+    /// ref — or after the source job was deleted (`delete_job_conn` nulls it; the ref stays).
+    pub source_job_id: Option<String>,
+    /// Why a claimed source was not recorded (at most 500 bytes), or `None`.
+    pub source_note: Option<String>,
 }
 
 impl Job {
@@ -240,7 +254,8 @@ impl Job {
          energy, wall_time, error_message, created_at, started_at, completed_at, \
          scene_json, scene_log_json, pathway_id, group_id, backend_id, \
          remote_host, remote_job_dir, remote_socket, cancel_requested_at, cancel_sent_at, \
-         submit_pending_since, origin, mcp_reasons, grant_id, mcp_state, mcp_target";
+         submit_pending_since, origin, mcp_reasons, grant_id, mcp_state, mcp_target, \
+         source_ref, source_job_id, source_note";
 
     /// Whether this job runs on a server. **A job is remote iff its coordinates are non-NULL**
     /// (ADR-024 o item 1) — never decided by `backend_id`, which only names the profile and is
@@ -300,6 +315,9 @@ impl Job {
             grant_id: row.get(24)?,
             mcp_state: row.get(25)?,
             mcp_target: row.get(26)?,
+            source_ref: row.get(27)?,
+            source_job_id: row.get(28)?,
+            source_note: row.get(29)?,
         })
     }
 }
@@ -325,7 +343,7 @@ mod tests {
                 remote_host TEXT, remote_job_dir TEXT, remote_socket TEXT,
                 cancel_requested_at TEXT, cancel_sent_at TEXT, submit_pending_since TEXT,
                 origin TEXT NOT NULL DEFAULT 'user', mcp_reasons TEXT, grant_id TEXT, mcp_state TEXT,
-                mcp_target TEXT
+                mcp_target TEXT, source_ref TEXT, source_job_id TEXT, source_note TEXT
             );",
         )
         .unwrap();
@@ -510,6 +528,37 @@ mod tests {
         );
         assert_eq!(get(&conn, "user").mcp_target, None);
         assert_eq!(serde_json::to_value(&mcp).unwrap()["mcp_target"], serde_json::json!("p-uni"), "the wire name");
+    }
+
+    /// Schema v27 (ADR-031 §1): the three lineage columns reach `Job` each in its own field, after
+    /// `mcp_target` — three distinct values, so a shifted or swapped index cannot pass — and are
+    /// serialised under their column names for the TS `Job`; a row without them reads `None`.
+    /// NEGATIVE CONTROL (`ctl:from_row_sources`): swap `row.get(27)` and `row.get(28)` in `from_row` →
+    /// red.
+    #[test]
+    fn from_row_reads_the_lineage_columns_after_mcp_target() {
+        let conn = Connection::open_in_memory().unwrap();
+        setup(&conn);
+        conn.execute_batch(
+            "INSERT INTO jobs (id, title, input_content, status, mcp_target, source_ref, source_job_id, source_note) \
+                VALUES ('odd', 't', '! SP', 'draft', 'local', 'job:a/goat:1', 'a', 'a note');
+             INSERT INTO jobs (id, title, input_content, status) VALUES ('none', 't', '! SP', 'draft');",
+        )
+        .unwrap();
+        let odd = get(&conn, "odd");
+        assert_eq!(
+            (odd.mcp_target.as_deref(), odd.source_ref.as_deref(), odd.source_job_id.as_deref(), odd.source_note.as_deref()),
+            (Some("local"), Some("job:a/goat:1"), Some("a"), Some("a note")),
+            "[ctl:from_row_sources]"
+        );
+        let none = get(&conn, "none");
+        assert_eq!((none.source_ref, none.source_job_id, none.source_note), (None, None, None));
+        let wire = serde_json::to_value(&odd).unwrap();
+        assert_eq!(
+            (wire["source_ref"].clone(), wire["source_job_id"].clone(), wire["source_note"].clone()),
+            (serde_json::json!("job:a/goat:1"), serde_json::json!("a"), serde_json::json!("a note")),
+            "the wire names"
+        );
     }
 
     /// The terminal set is exactly completed, parsed, failed, cancelled and lost; the success subset

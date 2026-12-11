@@ -294,6 +294,18 @@ export interface Job {
    *  `submit_job`'s `target` inline: `submitTargetOf` (`src/jobs/claude.ts`) turns `"local"` into
    *  null. */
   mcp_target: string | null;
+  /** Where the job's coordinates came from (schema v27, ADR-031 §1): the canonical lineage ref
+   *  (`job:<id>`, `job:<id>/scan:<k>`, `/neb:<k|ts>`, `/goat:<k>`, `/mode:<k>:<±δ>`, `molecule:<id>`,
+   *  `smiles:<s>`), set only when the coordinates were checked equal to the source's (Recorded).
+   *  With `source_job_id` and `source_note` it is one of three states: Recorded (`source_ref` set),
+   *  Unrecorded (`source_note` set, the other two null) or None (all three null — New Job, older
+   *  jobs, file imports). TypeScript never builds a ref. */
+  source_ref: string | null;
+  /** The source job's id — `f(source_ref)` — or null for a `molecule:`/`smiles:` ref, or after the
+   *  source job was deleted (the ref stays). */
+  source_job_id: string | null;
+  /** Why a claimed source was not recorded (at most 500 bytes), or null. */
+  source_note: string | null;
 }
 
 /** Mirrors `src-tauri/src/models/group.rs::Group` (schema v16, Phase 4.7.2, ADR-019).
