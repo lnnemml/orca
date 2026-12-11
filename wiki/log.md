@@ -16662,3 +16662,19 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
 - **Counts.** Full `cargo test --lib` (2 jobs, 2 threads): **1782 passed, 0 failed, 36 ignored** (535 `mcp::` tests among them);
   no frontend change.
 - **Next:** verifier CODE again → Anton's MCP gate → commit.
+
+## [2026-12-11] milestone | ADR-031 L5 committed `f0090ab` — ADR-031 complete
+- Anton's MCP gate (2026-12-11), read-only by an agent: `get_job` on `cf4b3266…` → `job:a77ece7c…/goat:2`, null note, no
+  `source_job_id`; on `40c5cabb…` → `smiles:CN(C)C=O`; on `ccab8fda…` (a New Job job) → both keys null; `list_jobs` carries both
+  fields on every row (no live value reached 80 bytes, so the cut is covered by tests only). A first session showed the old
+  descriptions (its client cached the tool list from before the restart); a fresh session quoted both new sentences
+  ("source_ref is given in full"; "Here either may be cut, ending in …; get_job gives the full ref").
+- Verifier CODE: round 1 PASS WITH FINDINGS (1 MED — `get_job` cut long SMILES refs; Anton: serve whole); round 2 PASS WITH
+  FINDINGS (3 LOW) at tree `a1ebe68`; committed with the tree-hash binding.
+- **Carried** (LOW, round 2): (A) no test pins "guard before clip" for the lineage fields in `list_jobs` (swapping the order
+  stays green and would let a partial coordinate row through) — add a fixture whose coordinate row straddles byte 80; (B) the
+  "2,014 bytes" figure (jobs.rs, mcp-server.md, the L5 fix entry) is 2,007 (`smiles:` prefix is not escaped); (C) the "worst
+  row" figures assume a 19-character energy — a 24-character f64 gives 36,146 / 39,266 / 39,266 (still under the cap).
+- **ADR-031 is complete (L1–L5).** New Job's own lineage stays with ADR-029 (D2): jobs created in the builder have no source.
+- **Next:** wave 2's remaining items — A10 (real start/end times), B12 (SI export), B11 (profile table), A8 (auto-retry),
+  B13 (reconnect) — and the carried LOWs of U3, U4, L5.
