@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { parseScanSurface2d } from "./scanSurface2d";
+import { parseScanSurface2d, surfaceNodeSeed } from "./scanSurface2d";
 import { DIELS_ALDER_10X10_ACT } from "./scanSurface2d.fixture";
 
 describe("parseScanSurface2d — pinned against the real 10×10 Diels-Alder grid", () => {
@@ -31,6 +31,26 @@ describe("parseScanSurface2d — pinned against the real 10×10 Diels-Alder grid
     expect(grid!.nodeRow(9, 9)).toBe(100); // product  → input.100.xyz (== geometries[99])
     expect(grid!.nodeRow(0, 9)).toBe(10); // (3.446,1.50) stepwise → input.10.xyz
     expect(grid!.nodeRow(9, 0)).toBe(91); // (1.50,3.446) stepwise → input.91.xyz
+  });
+
+  // ADR-031 §4: a node's seed and its frame are the same array index — `geometries[row − 1]` and
+  // `{scan, k: row − 1}` — so Rust resolves the frame to the point file the seed was read from.
+  // CONTROLS: `k: row` (the 1-based point-file number) or `geometries[row]` in `surfaceNodeSeed` → red.
+  it("node_seed_and_frame — the seed is geometries[row-1] and the frame claims k = row-1", () => {
+    const geometries = Array.from({ length: 100 }, (_, i) => `input.${i + 1}.xyz`);
+    for (const [i1, i2, file] of [
+      [0, 0, 1],
+      [0, 9, 10],
+      [9, 0, 91],
+      [4, 6, 47],
+      [9, 9, 100],
+    ] as const) {
+      const got = surfaceNodeSeed(grid!, geometries, i1, i2);
+      expect(got.row).toBe(file);
+      expect(got.seed).toBe(`input.${file}.xyz`);
+      expect(got.sourceFrame).toEqual({ kind: "scan", k: file - 1 });
+    }
+    expect(surfaceNodeSeed(grid!, geometries.slice(0, 99), 9, 9).seed).toBeUndefined();
   });
 
   it("global_max_is_a_stepwise_corner — documents WHY the UI must not auto-pick the max", () => {

@@ -1,7 +1,7 @@
 # ADR-031: Geometry lineage — where a job's coordinates came from
 
 **Status:** **Accepted** · 2026-12-10 (Anton) — designed from the Draft of 2026-12-07; DESIGN round 1 FAIL →
-revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10); L2–L5 not started.
+revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10), L2 ✅ `cd94353` (2026-12-11); L3–L5 not started.
 **Relates:** [ADR-030](adr-030-organization-workspace.md) (split from its §4 at revision 3; its picker does
 not read lineage), [ADR-027](adr-027-mcp-orchestration-server.md) (decision 4, the source grammar,
 `mcp/resolve.rs`; the `mcp_audit` row; amended by this ADR in two places, §9),
@@ -267,6 +267,9 @@ else gives `Unrecorded { note }`, and the create **goes on** (D4). This includes
 resolver. Exactly one lineage failure refuses the create: the canonical round-trip assertion (§2), which is
 a bug in our own format, not a fact about the source. Errors outside lineage (the insert itself) refuse as
 any command error does today.
+*Clarification (2026-12-11, L3; Anton's decision):* that refusal is the UI derived creates' and the backfill's
+(which counts it). MCP's step A does not refuse on it: an MCP source that passed MCP's parse but fails lineage's
+own canonical check is written **Unrecorded** with the reason, and the job is created (D4) — see §9.
 
 **No race for the UI writers.** Each derived command holds `db.lock()` from its first read to its last write
 (`jobs.rs:688`, `:713`, `:730`), so the source resolved by `stamp_for` cannot be deleted before the insert.
@@ -305,6 +308,17 @@ string:
 enum SourceFrame { Final, Scan { k: usize }, NebImage { k: usize }, NebTs, Mode { k: usize, delta_ang: f64 } }
 ```
 
+*Clarification (2026-12-11, L3):* in the code `Final` and `NebTs` are empty struct variants (`Final {}`,
+`NebTs {}`) and the enum carries `deny_unknown_fields`. serde applies that attribute to a struct variant of an
+internally tagged enum but not to a unit variant, so with unit variants `{"kind":"final","k":3}` read as
+`Final` (measured by the frame test). The JSON shapes are unchanged.
+
+*Clarification (2026-12-11, L3):* a source job that does not exist is a **referential** error: all three
+derived commands (`create_optts_job`, `create_reopt_job`, `create_neb_job`) refuse it with `NotFound` before any
+stamp is decided, as they did before lineage, and nothing is created. A source job that exists but whose claimed
+frame does not resolve (a failed or running source, a missing scan point, a mode `mode_column` refuses) or does
+not match the input is **Unrecorded**, and the job is created (D4).
+
 It is **required**. A forgotten argument fails `invoke` at run time (a missing Tauri argument), not at
 compile time: `invoke` arguments are untyped, and the vitest mocks (`fanout-test-fixtures.ts:164`) would
 not notice. So L3 adds **one typed wrapper**, `createOptTsJob({ sourceJobId, sourceFrame, title, inputContent
@@ -332,6 +346,13 @@ gives Unrecorded ("atom 3 lies … from `job:<reactant>`"), and the NEB job is s
 **Each command returns the `Job`**, now carrying the three fields. The calling panel shows a one-line warning
 when the returned job is Unrecorded ("створено без джерела: …"), so the reason is seen at the click as well as
 on the card.
+*Clarification (2026-12-11, L3 Part B):* where the click navigates away, the panel is gone by the time the
+create returns (a refine opens its child's detail, which is keyed by the job id and remounts; New Job leaves for
+the detail or the Jobs list). There the creator passes the line on with the navigation and the screen the click
+lands on shows it once: a refine's child detail (`createdNotice` through `onOpenAndRun`), New Job's Create &
+Run detail, New Job's Create → the Jobs list's notice. The fan-outs that stay on their page (the DFT re-opt in
+Job detail, the Connectivity panel) show one line per Unrecorded child, named by its title, under their report.
+The note is shown on one line, cut at 200 characters.
 
 **`create_reopt_job` takes an `i64` index** (`jobs.rs:684`). A negative index gives Unrecorded ("conformer
 index `<i>` is not a 0-based index"). The v15 pair is still written as today.
@@ -379,6 +400,9 @@ The migration adds the schema only. **Both backfills run in one pass, `backfill_
   `reconcile_on_startup` (`lib.rs:73-77`), on the plain setup connection.
 - **It never fails setup.** It returns `()`. Any `Err` for one job, whether the canonical-format assertion or a
   DB read, is logged and counted, that job stays None, and the pass goes on.
+  *Clarification (2026-12-11, L3; L2 verifier LOW-3):* the pass returns a `BackfillReport` (its counts and
+  `completed`), not `()`. It still never fails: `completed` is false only when a part could not list its rows,
+  and it is what the marker below is set from.
 - **When it is marked done.** A settings key (`lineage_backfill`) is set only after a run that completed. It
   is wired in **L3** Part B, once the writers exist, so no re-opt or MCP job created between L2 and L3 can
   fall between the backfill and the writers.
@@ -466,6 +490,12 @@ that neither part reaches, stay **None** rather than a guess.
 - MCP never writes Unrecorded. A source that does not resolve is refused (R4), as ADR-027 decision 4 already
   says. D4 governs the UI's derived creates, which used to have no source check at all. It does not change
   MCP's refusal.
+  *Clarification (2026-12-11, L3; Anton's decision):* one case is Unrecorded, not refused. A source that passed
+  MCP's parse (so it resolved and the assembly's re-parse checked the input against it) but fails lineage's own
+  canonical check (§2) is written **Unrecorded** with the reason, and the job is created (D4). The stamp is
+  decided inside step A, after the charge, and must not fail (`mcp_source_stamp`). The case is unreachable for a
+  source `resolve_source` parsed (pinned by a test); it is a bug in our format, not a fact about the source. A
+  source that does not resolve is still refused (R4).
 - **ADR-027 amendment 1 (F2).** Decision 4's `job:<id>/scan:<k>` reads "scan frame k: `read_scan_geometries`,
   or for a 2D relaxed surface (a three-column `.dat`), `read_scan_surface` point `k+1`". Its classification
   is unchanged: `ScanFrame`, `converged: None`, so a Freq from it is PROPOSED.

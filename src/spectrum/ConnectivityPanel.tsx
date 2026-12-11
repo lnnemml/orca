@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { Job, ParsedResults, Pathway, Reaction, RemoteState } from "../types";
-import { buildConnectivityChildren } from "../scene/connectivity";
+import { buildConnectivityChildren, connectivityFrames, imaginaryModeOf } from "../scene/connectivity";
+import { createOptTsJob, unrecordedWarnings } from "../jobs/lineage";
+import { UnrecordedWarnings } from "../jobs/UnrecordedWarnings";
 import { reactantHint } from "../reactions/compare";
 import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker, useJobGroupId } from "../groups/useGroupPicker";
@@ -18,7 +20,6 @@ import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget, useRemoteRec
 import {
   connectivityVerdict,
   reactionCoordinateChanges,
-  modeDisplacements,
   DEFAULT_CONNECTIVITY_DELTA_ANGSTROM,
   type Geometry,
 } from "./mode";
@@ -78,8 +79,9 @@ export function ConnectivityPanel({
   const [delta, setDelta] = useState(DEFAULT_CONNECTIVITY_DELTA_ANGSTROM);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // What the last Verify did (a counted report, every draft named) or why Reset was refused.
-  const [message, setMessage] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
+  // What the last Verify did (a counted report, every draft named, and each child created without a
+  // recorded source — ADR-031 §4) or why Reset was refused.
+  const [message, setMessage] = useState<{ text: string; tone: "ok" | "warn"; unrecorded?: string[] } | null>(null);
   // ONE destination-group picker governs BOTH children (forward + backward): defaults to the
   // TS job's group (the source), overridable. Not the active sidebar group (unit 2b).
   const picker = useGroupPicker(useJobGroupId(tsJobId));
@@ -104,18 +106,10 @@ export function ConnectivityPanel({
   const [studyMsg, setStudyMsg] = useState<string | null>(null);
   const [studyError, setStudyError] = useState<string | null>(null);
 
-  // The imaginary mode vector — extracted ONCE from the parsed .hess (reused, never
-  // re-parsed): the single negative frequency's column of $normal_modes, flat 3N.
-  const imaginaryMode = useMemo(() => {
-    if (!f || f.imaginary_count !== 1) return null;
-    const imagIdx = f.frequencies_cm.findIndex((v) => v < 0);
-    if (imagIdx < 0) return null;
-    try {
-      return modeDisplacements(f.normal_modes, f.n_modes, imagIdx).flat();
-    } catch {
-      return null;
-    }
-  }, [f]);
+  // The imaginary mode — extracted ONCE from the parsed .hess (reused, never re-parsed): the single
+  // negative frequency's `.hess` column `imagIdx` and its flat 3N vector. `imagIdx` is the frame the
+  // children claim (ADR-031 §4).
+  const imaginaryMode = useMemo(() => imaginaryModeOf(f), [f]);
 
   // Poll the children until each is at rest (or gone); read results once a child is parsed.
   useEffect(() => {
@@ -188,13 +182,14 @@ export function ConnectivityPanel({
         return;
       }
       const tsGeometry: Geometry = results.final_geometry;
+      const frames = connectivityFrames(imaginaryMode.imagIdx, delta);
       // Reuse the GENERIC source-agnostic child-create path (create_optts_job): source = the TS
       // job, so both children join the TS's pathway. Nothing here is OptTS/scan-specific.
       const result = await runFanout(
         {
           readTarget: () => target,
           build: (mib) => {
-            const { forwardInput, backwardInput } = buildConnectivityChildren(ts.input_content, tsGeometry, imaginaryMode, delta, mib);
+            const { forwardInput, backwardInput } = buildConnectivityChildren(ts.input_content, tsGeometry, imaginaryMode.vector, delta, mib);
             return [forwardInput, backwardInput];
           },
           // Both ids are recorded right after the create, before any submit (o27.5, o27.14.4): a
@@ -207,9 +202,11 @@ export function ConnectivityPanel({
         {
           // ONE picker → BOTH children land in the one picked group (default = the TS's group).
           ...tauriFanoutDeps((id) => picker.assignPicked(id)),
+          // Child i claims frame i: forward `+δ`, backward `−δ` along `.hess` column `imagIdx`.
           create: (input, i) =>
-            invoke<Job>("create_optts_job", {
+            createOptTsJob({
               sourceJobId: tsJobId,
+              sourceFrame: frames[i],
               title: i === 0 ? `Connectivity → forward — ${tsJobTitle}` : `Connectivity ← backward — ${tsJobTitle}`,
               inputContent: input,
             }),
@@ -223,7 +220,11 @@ export function ConnectivityPanel({
         result.failure === null &&
         result.notCreated === 0 &&
         result.children.every((c) => c.kind === "submitted" && keepsGoing(c.submit.outcome));
-      setMessage({ text: `Connectivity check ${runsOnText(result.target)}: ${fanoutReport(result)}`, tone: clean ? "ok" : "warn" });
+      setMessage({
+        text: `Connectivity check ${runsOnText(result.target)}: ${fanoutReport(result)}`,
+        tone: clean ? "ok" : "warn",
+        unrecorded: unrecordedWarnings(result.children.map((c) => c.job)),
+      });
     } finally {
       setCreating(false);
     }
@@ -326,6 +327,7 @@ export function ConnectivityPanel({
           {message.text}
         </div>
       ) : null}
+      {message?.unrecorded ? <UnrecordedWarnings lines={message.unrecorded} /> : null}
       {error ? (
         <div className="banner err" style={{ marginTop: 6 }} data-testid="connectivity-error">
           Connectivity check: {error}

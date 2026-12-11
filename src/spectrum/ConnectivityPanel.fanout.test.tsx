@@ -190,3 +190,60 @@ describe("ConnectivityPanel — the children (o27.6, o27.12.1, o27.12.8, o27.14.
     expect(screen.getByRole("button", { name: /Verify connectivity/ })).toBeTruthy();
   });
 });
+
+describe("ConnectivityPanel — the children's source (ADR-031 §4)", () => {
+  // The imaginary mode at `.hess` column 3 (not 0, so the index is seen): with the identity modes its
+  // vector moves atom 1 (C) along x, so the forward child has C at x = 2 + δ, the backward at 2 − δ.
+  const AT3 = {
+    ...RESULTS,
+    frequencies: { imaginary_count: 1, frequencies_cm: [0, 0, 0, -500, 0, 0], normal_modes: IDENTITY6, n_modes: 6 },
+  } as unknown as ParsedResults; // a partial fixture: the panel reads only these fields
+
+  // CONTROLS: swap the signs in `connectivityFrames`, claim `k: 0`, or index the frames by the
+  // sibling's `i` → red.
+  it("sends child 0 the +δ frame with the forward input and child 1 the −δ frame with the backward input", async () => {
+    const t = fakeTauri({ ts: TS });
+    invokeMock.mockImplementation(t.impl);
+    render(<ConnectivityPanel tsJobId="ts" tsJobTitle="TS" results={AT3} sourceBackendId="p-uni" onOpenJob={() => {}} />);
+    await waitFor(() => expect(runOn().value).toBe("p-uni"));
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "0.4" } });
+    fireEvent.click(screen.getByRole("button", { name: /Verify connectivity/ }));
+    await waitFor(() => expect(t.of("create_optts_job")).toHaveLength(2));
+    const [fwd, bwd] = t.of("create_optts_job");
+    expect(fwd.sourceJobId).toBe("ts");
+    expect(fwd.sourceFrame).toEqual({ kind: "mode", k: 3, delta_ang: 0.4 });
+    expect(String(fwd.title)).toContain("forward");
+    expect(String(fwd.inputContent)).toMatch(/\nC +2\.40000000 +0\.00000000 +0\.00000000\n/);
+    expect(bwd.sourceFrame).toEqual({ kind: "mode", k: 3, delta_ang: -0.4 });
+    expect(String(bwd.title)).toContain("backward");
+    expect(String(bwd.inputContent)).toMatch(/\nC +1\.60000000 +0\.00000000 +0\.00000000\n/);
+  });
+
+  // CONTROL: drop `unrecorded:` from the panel's message → red.
+  it("says which child was created without a recorded source", async () => {
+    let n = 0;
+    const t = fakeTauri(
+      { ts: TS },
+      {
+        create_optts_job: (args) => {
+          n += 1;
+          return makeJob({
+            id: `child-${n}`,
+            title: String(args.title),
+            ...(n === 1
+              ? { source_ref: "job:ts/mode:0:+0.5", source_job_id: "ts" }
+              : { source_note: "source job `ts` did not end in success (`failed`)" }),
+          });
+        },
+      },
+    );
+    invokeMock.mockImplementation(t.impl);
+    render(panel());
+    await waitFor(() => expect(runOn().value).toBe("p-uni"));
+    fireEvent.click(screen.getByRole("button", { name: /Verify connectivity/ }));
+    await waitFor(() => expect(screen.getByTestId("connectivity-message").textContent).toContain("2 queued"));
+    expect(screen.getAllByTestId("unrecorded-warning").map((e) => e.textContent)).toEqual([
+      "“Connectivity ← backward — TS” створено без джерела: source job `ts` did not end in success (`failed`)",
+    ]);
+  });
+});

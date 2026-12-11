@@ -197,6 +197,27 @@ fn a_proposed_call_is_a_draft_with_its_reasons_and_no_step_b() {
     assert_eq!(w.emit.statuses(), vec![JobStatus::Draft]);
 }
 
+/// ADR-031 §9, through the whole call: a SUBMITTED and a PROPOSED job each record the source the model
+/// wrote (`job:opt`), with the source job's id, and no note.
+#[test]
+fn a_created_job_records_its_source() {
+    let w = World::new("cj-source", 2);
+    let step_b = Arc::new(FakeStepB::new(w.state.clone(), Hand::Over));
+    let submitted = run(&w, &step_b, w.args()).unwrap();
+    let proposed = run(&w, &step_b, CreateJobArgs { target: "dark".into(), ..w.args() }).unwrap();
+    assert_eq!((submitted.disposition, proposed.disposition), (Outcome::Submitted, Outcome::Proposed));
+    for id in [submitted.job_id.unwrap(), proposed.job_id.unwrap()] {
+        let stamp: (Option<String>, Option<String>, Option<String>) = w
+            .db
+            .conn
+            .query_row("SELECT source_ref, source_job_id, source_note FROM jobs WHERE id = ?1", [&id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(stamp, (Some("job:opt".into()), Some("opt".into()), None), "job {id}");
+    }
+}
+
 /// A REFUSED call writes its audit row and nothing else; no step B, no emit, no `set_by_app`.
 #[test]
 fn a_refused_call_creates_nothing_but_its_audit_row() {

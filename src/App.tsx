@@ -28,12 +28,22 @@ interface QueueInfo {
  *  tab button carries no seed: New Job shows the draft as it was left. */
 type Screen =
   | { kind: "new-job"; seed?: DraftSeed; seedId?: number }
-  | { kind: "jobs" }
+  /** `createdNotice`: New Job's Create landed here with a job created without a recorded source
+   *  (ADR-031 §4) — its one-line warning. */
+  | { kind: "jobs"; createdNotice?: string }
   | { kind: "molecules" }
   | { kind: "reactions" }
   | { kind: "manual" }
   | { kind: "settings" }
-  | { kind: "job-detail"; jobId: string; autoRun: boolean; runTarget: string | null; fanoutChild: boolean };
+  | {
+      kind: "job-detail";
+      jobId: string;
+      autoRun: boolean;
+      runTarget: string | null;
+      fanoutChild: boolean;
+      /** The warning of a job just created without a recorded source (ADR-031 §4), or null. */
+      createdNotice: string | null;
+    };
 
 const DOT_COLOR: Record<SidecarState, string> = {
   healthy: "var(--ok)",
@@ -96,10 +106,23 @@ function App() {
 
   // `runTarget` is where an `autoRun` submits (New Job's or a fan-out's "Run on" choice); null = this
   // machine. `fanoutChild`: a navigating refine's child (ADR-024 o27.12.2) — a refused server submit
-  // then says it was fitted for that server.
+  // then says it was fitted for that server. `createdNotice`: the create that opens the view came back
+  // without a recorded source (ADR-031 §4) — said once, on the view it lands on.
   const openDetail = useCallback(
-    (jobId: string, autoRun: boolean, runTarget: string | null = null, opts: { fanoutChild?: boolean } = {}) => {
-      setScreen({ kind: "job-detail", jobId, autoRun, runTarget, fanoutChild: opts.fanoutChild ?? false });
+    (
+      jobId: string,
+      autoRun: boolean,
+      runTarget: string | null = null,
+      opts: { fanoutChild?: boolean; createdNotice?: string | null } = {},
+    ) => {
+      setScreen({
+        kind: "job-detail",
+        jobId,
+        autoRun,
+        runTarget,
+        fanoutChild: opts.fanoutChild ?? false,
+        createdNotice: opts.createdNotice ?? null,
+      });
     },
     [],
   );
@@ -198,7 +221,7 @@ function App() {
 
       {screen.kind === "new-job" ? (
         <NewJobScreen
-          onCreatedDraft={() => setScreen({ kind: "jobs" })}
+          onCreatedDraft={(createdNotice) => setScreen({ kind: "jobs", createdNotice })}
           onOpenDetail={openDetail}
           seed={screen.seed}
           seedId={screen.seedId}
@@ -207,6 +230,7 @@ function App() {
       ) : screen.kind === "jobs" ? (
         <JobsScreen
           onOpenDetail={openDetail}
+          createdNotice={screen.createdNotice ?? null}
           queuePaused={queue.paused}
           selection={groupSelection}
           onSelectionChange={setGroupSelection}
@@ -233,11 +257,12 @@ function App() {
           autoRun={screen.autoRun}
           runTarget={screen.runTarget}
           fanoutChild={screen.fanoutChild}
+          createdNotice={screen.createdNotice}
           onBack={() => setScreen({ kind: "jobs" })}
           onIterate={(job) => seedNewJob({ kind: "iteration", job })}
           onUseConformer={(seed) => (seed ? seedNewJob(seed) : setScreen({ kind: "new-job" }))}
           onOpenJob={(id) => openDetail(id, false)}
-          onOpenAndRun={(id, target) => openDetail(id, true, target, { fanoutChild: true })}
+          onOpenAndRun={(id, target, createdNotice) => openDetail(id, true, target, { fanoutChild: true, createdNotice })}
         />
       )}
 

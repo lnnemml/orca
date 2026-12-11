@@ -168,3 +168,45 @@ describe("JobDetailScreen — a refine's child refused on a server (o27.12.2)", 
     expect(screen.queryByText(/fitted for/)).toBeNull();
   });
 });
+
+describe("JobDetailScreen — a child created without a recorded source (ADR-031 §4)", () => {
+  // CONTROL: drop `unrecorded:` from the re-opt message → the line is gone → red.
+  it("names each re-opt child the fan-out created as Unrecorded, one line each", async () => {
+    let n = 0;
+    const t = goatTauri({
+      create_reopt_job: (args) => {
+        n += 1;
+        const unrecorded = n === 2;
+        return makeJob({
+          id: `child-${n}`,
+          title: String(args.title),
+          source_ref: unrecorded ? null : `job:goat/goat:${String(args.sourceConformerIndex)}`,
+          source_job_id: unrecorded ? null : "goat",
+          source_note: unrecorded ? "atom 0 (C) lies 6.7e-2 Å from `job:goat/goat:1`" : null,
+        });
+      },
+    });
+    invokeMock.mockImplementation(t.impl);
+    render(detail());
+    await waitFor(() => expect(runOn().value).toBe("p-uni"));
+    fireEvent.click(screen.getByRole("button", { name: /Re-optimize top 3/ }));
+    await waitFor(() => expect(screen.getByTestId("reopt-message").textContent).toContain("3 queued"));
+    const lines = screen.getAllByTestId("unrecorded-warning").map((e) => e.textContent);
+    expect(lines).toEqual([`“${String(t.of("create_reopt_job")[1].title)}” створено без джерела: atom 0 (C) lies 6.7e-2 Å from \`job:goat/goat:1\``]);
+  });
+
+  // CONTROL: drop `<UnrecordedWarnings lines={[createdNotice]} />` from the detail → red.
+  it("shows the warning its create brought, and nothing without one", async () => {
+    const child = makeJob({ id: "child", title: "OptTS — scan", status: "draft", input_content: "! r2SCAN-3c OptTS\n* xyz 0 1\nN 0 0 0\n*\n" });
+    const t = fakeTauri({ child });
+    invokeMock.mockImplementation(t.impl);
+    render(detail({ jobId: "child", createdNotice: "створено без джерела: the input has no readable `* xyz` block" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("unrecorded-warning").textContent).toBe("створено без джерела: the input has no readable `* xyz` block"),
+    );
+    cleanup();
+    render(detail({ jobId: "child" }));
+    await waitFor(() => expect(screen.getByText("OptTS — scan")).toBeTruthy());
+    expect(screen.queryByTestId("unrecorded-warning")).toBeNull();
+  });
+});

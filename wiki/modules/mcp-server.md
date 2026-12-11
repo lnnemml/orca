@@ -53,7 +53,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `classify.rs` | `classify_mcp_job(&ClassifyInput) -> Disposition`; the input types and the typed reasons (below); `MAX_OPEN_PROPOSALS = 50`, `OPT_FAMILY`, `FREQ_TYPE`, `NEB_FAMILY` |
 | `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver; `check_same_atoms` → `AtomsMismatch`, the atom comparison shared with `lineage::stamp_for` (ADR-031) |
 | `grant.rs` | `create_grant_conn`, `revoke_grant_conn`, `get_grant_conn`, `active_grant_conn`, `grant_snapshot_conn -> Option<CurrentGrant { id, snapshot }>`, `in_flight_conn`; `Grant` (with `status_at(now)`), `NewGrant`; `target_text`/`target_of` (`"local"` or a profile id); `begin_immediate`, `now_utc_conn`, `check_utc_text`; `get_grant`'s time helpers `rfc3339_of_utc_text` (`YYYY-MM-DDTHH:MM:SSZ`), `epoch_seconds_of_utc_text`, `expires_in_s(expires_at, now, status)` (`None` unless `Active`) |
-| `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`; `McpReason { row, message }` and its constructors; `SUBMITTING` |
+| `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`; its insert writes the ADR-031 source stamp, "The geometry source" below), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`; `McpReason { row, message }` and its constructors; `SUBMITTING` |
 | `audit.rs` | the audit log: `append_audit_conn(conn, &AuditEntry)`, `audit_rows_conn -> Vec<AuditRow>` (test-only; a `reasons` that does not parse is its error), `bounded_reasons`, `AuditDisposition`; `CREATE_JOB`, `AUDIT_REASONS_MAX` (20), `REASON_MESSAGE_MAX_BYTES` (400) |
 | `audit_view.rs` | the audit view's reader: `list_audit_conn(conn, before_id, limit) -> AuditPage { rows, next_before_id }`, `audit_row_conn(conn, id) -> AuditRowView` (`NotFound` for an unknown id), `page_limit`, `read_reasons -> AuditReasons` (`Read { list }` / `Unreadable { raw, raw_clipped }`); `AuditRowView { id, at, tool, args, args_clipped, args_chars, disposition, reasons, job_id, grant_id }`; `AUDIT_PAGE_DEFAULT` (50), `AUDIT_PAGE_MAX` (200), `AUDIT_ARGS_PAGE_CHARS` (1,024), `AUDIT_REASONS_RAW_CHARS` (1,024). Tests in `audit_view_tests.rs` |
 | `claude_jobs.rs` | "Cancel Claude's jobs": `select_claude_jobs_conn -> ClaudeJobsSelection { to_cancel, submitting }` over the one statement `CLAUDE_JOBS_SQL`, `claude_jobs_summary_conn -> ClaudeJobsSummary { to_cancel, submitting }`, `selection_of_rows(Vec<SelectedRow>)` (the rule-#9 post-condition over the statement's rows), `cancel_claude_jobs(&DbState, cancel_one) -> ClaudeCancelReport { jobs, skipped_submitting }`; `ClaudeJobCancel { job_id, outcome }`, `ClaudeJobOutcome` (`Result`/`Error`). Tests in `claude_jobs_tests.rs` |
@@ -308,8 +308,25 @@ no MCP tool can create one.
 ## Steps A and C (`steps.rs`)
 
 Only `decide_conn` and the test-only `charge_and_insert_conn` write `origin = 'mcp'`. Each inserts
-through the app's own `commands::jobs::create_job_conn`, so an MCP job mints its index map like any
-job, and stamps the MCP columns in the same transaction.
+through the app's own job insert (`decide_conn` through `commands::jobs::create_job_with_source_conn`,
+the test-only one through `create_job_conn`), so an MCP job mints its index map like any job, and stamps
+the MCP columns in the same transaction.
+
+**The geometry source** (ADR-031 §5, §9). `decide_conn`'s insert writes the job's source stamp **in the
+INSERT itself** (schema v27; no later UPDATE): `lineage::mcp_source_stamp(&source.label)` — **Recorded**
+with the canonical form of the `source` the model wrote (`job:x/scan:007` is stored `job:x/scan:7`), and
+`source_job_id` the ref's job id (NULL for `molecule:` and `smiles:`). There is no second resolve: the
+check is the assembly's re-parse against the resolved atoms (count, elements, coordinates within 1e-6 Å,
+charge and multiplicity), and a source that does not resolve is refused (R4) before any job exists. The
+stamp is decided inside step A's transaction, before the charge, and **cannot fail**: a text the parser
+refuses or a ref whose canonical round-trip fails — both unreachable for a source `resolve_source`
+parsed, pinned by `the_mcp_stamp_is_the_canonical_form_of_the_parsed_source` — becomes Unrecorded with the
+reason rather than an error. **The deleted-source race:** the source is resolved before step A, outside the
+lock, so its job can be deleted in between; the insert writes `source_job_id` through `(SELECT id FROM
+jobs WHERE id = ?)` inside step A's transaction, so such a job is created and charged with the ref kept and
+a NULL id (the deleted-source state of ADR-031 §6), never a 787 that would refuse the create
+(`a_source_deleted_between_the_resolve_and_step_a_keeps_its_ref`, a real resolve and `delete_job_conn` in
+the `before_begin` seam). `get_job` / `list_jobs` do not return the stamp yet (ADR-031 L5).
 
 **The stored target** (schema v25; ADR-027 M4c amendment, item 2). A Claude job keeps the target it
 was assembled for in `jobs.mcp_target`: `local` or a server profile id, the `target_text` of the

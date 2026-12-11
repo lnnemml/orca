@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { JobStatus, ParsedResults } from "../types";
+import type { OpenAndRun } from "../jobs/fanout-refine";
 import { IrSpectrumPanel } from "../spectrum/IrSpectrumPanel";
 import { ConnectivityPanel } from "../spectrum/ConnectivityPanel";
 import { TrajectoryPlayer } from "../trajectory/TrajectoryPlayer";
@@ -50,7 +51,7 @@ export function ResultsCard({
   /** Open a job to look at it (connectivity's child badges) — never runs it (o27.12.1). */
   onOpenJob: (jobId: string) => void;
   /** Open a refine's new child with auto-run on `target` (o27.12.1). */
-  onOpenAndRun: (jobId: string, target: string | null) => void;
+  onOpenAndRun: OpenAndRun;
 }) {
   const [results, setResults] = useState<ParsedResults | null>(null);
 

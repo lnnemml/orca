@@ -24,8 +24,10 @@
 
 import { buildReoptInput } from "./reopt";
 import { methodSolvationKeywords } from "../reactions/compare";
-import { displaceAlongImaginaryMode, type Geometry } from "../spectrum/mode";
+import { displaceAlongImaginaryMode, modeDisplacements, type Geometry } from "../spectrum/mode";
 import type { Conformer } from "./ensemble";
+import type { SourceFrame } from "../jobs/lineage";
+import type { ParsedResults } from "../types";
 
 /** A displaced endpoint as a single-conformer seed for `buildReoptInput`. Energy/index
  * are immaterial here (the child re-optimizes the geometry); only `atoms` is used. */
@@ -81,4 +83,34 @@ export function buildConnectivityChildren(
   const build = (g: Geometry) =>
     buildReoptInput(tsInput, geometryToConformer(g), maxcoreMib, { method, freq: false });
   return { forwardInput: build(forward), backwardInput: build(backward) };
+}
+
+/**
+ * The located TS's imaginary mode, as the Connectivity panel takes it: exactly one imaginary
+ * frequency, `imagIdx = frequencies_cm.findIndex(v < 0)` — the `.hess` column (the translation and
+ * rotation zeros included) — and its flat 3N vector (`modeDisplacements(...).flat()`, never
+ * re-parsed). Null when there is not exactly one, or the matrix is refused.
+ */
+export function imaginaryModeOf(f: ParsedResults["frequencies"]): { imagIdx: number; vector: number[] } | null {
+  if (!f || f.imaginary_count !== 1) return null;
+  const imagIdx = f.frequencies_cm.findIndex((v) => v < 0);
+  if (imagIdx < 0) return null;
+  try {
+    return { imagIdx, vector: modeDisplacements(f.normal_modes, f.n_modes, imagIdx).flat() };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The frame each child claims (ADR-031 §4), in {@link buildConnectivityChildren}'s order: child 0
+ * (`forwardInput`, `+δ`, phase ¼) is `{mode, k: imagIdx, delta_ang: +δ}`, child 1 (`backwardInput`,
+ * `−δ`, phase ¾) is `{…, delta_ang: −δ}`. Rust recomputes each displacement from the TS job's own
+ * `final_geometry` and `.hess` column `imagIdx` and records the child only when its input matches.
+ */
+export function connectivityFrames(imagIdx: number, deltaAngstrom: number): [SourceFrame, SourceFrame] {
+  return [
+    { kind: "mode", k: imagIdx, delta_ang: deltaAngstrom },
+    { kind: "mode", k: imagIdx, delta_ang: -deltaAngstrom },
+  ];
 }

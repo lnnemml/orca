@@ -25,6 +25,7 @@ import { NebBandPanel } from "../reactions/NebBandPanel";
 import { ScanProfilePanel } from "../scan/ScanProfilePanel";
 import { fakeTauri, makeJob, UNI_FITTED } from "./fanout-test-fixtures";
 import type { Job, NebResults, ScanProfileJson } from "../types";
+import type { OpenAndRun } from "./fanout-refine";
 
 const SOURCE_INPUT = "! r2SCAN-3c Opt\n* xyz 0 1\nN 0 0 0\nC 0 0 1.8\n*\n";
 const SOURCE: Job = makeJob({ id: "src", title: "scan", status: "parsed", input_content: SOURCE_INPUT, backend_id: "p-uni" });
@@ -66,7 +67,7 @@ const SCAN: ScanProfileJson = {
 
 type Opened = [string, string | null][];
 
-const PANELS: Record<string, { render: (open: (id: string, t: string | null) => void) => ReactElement; trigger: () => Promise<HTMLElement> }> = {
+const PANELS: Record<string, { render: (open: OpenAndRun) => ReactElement; trigger: () => Promise<HTMLElement> }> = {
   "2D surface": {
     render: (open) => <ScanSurface2dPanel jobId="src" jobTitle="scan" sourceBackendId="p-uni" onOpenAndRun={open} />,
     trigger: () => screen.findByRole("button", { name: "node (0, 1)" }),
@@ -157,5 +158,57 @@ describe.each(Object.keys(PANELS))("%s refine (ADR-024 o27.4.3)", (name) => {
     expect(screen.getByText(/no job was created/)).toBeTruthy();
     expect(t.of("create_optts_job")).toEqual([]);
     expect(opened).toEqual([]);
+  });
+});
+
+/** The seed each panel takes and the frame it must claim for it (ADR-031 §4). Every seed's last
+ *  coordinate is distinct, so the built input shows which geometry was seeded. */
+const SENT: Record<string, { frame: unknown; seedZ: string }> = {
+  // node (0, 1) of the 2×2 → nodeRow 2 → geometries[1] = GEOM(1.6), frame k = row − 1 = 1.
+  "2D surface": { frame: { kind: "scan", k: 1 }, seedZ: "1.60000000" },
+  // The converged TS, `neb.ts_geometry` = GEOM(2.0).
+  "NEB band": { frame: { kind: "neb_ts" }, seedZ: "2.00000000" },
+  // tsIndex = the maximum, point 1 (−0.98) → geometries[1] = GEOM(2.0), frame k = tsIndex = 1.
+  "1D scan profile": { frame: { kind: "scan", k: 1 }, seedZ: "2.00000000" },
+};
+
+describe.each(Object.keys(PANELS))("%s refine — the child's source (ADR-031 §4)", (name) => {
+  const p = PANELS[name];
+
+  // CONTROLS: the 1D panel sends `k: tsIndex + 1` (the "point k+1" it shows), the 2D panel `k: row`,
+  // the NEB panel `{kind: "final"}`, or any panel seeds a neighbouring geometry → red.
+  it("sends the frame its seed came from, with that seed's input", async () => {
+    const t = tauri();
+    invokeMock.mockImplementation(t.impl);
+    render(p.render(() => {}));
+    await waitFor(() => expect(runOn().value).toBe("p-uni"));
+    fireEvent.click(await p.trigger());
+    await waitFor(() => expect(t.of("create_optts_job")).toHaveLength(1));
+    const sent = t.of("create_optts_job")[0];
+    expect(Object.keys(sent).sort()).toEqual(["inputContent", "sourceFrame", "sourceJobId", "title"]);
+    expect(sent.sourceJobId).toBe("src");
+    expect(sent.sourceFrame).toEqual(SENT[name].frame);
+    expect(String(sent.inputContent)).toMatch(new RegExp(`\\nC +0\\.00000000 +0\\.00000000 +${SENT[name].seedZ.replace(".", "\\.")}\\n`));
+  });
+
+  // CONTROL: drop the notice from `runOptTsRefine`'s open (`r.openAndRun(id, t)`) → red.
+  it("opens an Unrecorded child with its one-line warning, a Recorded one without", async () => {
+    const note = "atom 1 (C) lies 1.0e-1 Å from `job:src/scan:1`";
+    for (const [stamp, want] of [
+      [{ source_ref: null, source_job_id: null, source_note: note }, `створено без джерела: ${note}`],
+      [{ source_ref: "job:src/scan:1", source_job_id: "src", source_note: null }, null],
+    ] as const) {
+      const t = tauri({
+        create_optts_job: (args) => makeJob({ id: "child-1", title: String(args.title), ...stamp }),
+      });
+      invokeMock.mockReset();
+      invokeMock.mockImplementation(t.impl);
+      const opened: [string, string | null, string | null | undefined][] = [];
+      render(p.render((id, target, createdNotice) => opened.push([id, target, createdNotice])));
+      await waitFor(() => expect(runOn().value).toBe("p-uni"));
+      fireEvent.click(await p.trigger());
+      await waitFor(() => expect(opened).toEqual([["child-1", "p-uni", want]]));
+      cleanup();
+    }
   });
 });

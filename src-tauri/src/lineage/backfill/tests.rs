@@ -5,7 +5,10 @@
 
 use rusqlite::params;
 
-use super::{backfill_sources_conn, write_backfilled_stamp_conn, BackfillReport, McpCounts, ReoptCounts};
+use super::{
+    backfill_on_startup, backfill_on_startup_with, backfill_sources_conn, write_backfilled_stamp_conn, BackfillReport, McpCounts, ReoptCounts,
+    LINEAGE_BACKFILL_KEY,
+};
 use crate::lineage::tests::{copy_files, fixtures, frames, input_of, job, Geometry};
 use crate::lineage::{LineageRef, SourceStamp};
 use crate::mcp::audit::{append_audit_conn, AuditDisposition, AuditEntry, CREATE_JOB};
@@ -281,6 +284,141 @@ fn a_part_that_cannot_list_its_rows_leaves_the_run_incomplete() {
     assert!(!report.completed);
     assert_eq!(report.reopt.recorded, 1, "the re-opt part ran");
     assert_eq!(sources(&db, "c-match"), recorded("job:goat/goat:0", Some("goat")));
+}
+
+// ───────────────────────────── the startup gate (L3 Part B) ─────────────────────────────
+
+/// The marker as stored: `None` while unset.
+fn marker(db: &TestDb) -> Option<String> {
+    db.conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [LINEAGE_BACKFILL_KEY], |r| r.get(0))
+        .map(Some)
+        .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
+        .unwrap()
+}
+
+/// The startup gate (§7): the first start runs the pass and, the run having completed, sets the
+/// marker; the second start runs nothing — a re-opt child and an MCP job left unstamped after the
+/// first start stay None, which the pass itself would have stamped. NEGATIVE CONTROL
+/// (`ctl:startup_marker_gates`): drop the `Ok(()) => return None` arm in `backfill_on_startup` →
+/// the second start runs the pass and stamps both → red.
+#[test]
+fn the_marker_gates_a_second_start() {
+    let db = db_for_the_pass();
+    assert_eq!(marker(&db), None);
+    assert_eq!(backfill_on_startup(&db.conn), Some(FIRST_RUN), "the first start runs the pass");
+    assert_eq!(marker(&db).as_deref(), Some("completed"), "a completed run sets the marker");
+
+    // Rows the pass would stamp, made after the first start.
+    let members = frames(&db.dir.join("jobs/goat/input.finalensemble.xyz"));
+    reopt_child(&db, "c-late", "goat", 0, &members[0]);
+    mcp_job(&db, "m-late");
+    audit(&db, "m-late", Some(AuditDisposition::Proposed), &args_for("job:goat"));
+    let before = all_jobs(&db);
+    assert_eq!(backfill_on_startup(&db.conn), None, "[ctl:startup_marker_gates] the second start runs nothing");
+    assert_eq!(sources(&db, "c-late"), NONE, "[ctl:startup_marker_gates] c-late");
+    assert_eq!(sources(&db, "m-late"), NONE, "[ctl:startup_marker_gates] m-late");
+    assert_eq!(all_jobs(&db), before, "no column of any job changed");
+    // The pass itself would have stamped both: the gate, not the rows, is what stopped it.
+    assert_eq!(backfill_sources_conn(&db.conn).reopt.recorded, 1);
+    assert_eq!(sources(&db, "c-late"), recorded("job:goat/goat:0", Some("goat")));
+    assert_eq!(sources(&db, "m-late"), recorded("job:goat", Some("goat")));
+}
+
+/// A run that did not complete (the MCP part cannot list its rows) leaves the marker unset, so the
+/// next start runs the pass again — and once the run completes, the marker is set. The rows the
+/// incomplete run stamped stay stamped. NEGATIVE CONTROL (`ctl:startup_marker_only_completed`): set
+/// the marker whatever `report.completed` says → red at the first assertion on the marker.
+#[test]
+fn an_incomplete_run_leaves_the_marker_unset() {
+    let db = TestDb::new("backfill-startup-incomplete");
+    let members = goat_job(&db, "goat");
+    reopt_child(&db, "c-match", "goat", 0, &members[0]);
+    db.conn.execute_batch("ALTER TABLE mcp_audit RENAME TO mcp_audit_away;").unwrap();
+    let report = backfill_on_startup(&db.conn).expect("no marker: the pass runs");
+    assert!(!report.completed);
+    assert_eq!(marker(&db), None, "[ctl:startup_marker_only_completed] an incomplete run sets no marker");
+    assert_eq!(sources(&db, "c-match"), recorded("job:goat/goat:0", Some("goat")), "the part that ran wrote its stamp");
+
+    // The next start runs it again; now it completes and is marked.
+    db.conn.execute_batch("ALTER TABLE mcp_audit_away RENAME TO mcp_audit;").unwrap();
+    let report = backfill_on_startup(&db.conn).expect("still no marker: the pass runs again");
+    assert!(report.completed);
+    assert_eq!(report.reopt.recorded, 0, "the stamped child is not re-recorded");
+    assert_eq!(marker(&db).as_deref(), Some("completed"));
+    assert_eq!(backfill_on_startup(&db.conn), None);
+}
+
+/// L3 verifier MED: a panic inside the pass never reaches setup. The injected pass stamps one row (a
+/// real, committed write), opens a transaction, writes inside it and panics. The gate returns `None`
+/// without unwinding, the marker stays unset, the transaction is rolled back (its write is gone, the
+/// committed stamp stays), and the connection is usable — `app.manage`'s next step, and the next
+/// start, which runs the real pass to completion and marks it. NEGATIVE CONTROL
+/// (`ctl:startup_panic_contained`): call `pass(conn)` without `catch_unwind` → the panic escapes this
+/// test → red; drop the `ROLLBACK` → "[ctl:startup_panic_contained] the open transaction is rolled back".
+#[test]
+fn a_panic_in_the_pass_is_contained_and_leaves_the_db_usable() {
+    let db = TestDb::new("backfill-startup-panic");
+    let members = goat_job(&db, "goat");
+    reopt_child(&db, "c-match", "goat", 0, &members[0]);
+    reopt_child(&db, "c-txn", "goat", 1, &members[1]);
+    let got = backfill_on_startup_with(&db.conn, |conn| {
+        let stamp = SourceStamp::recorded(&LineageRef::parse_canonical("job:goat/goat:0").unwrap()).unwrap();
+        assert!(write_backfilled_stamp_conn(conn, "c-match", &stamp).unwrap());
+        conn.execute_batch("BEGIN").unwrap();
+        let inside = SourceStamp::recorded(&LineageRef::parse_canonical("job:goat/goat:1").unwrap()).unwrap();
+        assert!(write_backfilled_stamp_conn(conn, "c-txn", &inside).unwrap());
+        panic!("a parser panicked on a third-party file");
+    });
+    assert_eq!(got, None, "[ctl:startup_panic_contained] a panicked pass reports nothing");
+    assert_eq!(marker(&db), None, "[ctl:startup_panic_contained] a panicked pass sets no marker");
+    assert!(db.conn.is_autocommit(), "[ctl:startup_panic_contained] the open transaction is rolled back");
+    assert_eq!(sources(&db, "c-txn"), NONE, "[ctl:startup_panic_contained] the write inside it is gone");
+    assert_eq!(sources(&db, "c-match"), recorded("job:goat/goat:0", Some("goat")), "the committed stamp stays");
+    let ok: String = db.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(ok, "ok");
+
+    // The next start: the real pass runs, completes and is marked.
+    let report = backfill_on_startup(&db.conn).expect("no marker: the pass runs again");
+    assert!(report.completed);
+    assert_eq!(sources(&db, "c-txn"), recorded("job:goat/goat:1", Some("goat")));
+    assert_eq!(marker(&db).as_deref(), Some("completed"));
+}
+
+/// The startup gate on a copy of the real database, as the app runs it: `init_db` (the migration to
+/// the current schema) on a scratch directory holding the copy, then the gate twice — the first start
+/// runs and completes (the counts printed for the record), the second runs nothing and changes no job;
+/// FK and integrity checks pass. It writes the copy it is given. Run by hand:
+/// `ORCASTUDIO_DB_COPY_DIR=/scratch/dir cargo test real_db_copy_startup_gate -- --ignored --nocapture`
+/// with `/scratch/dir/orcastudio.db` a copy.
+#[test]
+#[ignore = "needs ORCASTUDIO_DB_COPY_DIR = a scratch dir holding a copy of a real orcastudio.db"]
+fn real_db_copy_startup_gate_runs_once() {
+    let Ok(dir) = std::env::var("ORCASTUDIO_DB_COPY_DIR") else {
+        panic!("set ORCASTUDIO_DB_COPY_DIR to a scratch dir holding a copy of orcastudio.db");
+    };
+    let dir = std::path::PathBuf::from(dir);
+    assert!(dir.join("orcastudio.db").is_file(), "no orcastudio.db in {}", dir.display());
+    let conn = crate::db::init_db(&dir).unwrap();
+    let marked = |conn: &rusqlite::Connection| -> Option<String> {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", [LINEAGE_BACKFILL_KEY], |r| r.get(0)).ok()
+    };
+    assert_eq!(marked(&conn), None, "use a copy the gate has not run on");
+    let first = backfill_on_startup(&conn).expect("the first start runs the pass");
+    eprintln!("first start: {first:?}");
+    assert!(first.completed, "the pass completes on the real database");
+    assert_eq!(marked(&conn).as_deref(), Some("completed"));
+    let snapshot = |conn: &rusqlite::Connection| -> Vec<(String, Option<String>, Option<String>, Option<String>)> {
+        let mut stmt = conn.prepare("SELECT id, source_ref, source_job_id, source_note FROM jobs ORDER BY rowid").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let after_first = snapshot(&conn);
+    assert_eq!(backfill_on_startup(&conn), None, "the second start runs nothing");
+    assert_eq!(snapshot(&conn), after_first);
+    let fk: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(fk, 0);
+    let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(ok, "ok");
 }
 
 /// The pass on a copy of a real v27 database (a migrated scratch copy; it writes the file it is

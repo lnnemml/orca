@@ -15,12 +15,9 @@ mod error;
 mod execution_backend;
 mod in_flight;
 // Geometry lineage (ADR-031): the ref grammar, `SourceStamp` and `stamp_for` (L1); the stamp's write
-// boundary `SourceStamp::columns`, used by `create_job_with_source_conn`, and the unwired startup
-// pass `backfill::backfill_sources_conn` (L2). The writers (`create_optts_job`, `create_reopt_job`,
-// `create_neb_job`, MCP step A) and the pass's wiring arrive in L3, so until then most of it is
-// exercised only by its own tests. Scoped allow so the build stays warning-clean without a faked
-// caller; removed when L3 wires the writers.
-#[allow(dead_code)]
+// boundary `SourceStamp::columns` and the startup pass `backfill::backfill_sources_conn` (L2); the
+// writers `create_optts_job`, `create_reopt_job`, `create_neb_job` and MCP step A, and the startup
+// pass wired below behind the `lineage_backfill` marker (L3).
 mod lineage;
 mod local_backend;
 mod manual;
@@ -82,6 +79,10 @@ pub fn run() {
             // Reconcile jobs left `running` by a previous crash/close before the
             // connection is handed to managed state.
             local_backend::reconcile_on_startup(&conn);
+            // Geometry lineage (ADR-031 §7): the one startup pass that stamps the re-opt children and
+            // MCP jobs created before the writers existed, behind the `lineage_backfill` marker (set
+            // only after a completed run). It never fails and never blocks setup: errors are logged.
+            lineage::backfill::backfill_on_startup(&conn);
             app.manage(DbState(Mutex::new(conn)));
 
             // --- MCP (ADR-027 M2a, M2b): the lifecycle over the managed DbState and the data dir

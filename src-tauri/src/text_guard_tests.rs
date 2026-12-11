@@ -114,7 +114,7 @@ fn forbidden(text: &str) -> Option<&'static str> {
     text.contains("Cancel sweeps again").then_some("Cancel sweeps again")
 }
 
-fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {

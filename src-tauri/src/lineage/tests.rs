@@ -218,7 +218,7 @@ pub(crate) fn job(db: &TestDb, id: &str, status: &str, input: &str, results: Opt
     dir
 }
 
-fn results(final_geometry: &Geometry, extra: Value) -> Value {
+pub(crate) fn results(final_geometry: &Geometry, extra: Value) -> Value {
     let mut v = json!({
         "parser_version": 1,
         "charges": [],
@@ -243,7 +243,7 @@ pub(crate) fn copy_files(from: &Path, to: &Path) {
 
 pub(crate) type Geometry = (Vec<String>, Vec<[f64; 3]>);
 
-fn first_frame(path: &Path) -> Geometry {
+pub(crate) fn first_frame(path: &Path) -> Geometry {
     XyzFile::from_path(path).unwrap().first_frame().unwrap()
 }
 
@@ -284,7 +284,7 @@ fn assert_unrecorded(s: &SourceStamp, needles: &[&str]) -> String {
 
 /// The real ethane C–C scan as a stored 1D scan job: its six point files, and its profile through
 /// the real reader (`RelaxScan::from_path` → `verify`), as `results.scan`.
-fn scan_1d_job(db: &TestDb, id: &str) -> PathBuf {
+pub(crate) fn scan_1d_job(db: &TestDb, id: &str) -> PathBuf {
     let src = fixtures().join("scan-ethane-cc");
     let input = std::fs::read_to_string(src.join("input.inp")).unwrap();
     let spec = crate::parse::relaxscan::parse_scan_spec(&input).unwrap();
@@ -408,7 +408,7 @@ fn a_goat_member_is_recorded_only_for_its_own_member() {
 }
 
 /// The reactant block of the real NEB input (`neb/input.inp`), as the reactant job's final geometry.
-fn neb_reactant() -> (String, Geometry) {
+pub(crate) fn neb_reactant() -> (String, Geometry) {
     let input = std::fs::read_to_string(fixtures().join("neb/input.inp")).unwrap();
     let block = crate::mcp::assemble::read_coordinate_block(&input).unwrap();
     let g = (block.rows.iter().map(|(e, _)| e.clone()).collect(), block.rows.iter().map(|(_, x)| *x).collect());
@@ -453,7 +453,7 @@ fn a_neb_reactant_ts_and_image_are_recorded_only_when_the_coordinates_match() {
 
 /// The saddle TS with Freq (19 atoms, one imaginary mode at `.hess` column 6, −33.66 cm⁻¹), stored as
 /// `results.rs` stores it: `final_geometry` and the verified `.hess` frequencies.
-fn saddle_job(db: &TestDb, id: &str, header: &str) -> (Geometry, crate::results::FrequenciesJson) {
+pub(crate) fn saddle_job(db: &TestDb, id: &str, header: &str) -> (Geometry, crate::results::FrequenciesJson) {
     use crate::mcp::tools::mode_tests::{saddle_frequencies, saddle_geometry};
     let g = saddle_geometry();
     let geom: Geometry = (g.elements.clone(), g.xyz_angstrom.clone());
@@ -466,7 +466,7 @@ fn saddle_job(db: &TestDb, id: &str, header: &str) -> (Geometry, crate::results:
 /// (`src/spectrum/mode.ts`): `x + (A / vmax) · sin(2π·phase) · v`, `vmax = maxAtomicNorm` (`Math.hypot`),
 /// with `v` read off the row-major matrix as `modeDisplacements` reads it. `displaceAlongImaginaryMode`
 /// calls it at phase 0.25 (forward) and 0.75 (backward). Independent of `lineage::mode_displaced`.
-fn ts_side_frame(base: &Geometry, f: &crate::results::FrequenciesJson, k: usize, amplitude: f64, phase: f64) -> Geometry {
+pub(crate) fn ts_side_frame(base: &Geometry, f: &crate::results::FrequenciesJson, k: usize, amplitude: f64, phase: f64) -> Geometry {
     let n = f.n_modes;
     let disp: Vec<[f64; 3]> = (0..base.0.len()).map(|a| [0, 1, 2].map(|c| f.normal_modes[(3 * a + c) * n + k])).collect();
     let vmax = disp.iter().map(|v| v[0].hypot(v[1]).hypot(v[2])).fold(0.0, f64::max);

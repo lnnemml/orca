@@ -12,9 +12,14 @@
 //! app code can charge or refund a job without its audit row.
 //!
 //! **Who writes `origin = 'mcp'`.** Only [`decide_conn`] (`create_job`'s step A: a PROPOSED or a
-//! charged job) and the test-only `charge_and_insert_conn`. Each inserts through the app's own
-//! `create_job_conn`, so an MCP job mints its index map like any job, then stamps the MCP columns in
-//! the same transaction.
+//! charged job) and the test-only `charge_and_insert_conn`. Each inserts through the app's own job
+//! insert (`create_job_with_source_conn`; the test-only one through `create_job_conn`), so an MCP job
+//! mints its index map like any job, then stamps the MCP columns in the same transaction.
+//!
+//! **The geometry source** (ADR-031 §9). [`decide_conn`]'s insert writes the job's source stamp in
+//! the INSERT itself: Recorded with the canonical form of the parsed `source` (no second resolve;
+//! the assembly's re-parse is the check). A source deleted since the resolve keeps the ref with a
+//! NULL `source_job_id` (§5).
 //!
 //! **The stored target** (schema v25; ADR-027 M4c amendment, item 2). The same two writers, and
 //! nothing else, store `jobs.mcp_target` ([`stamp_mcp_target`]): the `target_text` of the very
@@ -49,8 +54,11 @@ use super::grant::{
 use super::header::ParsedHeader;
 #[cfg(test)]
 use super::signature::MethodSignature;
-use crate::commands::jobs::{create_job_conn, get_job_conn};
+#[cfg(test)]
+use crate::commands::jobs::create_job_conn;
+use crate::commands::jobs::{create_job_with_source_conn, get_job_conn};
 use crate::error::AppError;
+use crate::lineage::{mcp_source_stamp, SourceStamp};
 use crate::models::job::{Job, JobOrigin, JobStatus};
 
 /// The only value `jobs.mcp_state` holds (the v24 CHECK).
@@ -382,8 +390,16 @@ pub(crate) fn decide_with(
     // transaction, from `input.target`: the value `create_job` fitted `%maxcore` for and the
     // classifier just judged (ADR-027 M4c amendment, item 2). The job is filed here too, and its
     // group checked before anything is charged (B7 amendment, item 10).
+    //
+    // The job's geometry source (ADR-031 §5, §9) rides in the same INSERT: Recorded with the
+    // canonical form of the `source` the model wrote (`ResolvedSource::label`), decided by
+    // `mcp_source_stamp`, which cannot fail. `create_job_with_source_conn` writes `source_job_id`
+    // only if that job still exists inside this transaction: a source deleted between the resolve
+    // (outside the lock) and here keeps its ref with a NULL id, never a 787 that would refuse the
+    // create. An insert happens only for a resolved source (R4 refuses the rest).
     let insert = |assembled: &Assembled| -> Result<Job, AppError> {
-        let job = create_job_conn(&tx, input.title, &assembled.input, None, None)?;
+        let stamp = input.source.as_ref().map_or(SourceStamp::None, |s| mcp_source_stamp(&s.label));
+        let job = create_job_with_source_conn(&tx, input.title, &assembled.input, None, None, &stamp)?;
         stamp_mcp_target(&tx, &job.id, input.target)?;
         if let Some(group) = input.group_id {
             tx.execute("UPDATE jobs SET group_id = ?1 WHERE id = ?2", params![group, job.id])?;

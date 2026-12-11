@@ -574,7 +574,9 @@ text's constraints, then replaces all coordinates.
   ("how many conformers to DFT re-optimise") reads. Count comes from the *file*, not the log summary
   (`goat.md`). Stage D unit D1 — see `log.md` [2026-08-08].
 - **"Re-optimize top-k at DFT"** (same panel, Stage D unit D2a) — fans out `k` queued DFT re-opt
-  children over the lowest-energy conformers (`buildReoptInput` → `create_reopt_job` → `submit_job`).
+  children over the lowest-energy conformers (`buildReoptInput` → `create_reopt_job` → `submit_job`);
+  each child claims `job:<goat>/goat:<index>` and one created without a recorded source gets a warn line
+  under the report.
   Controls: k (with the cumulative-% at k shown), method, an Opt+Freq/Opt-only mode toggle, and an SMD
   toggle+solvent. Each child inherits the source's charge/multiplicity (the anion footgun, rule #9);
   a mismatch aborts the whole fan-out before any job is created. Owner page:
@@ -1464,13 +1466,31 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
   `submitChild` and `get_job`.
 - **The refines** (`fanout-refine.ts`) — `runOptTsRefine` reads the target first, then the source job
   (`get_job`), then `runFanout` in `open` mode with `onOpenAndRun`; it returns null when the child was
-  opened, else the banner's text.
+  opened, else the banner's text. Each panel passes its seed **and the frame the seed is**
+  (`sourceFrame`, ADR-031 §4: scan profile `{scan, k: tsIndex}`, 2D node `{scan, k: row-1}` via
+  `surfaceNodeSeed`, NEB band `{neb_ts}`); the refine hands the frame to its `create` closure
+  (`createOptTsJob`), and opens the child with `OpenAndRun(id, target, createdNotice)` — the child's
+  one-line warning when Rust created it without a recorded source, else null. When the child is created
+  but not opened (its group or its open failed), the warning is appended to the report the panel shows.
 - **The panels.** Re-opt (`JobDetailScreen`) and connectivity (`ConnectivityPanel`) call `runFanout`
   directly (`submitEach` / `createAllThenSubmit`), read the target at the click, and show
   `fanoutReport` in their banners; connectivity persists `{ forwardId, backwardId, target }` through
   `onCreated`, polls each child's full row (NotFound → gone), labels it with `childLabel`, shows a
   `failed`/`lost` child's `error_message`, and refuses Reset by `resetRefusal`. The re-opt aggregate
-  gets the children's rows and records.
+  gets the children's rows and records. Both show one warn line per child created without a recorded
+  source under their report (`unrecordedWarnings` + `UnrecordedWarnings`).
+- **Geometry lineage at the create sites** (`jobs/lineage.ts`, ADR-031 §4) — `SourceFrame` mirrors Rust's
+  tagged enum (`{kind:"final"} | {kind:"scan",k} | {kind:"neb_image",k} | {kind:"neb_ts"} |
+  {kind:"mode",k,delta_ang}`; the shapes are the shared `src-tauri/tests/fixtures/lineage/source_frames.json`).
+  `createOptTsJob({ sourceJobId, sourceFrame, title, inputContent })` is the **only** caller of
+  `create_optts_job` (a source-scan test fails on any other string literal naming the command), so no site
+  can forget the required frame. `unrecordedWarning(job)` is "створено без джерела: <note>" for an
+  Unrecorded job (note on one line, cut at 200 characters), else null; `unrecordedWarnings(jobs)` names
+  each by its title. **Where it shows:** a navigating create passes it on with the navigation, because the
+  panel is gone when the create returns — `onOpenAndRun`'s third argument and New Job's `onOpenDetail(…,
+  { createdNotice })` → `JobDetailScreen`'s `createdNotice` (a warn banner under the submit notices); New
+  Job's `onCreatedDraft(createdNotice)` → the Jobs list's notice. App carries it in the `job-detail` /
+  `jobs` screen state.
 
 - **`resolveSourceTarget(options, backendId)`** (`remote.ts`, beside `resolveRunTarget`) — the
   preselect: the source job's `backend_id` while it is among `runTargetOptions` **and** enabled; else

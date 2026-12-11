@@ -5,7 +5,11 @@
 //! every write of them goes through [`SourceStamp::columns`] — the job insert
 //! (`commands::jobs::create_job_with_source_conn`) and the backfill writer
 //! ([`backfill::write_backfilled_stamp_conn`]). The startup pass [`backfill::backfill_sources_conn`]
-//! exists and is tested, and is **not wired** until L3; the derived-create writers are L3.
+//! runs at app start behind the `lineage_backfill` marker ([`backfill::backfill_on_startup`], wired
+//! in `lib.rs` between `init_db` and `app.manage`). The writers (L3) are the three
+//! derived-create commands — `create_optts_job` (its [`SourceFrame`]), `create_reopt_job`
+//! ([`reopt_claim`]) and `create_neb_job` (`job:<reactant>`, D3), each deciding its stamp with
+//! [`stamp_for`] — and MCP `create_job`'s step A ([`mcp_source_stamp`]).
 //!
 //! **The grammar (§2).** A lineage ref is MCP's [`SourceRef`] (`job:`, `/scan:`, `/neb:`, `/goat:`,
 //! `molecule:`, `smiles:`) or the lineage-only `job:<id>/mode:<k>:<±δ>` (F1). MCP's parser is not
@@ -117,6 +121,71 @@ impl LineageRef {
             },
         }
     }
+}
+
+/// Which frame of its source job an OptTS child was seeded from (ADR-031 §4): the argument
+/// `create_optts_job` requires (`source_frame`, invoke key `sourceFrame`). A tagged enum, never a
+/// free-text ref, so a caller cannot write an arbitrary string: Rust builds the claimed ref from the
+/// source job's id and this frame ([`SourceFrame::claim`]). Every index is 0-based, the index of the
+/// array the panel took its seed from:
+/// - `{"kind":"scan","k":k}` — scan point `k` (point file `k+1`), 1D or 2D (F2): the scan profile
+///   sends its `tsIndex`, the 2D surface `nodeRow − 1`;
+/// - `{"kind":"neb_ts"}` — the NEB job's converged TS (`neb.ts_geometry`); `{"kind":"neb_image","k":k}`
+///   — MEP image `k` (no v1 caller);
+/// - `{"kind":"mode","k":k,"delta_ang":δ}` — the TS job's final geometry displaced along `.hess`
+///   column `k` (the Connectivity panel's `imagIdx`), `+δ` forward (child 0), `−δ` backward (child 1);
+/// - `{"kind":"final"}` — the job's final geometry (no v1 caller).
+///
+/// Unknown fields are refused, so a misspelt `deltaAng` cannot silently become another frame.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceFrame {
+    // `Final` and `NebTs` are empty struct variants, not unit variants: serde applies
+    // `deny_unknown_fields` to a struct variant of an internally tagged enum but not to a unit one,
+    // so `{"kind":"final","k":3}` would otherwise read as `Final` (measured by the frame test).
+    Final {},
+    Scan { k: usize },
+    NebImage { k: usize },
+    NebTs {},
+    Mode { k: usize, delta_ang: f64 },
+}
+
+impl SourceFrame {
+    /// The ref this frame of job `source_job_id` claims.
+    pub fn claim(&self, source_job_id: &str) -> LineageRef {
+        use crate::mcp::resolve::NebFrame;
+        let id = source_job_id.to_string();
+        match *self {
+            SourceFrame::Final {} => LineageRef::Mcp(SourceRef::Job { id }),
+            SourceFrame::Scan { k } => LineageRef::Mcp(SourceRef::Scan { id, k }),
+            SourceFrame::NebImage { k } => LineageRef::Mcp(SourceRef::Neb { id, frame: NebFrame::Image(k) }),
+            SourceFrame::NebTs {} => LineageRef::Mcp(SourceRef::Neb { id, frame: NebFrame::Ts }),
+            SourceFrame::Mode { k, delta_ang } => LineageRef::Mode { id, k, delta_ang },
+        }
+    }
+}
+
+/// The ref a DFT re-opt child claims (§4): `job:<ensemble>/goat:<index>`. The index arrives as the
+/// v15 column's `i64`; a negative one is not a 0-based index, and `Err` says so (the create writes
+/// that as Unrecorded; the backfill counts it as unreadable).
+pub(crate) fn reopt_claim(ensemble_job_id: &str, index: i64) -> Result<LineageRef, String> {
+    let k = usize::try_from(index).map_err(|_| format!("conformer index `{index}` is not a 0-based index"))?;
+    Ok(LineageRef::Mcp(SourceRef::Goat { id: ensemble_job_id.to_string(), k }))
+}
+
+/// MCP `create_job`'s stamp (§9), decided in step A: Recorded with the canonical form of the
+/// `source` the model wrote. MCP runs no second resolve: the assembly's re-parse already checked the
+/// input's atoms against the resolved source (`assemble::verify`), and a source that did not resolve
+/// was refused (R4) before any job exists. **It never fails**, so nothing here can stop a charged
+/// job: a reference that does not parse, or a ref whose canonical round-trip fails (both unreachable
+/// for a source `resolve_source` parsed — pinned by a test), is Unrecorded with the reason.
+pub(crate) fn mcp_source_stamp(reference: &str) -> SourceStamp {
+    let parsed = match SourceRef::parse(reference) {
+        Ok(r) => LineageRef::Mcp(r),
+        Err(e) => return SourceStamp::unrecorded(format!("the source `{reference}` does not parse as a reference: {e}")),
+    };
+    SourceStamp::recorded(&parsed)
+        .unwrap_or_else(|e| SourceStamp::unrecorded(format!("the source `{reference}` could not be recorded: {e}")))
 }
 
 /// The longest stored `source_note`, in bytes (§1; the L2 CHECK holds the same bound).
@@ -346,3 +415,6 @@ pub(crate) mod backfill;
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod writer_tests;

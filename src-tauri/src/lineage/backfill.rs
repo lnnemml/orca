@@ -1,7 +1,7 @@
 //! The startup backfill of job sources (ADR-031 §7, F5): one pass, [`backfill_sources_conn`], over
-//! the jobs created before the writers existed. **Not wired yet**: L3 runs it between `init_db` and
-//! `app.manage`, behind the `lineage_backfill` settings key, once the writers exist — so no job made
-//! between L2 and L3 falls between the pass and the writers.
+//! the jobs created before the writers existed. `lib.rs` runs it at app start through
+//! [`backfill_on_startup`], between `init_db` and `app.manage`, on the setup connection, behind the
+//! `lineage_backfill` settings key: the pass runs until one run completes, and never again after.
 //!
 //! **No ref is ever stored unchecked** (D4, F5). The pass writes only **Recorded** stamps, only
 //! where all three columns are NULL, and only through [`write_backfilled_stamp_conn`]; everything
@@ -21,13 +21,80 @@
 //! **It never fails.** An `Err` for one job (the canonical-format assertion, a DB read or write) is
 //! logged to stderr with the job id and counted; the job stays None and the pass goes on. It returns
 //! its counts (one stderr line too); `completed` is false only when a part could not list its rows,
-//! and L3 sets the marker only after a completed run.
+//! and the marker is set only after a completed run.
 
 use rusqlite::{params, Connection};
 
-use super::{stamp_for_with_step, LineageRef, RefusedAt, SourceStamp};
+use super::{reopt_claim, stamp_for_with_step, LineageRef, RefusedAt, SourceStamp};
+use crate::commands::settings::set_setting_conn;
 use crate::error::AppError;
 use crate::mcp::resolve::SourceRef;
+
+/// The settings key that marks the startup pass done (§7). Set only after a run whose report says
+/// `completed`; any value means done.
+pub(crate) const LINEAGE_BACKFILL_KEY: &str = "lineage_backfill";
+
+/// The value [`backfill_on_startup`] writes under [`LINEAGE_BACKFILL_KEY`].
+const MARKER_DONE: &str = "completed";
+
+/// The startup pass behind its marker (§7), as `lib.rs` calls it on the setup connection:
+/// - the marker is set → nothing runs, `None`;
+/// - otherwise [`backfill_sources_conn`] runs once and its report is returned; the marker is set
+///   **only when the report says `completed`**, so a run that could not list a part's rows runs
+///   again at the next start (the pass is idempotent: a re-run only re-checks what is still None).
+///
+/// **It never fails and never blocks startup.** A marker that cannot be read is logged and the pass
+/// runs anyway (it is idempotent, so a spurious re-run costs only the file reads); a marker that
+/// cannot be written is logged and the next start runs the pass again. The pass itself writes only
+/// through [`write_backfilled_stamp_conn`].
+///
+/// **A panic is contained** (L3 verifier MED): the pass parses third-party files (GOAT ensembles,
+/// MCP audit args), and a panic escaping into Tauri's `setup` would abort every launch — and, the
+/// marker being set only after a completed run, every launch after it. The **whole pass** runs under
+/// `catch_unwind`, not each row: a panic ends the pass, is logged, leaves the marker unset and returns
+/// `None`, and setup goes on. Whole-pass rather than per-row because a run that panicked has not
+/// completed — it must not be marked done — and the rows stamped before the panic are each a checked
+/// Recorded write already committed (the pass opens no transaction), so stopping loses nothing the
+/// next start does not redo. Should the connection be left inside a transaction, it is rolled back,
+/// so `app.manage` gets a usable connection.
+pub(crate) fn backfill_on_startup(conn: &Connection) -> Option<BackfillReport> {
+    backfill_on_startup_with(conn, backfill_sources_conn)
+}
+
+/// [`backfill_on_startup`] with the pass injected — the seam the panic-containment test uses.
+fn backfill_on_startup_with(conn: &Connection, pass: impl FnOnce(&Connection) -> BackfillReport) -> Option<BackfillReport> {
+    let marked = conn.query_row("SELECT 1 FROM settings WHERE key = ?1", [LINEAGE_BACKFILL_KEY], |_| Ok(()));
+    match marked {
+        Ok(()) => return None,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {}
+        Err(e) => eprintln!("lineage backfill: the `{LINEAGE_BACKFILL_KEY}` marker could not be read ({e}); running the pass"),
+    }
+    let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(conn))) {
+        Ok(report) => report,
+        Err(payload) => {
+            let what = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a non-text panic".to_string());
+            eprintln!("lineage backfill: the pass panicked ({what}); the `{LINEAGE_BACKFILL_KEY}` marker is not set, startup goes on");
+            if !conn.is_autocommit() {
+                if let Err(e) = conn.execute_batch("ROLLBACK") {
+                    eprintln!("lineage backfill: the open transaction could not be rolled back: {e}");
+                }
+            }
+            return None;
+        }
+    };
+    if report.completed {
+        if let Err(e) = set_setting_conn(conn, LINEAGE_BACKFILL_KEY, MARKER_DONE) {
+            eprintln!("lineage backfill: the `{LINEAGE_BACKFILL_KEY}` marker could not be set ({e}); the pass runs again at the next start");
+        }
+    } else {
+        eprintln!("lineage backfill: the run did not complete; the `{LINEAGE_BACKFILL_KEY}` marker is not set, so it runs again at the next start");
+    }
+    Some(report)
+}
 
 /// What the re-opt part did, one count per child it looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,11 +233,11 @@ fn backfill_reopt(conn: &Connection, counts: &mut ReoptCounts) -> Result<(), App
                 continue;
             }
         };
-        let Ok(k) = usize::try_from(child.index) else {
+        // The claim a new create makes (`create_reopt_job`); a negative index is not one.
+        let Ok(claimed) = reopt_claim(&child.ensemble_id, child.index) else {
             counts.unreadable += 1;
             continue;
         };
-        let claimed = LineageRef::Mcp(SourceRef::Goat { id: child.ensemble_id.clone(), k });
         match stamp_for_with_step(conn, &claimed, &child.input) {
             Ok((stamp @ SourceStamp::Recorded { .. }, _)) => match write_backfilled_stamp_conn(conn, &child.id, &stamp) {
                 Ok(true) => counts.recorded += 1,

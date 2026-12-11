@@ -1,0 +1,17 @@
+{
+  "_comment": "ADR-031 §4: the JSON shapes of `SourceFrame`, the `sourceFrame` argument of `create_optts_job`. Read by both suites: Rust (`lineage/writer_tests.rs`, `the_shared_source_frame_shapes_read_and_write_back`) parses every `accepted` shape and writes it back identically, and refuses every `refused` one; TypeScript (`src/jobs/lineage.test.ts`) builds every kind of its `SourceFrame` type and gets exactly `accepted`. Hand-written; a shape changed on one side only goes red on that side.",
+  "accepted": [
+    { "kind": "final" },
+    { "kind": "scan", "k": 3 },
+    { "kind": "neb_image", "k": 2 },
+    { "kind": "neb_ts" },
+    { "kind": "mode", "k": 6, "delta_ang": -0.5 }
+  ],
+  "refused": [
+    { "kind": "mode", "k": 6, "deltaAng": 0.5 },
+    { "kind": "nebTs" },
+    { "kind": "final", "k": 3 },
+    { "kind": "scan" },
+    { "kind": "scan", "k": -1 }
+  ]
+}

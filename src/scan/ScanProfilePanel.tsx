@@ -12,7 +12,8 @@ import {
 } from "recharts";
 
 import type { ScanProfileJson, ScanGeometry, Job } from "../types";
-import { runOptTsRefine } from "../jobs/fanout-refine";
+import { runOptTsRefine, type OpenAndRun } from "../jobs/fanout-refine";
+import { createOptTsJob } from "../jobs/lineage";
 import { FanoutRunOn, tauriFanoutDeps, useFanoutTarget } from "../jobs/fanout-hooks";
 import {
   OptTSMethodPicker,
@@ -70,7 +71,7 @@ export function ScanProfilePanel({
   /** Where this scan ran: the refine's preselected "Run on" (ADR-024 o27.2). */
   sourceBackendId: string | null;
   /** Open the refined child with auto-run on `target` — the detail submits it (o27.4.3, o27.12.1). */
-  onOpenAndRun: (jobId: string, target: string | null) => void;
+  onOpenAndRun: OpenAndRun;
 }) {
   const points = scan.points;
   const unit = scan.coordinate_unit;
@@ -254,9 +255,13 @@ export function ScanProfilePanel({
                   sourceJobId: jobId,
                   title: `OptTS — ${jobTitle}`,
                   seed,
+                  // The seed is `geometries[tsIndex]`: scan point `tsIndex`, the same 0-based index
+                  // (shown as "point tsIndex+1"). ADR-031 §4.
+                  sourceFrame: { kind: "scan", k: tsIndex },
                   options: methodOverride,
                   getJob: (id) => invoke<Job>("get_job", { id }),
-                  create: (input) => invoke<Job>("create_optts_job", { sourceJobId: jobId, title: `OptTS — ${jobTitle}`, inputContent: input }),
+                  create: (input, sourceFrame) =>
+                    createOptTsJob({ sourceJobId: jobId, sourceFrame, title: `OptTS — ${jobTitle}`, inputContent: input }),
                   deps: tauriFanoutDeps((id) => picker.assignPicked(id)),
                   openAndRun: onOpenAndRun,
                 }),

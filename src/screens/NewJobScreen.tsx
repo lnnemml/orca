@@ -95,6 +95,7 @@ import type { Group, Job, Molecule, ParsedResults, ServerProfile, SidecarStatus 
 import { LAST_RUN_TARGET_SETTING, runTargetOptions } from "../jobs/remote";
 import { loadRunTarget, tauriBridge } from "../jobs/live-wiring";
 import { RunTargetSelect } from "../jobs/RunTargetSelect";
+import { unrecordedWarning } from "../jobs/lineage";
 import { GroupPicker } from "../groups/GroupPicker";
 import {
   formatGroupPath,
@@ -164,9 +165,17 @@ function constraintTypeLabel(
 
 interface NewJobScreenProps {
   /** A draft job was created; parent navigates to the Jobs list. */
-  onCreatedDraft: () => void;
-  /** Open a job's detail screen, optionally auto-running it on `runTarget` (null = this machine). */
-  onOpenDetail: (jobId: string, autoRun: boolean, runTarget?: string | null) => void;
+  /** After a Create: go to the Jobs list. `createdNotice` is the job's one-line warning when it was
+   *  created without a recorded source (ADR-031 §4: an edited NEB buffer); absent otherwise. */
+  onCreatedDraft: (createdNotice?: string) => void;
+  /** Open a job's detail screen, optionally auto-running it on `runTarget` (null = this machine);
+   *  `opts.createdNotice` as `onCreatedDraft`'s, shown on the detail. */
+  onOpenDetail: (
+    jobId: string,
+    autoRun: boolean,
+    runTarget?: string | null,
+    opts?: { createdNotice?: string | null },
+  ) => void;
   /** What the navigation brings into the draft — a library molecule ("Use"), a job to iterate
    * ("New iteration"), a conformer scene ("Use this conformer", the `new` branch) — with the id
    * that makes its consumption idempotent (ADR-026 items 6, 7). Absent on a tab return: the
@@ -1521,6 +1530,10 @@ export function NewJobScreen({
     // from: an edit, a reset or a seed during the await is kept, and said so.
     const clear = clearAfterCreate(start);
     if (!clear.cleared) setDraftNotice(clear.reason);
+    // A NEB job whose reactant block is not the reactant's final geometry (an edited buffer) is created
+    // without a recorded source (ADR-031 §4, D4): said on the screen the click lands on. Null for
+    // every other create (`create_job` claims no source).
+    const createdNotice = unrecordedWarning(job);
     try {
       // File the job in the picked destination before navigating (ADR-030 §2).
       const context: DestinationContext =
@@ -1531,7 +1544,8 @@ export function NewJobScreen({
       // names the job; a Create & Run stops here and does not run it.
       setError(
         `The job “${job.title}” was created, but moving it to the chosen group failed: ${String(e)}.` +
-          (run ? " It was NOT run — run it from the Jobs list." : ""),
+          (run ? " It was NOT run — run it from the Jobs list." : "") +
+          (createdNotice === null ? "" : ` (${createdNotice})`),
       );
       setCreating(false);
       return;
@@ -1543,8 +1557,10 @@ export function NewJobScreen({
       // Remember the choice of this Create & Run (ADR-024 o20.1; "" = Local) — here, whatever
       // the submit's outcome: a retry after an unreachable server keeps the choice.
       invoke("set_setting", { key: LAST_RUN_TARGET_SETTING, value: start.runTarget ?? "" }).catch(() => {});
-      onOpenDetail(job.id, true, start.runTarget);
-    } else onCreatedDraft();
+      if (createdNotice === null) onOpenDetail(job.id, true, start.runTarget);
+      else onOpenDetail(job.id, true, start.runTarget, { createdNotice });
+    } else if (createdNotice === null) onCreatedDraft();
+    else onCreatedDraft(createdNotice);
   };
 
   // "Find conformers" on one fragment: create + run a GOAT job. Its input is the

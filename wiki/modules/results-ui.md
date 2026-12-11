@@ -139,13 +139,17 @@ B1's `ParsedResults.scan` and **re-parses nothing** (ADR-012).
   ADR-020).** Next to the geometry-export button, a `Refine with OptTS (Stage E)` button is enabled
   **only on the approx-TS maximum AND when it renders** (`clamped === tsIndex && viewerState && "xyz"
   in viewerState`) — the scan maximum is the TS *guess* (a clean 1-D coordinate; `wiki/orca/optts.md`).
-  On click it reads **this scan job's own input** (`get_job`, not reconstructed) as the method/
-  solvation/charge context, seeds from the max point's geometry, calls `buildOptTSInput`
-  (`src/scene/optts.ts` — the generic engine, NOT scan-specific), `create_optts_job(sourceJobId=jobId,
-  …)`, `submit_job`, then navigates to the child via `onOpenJob` (prop-drilled App → JobDetailScreen →
-  ResultsCard → panel). A `buildOptTSInput` post-condition failure (wrong charge / Scan leak) surfaces
-  in a banner and **creates no job**. The engine is deliberately source-agnostic: E3's NEB entry point
-  will call the SAME `buildOptTSInput` / `create_optts_job` with a climbing-image seed.
+  On click the shared refine `runOptTsRefine` (`jobs/fanout-refine.ts`, ADR-024 o27.4.3) reads the
+  **Run on** target, then **this scan job's own input** (`get_job`, not reconstructed) as the method/
+  solvation/charge context, seeds from `geometries[tsIndex]`, builds with `buildOptTSInput`
+  (`src/scene/optts.ts` — the generic engine, NOT scan-specific), creates the child through the typed
+  `createOptTsJob` (`jobs/lineage.ts`, the only caller of `create_optts_job`) with the seed's frame
+  `{kind:"scan", k: tsIndex}` — the same 0-based index, shown as "point tsIndex+1" (ADR-031 §4) — and
+  opens it with auto-run via `onOpenAndRun(id, target, createdNotice)` (App → JobDetailScreen →
+  ResultsCard → panel); the child's detail submits it and, when Rust created it without a recorded
+  source, shows the one-line "створено без джерела: …" warning. A `buildOptTSInput` post-condition
+  failure (wrong charge / Scan leak) surfaces in a banner and **creates no job**. The NEB band and the
+  2D surface call the SAME refine with their own seed and frame.
   A `<GroupPicker>` beside the button (via `useGroupPicker`) sets the child's destination group,
   **defaulting to this scan job's group** (`useJobGroupId(jobId)`, NOT the active sidebar group;
   `assignPicked(child.id)` before submit — [groups-ui.md](groups-ui.md#the-derived-spawn-picker-usegrouppicker)).

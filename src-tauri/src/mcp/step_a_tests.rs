@@ -517,3 +517,71 @@ fn the_reconciliation_writes_an_outcome_row_for_each_row_it_touches() {
     );
     assert!(rows.iter().all(|r| r.args == RECONCILIATION_ARGS));
 }
+
+// --- ADR-031 L3: the job's geometry source, written by step A's insert (§5, §9) ----------------
+
+/// The job's stamp: `(source_ref, source_job_id, source_note)` as the returned job carries it, which
+/// must be what is stored.
+fn stamp_of(conn: &Connection, job: &crate::models::job::Job) -> (Option<String>, Option<String>, Option<String>) {
+    let stored = conn
+        .query_row("SELECT source_ref, source_job_id, source_note FROM jobs WHERE id = ?1", [&job.id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    let returned = (job.source_ref.clone(), job.source_job_id.clone(), job.source_note.clone());
+    assert_eq!(returned, stored, "the returned job carries the stored stamp");
+    returned
+}
+
+/// ADR-031 §9: step A records the source the model wrote, in canonical form, with `source_job_id` the
+/// source job's id — on a SUBMITTED and on a PROPOSED job — and writes it **in the INSERT** (§5): a
+/// temp trigger aborts any UPDATE of the three columns, so a stamp written after the insert would fail
+/// step A here. NEGATIVE CONTROL (`ctl:step_a_stamp`): insert through `create_job_conn` again (no
+/// stamp) → None → red.
+#[test]
+fn step_a_records_the_source_in_its_insert() {
+    let db = TestDb::new("decide-source");
+    grant(&db.conn, 5, 2);
+    db.job("opt", "parsed", None);
+    db.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER no_stamp_update BEFORE UPDATE OF source_ref, source_job_id, source_note ON jobs \
+             BEGIN SELECT RAISE(ABORT, 'the stamp is written by the INSERT'); END;",
+        )
+        .unwrap();
+    let want = (Some("job:opt".to_string()), Some("opt".to_string()), None);
+    let Decided::Charged { job, .. } = decide(&db.conn, &Case::submitted()).unwrap() else { panic!("not charged") };
+    assert_eq!(stamp_of(&db.conn, &job), want, "[ctl:step_a_stamp] SUBMITTED");
+    let Decided::Proposed { job, .. } = decide(&db.conn, &Case::proposed()).unwrap() else { panic!("not proposed") };
+    assert_eq!(stamp_of(&db.conn, &job), want, "[ctl:step_a_stamp] PROPOSED");
+}
+
+/// ADR-031 §5: MCP resolves its source **outside** the lock, so the source job can be deleted before
+/// step A. The real flow on a real source job: `resolve_db_conn` reads its atoms, the input is
+/// assembled from them, then the source is deleted (`delete_job_conn`, the one delete path) in the
+/// seam just before step A's `BEGIN IMMEDIATE`. Step A still charges and creates the job: the ref is
+/// kept and `source_job_id` is NULL (the deleted-source state of §6, reached early) — never a 787 that
+/// refuses a create. NEGATIVE CONTROL (`ctl:deleted_source`): write `?9` straight into
+/// `source_job_id` in `create_job_with_source_conn`'s INSERT (no `SELECT … WHERE s.id = ?9`) → the
+/// FK fails, step A errs → red.
+#[test]
+fn a_source_deleted_between_the_resolve_and_step_a_keeps_its_ref() {
+    use super::resolve::{resolve_db_conn, SourceRef};
+    let db = TestDb::new("decide-source-deleted");
+    let g = grant(&db.conn, 5, 2);
+    super::create_job_test_support::source_job(&db.conn, &db.dir, "opt", super::create_job_test_support::SOURCE_INPUT);
+    // The resolve, before step A (as `create_job::decide` runs it).
+    let source = resolve_db_conn(&db.conn, &SourceRef::Job { id: "opt".into() }, "job:opt");
+    let src = source.as_ref().expect("the source resolves");
+    assert_eq!(src.atoms.len(), 3);
+    let cm = *src.charge_mult.as_ref().unwrap();
+    let assembled = assemble(HEADER, 2000, &src.atoms, cm, "job:opt");
+    let case = Case { header: parse_header(HEADER), source, assembled, memory: MemoryVerdict::Fits };
+
+    let delete = || crate::commands::jobs::delete_job_conn(&db.conn, "opt").map(|_| ());
+    let decided = decide_with(&db.conn, case.input(), delete, fixed_clock).expect("[ctl:deleted_source] step A");
+    let Decided::Charged { job, .. } = decided else { panic!("not charged: {decided:?}") };
+    assert!(matches!(crate::commands::jobs::get_job_conn(&db.conn, "opt"), Err(AppError::NotFound(_))), "the source is gone");
+    assert_eq!(stamp_of(&db.conn, &job), (Some("job:opt".into()), None, None), "the ref is kept, the id is NULL");
+    assert_eq!(db.charged(&g.id), 1, "the job was charged");
+}

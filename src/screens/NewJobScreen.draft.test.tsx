@@ -745,6 +745,49 @@ describe("the remaining draft fields survive a tab switch", () => {
     expect(calls.some((c) => c.cmd === "create_job")).toBe(false);
   });
 
+  // ADR-031 §4: a NEB job created without a recorded source (an edited reactant block) says so on the
+  // screen the click lands on — the Jobs list after Create, the detail after Create & Run; a Recorded
+  // one says nothing (the calls keep their old arity). CONTROL: drop `createdNotice` from either call
+  // in `NewJobScreen.create()` → red.
+  it("an Unrecorded NEB create passes its one-line warning to the screen it lands on", async () => {
+    parsedJobs = [
+      { id: "r", title: "H2 short", status: "parsed", input_content: H2_INPUT } as Job,
+      { id: "p", title: "H2 long", status: "parsed", input_content: H2_INPUT } as Job,
+    ];
+    readResults = async (args) => (args.id === "r" ? h2(0.74) : h2(1.5));
+    const note = "atom 1 (H) lies 1.0e-3 Å from `job:r`";
+    const generate = async () => {
+      await mount();
+      openBuilder();
+      fireEvent.change(builderField("Job type"), { target: { value: "NEB-TS" } });
+      await flush();
+      fireEvent.change(nebSelects()[0], { target: { value: "r" } });
+      fireEvent.change(nebSelects()[1], { target: { value: "p" } });
+      fireEvent.click(screen.getByText("Generate NEB input"));
+      await flush();
+    };
+    createJob = async (args) => ({ id: "neb-1", title: String(args.title), source_ref: null, source_job_id: null, source_note: note }) as Job;
+    await generate();
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(onCreatedDraft).toHaveBeenCalledWith(`створено без джерела: ${note}`);
+    cleanup();
+
+    await generate();
+    fireEvent.click(screen.getByText("Create & Run"));
+    await flush();
+    expect(onOpenDetail).toHaveBeenCalledWith("neb-1", true, null, { createdNotice: `створено без джерела: ${note}` });
+    cleanup();
+
+    onOpenDetail.mockReset();
+    onCreatedDraft.mockReset();
+    createJob = async (args) => ({ id: "neb-2", title: String(args.title), source_ref: "job:r", source_job_id: "r", source_note: null }) as Job;
+    await generate();
+    fireEvent.click(screen.getByText("Create Job"));
+    await flush();
+    expect(onCreatedDraft).toHaveBeenCalledWith();
+  });
+
   it("a typed %maxcore (touched) and the nprocs text", async () => {
     const v = await mount();
     openBuilder();

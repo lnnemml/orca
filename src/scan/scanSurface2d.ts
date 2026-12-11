@@ -12,6 +12,8 @@
 //! export unit defended against. `nodeRow` is that map, pinned by a bite against the real
 //! 10×10 (`scanSurface2d.test.ts`).
 
+import type { SourceFrame } from "../jobs/lineage";
+
 export interface ScanSurface2d {
   /** Unique coordinate-1 values in first-seen (OUTER-loop) order. */
   axis1: number[];
@@ -99,4 +101,21 @@ export function parseScanSurface2d(datText: string): ScanSurface2d | null {
     energies,
     nodeRow: (i1, i2) => i1 * n2 + i2 + 1,
   };
+}
+
+/**
+ * The seed a clicked node `(i1, i2)` hands OptTS, and the frame it is (ADR-031 §4): `row =
+ * grid.nodeRow(i1, i2)` (1-based, the point file), `seed = geometries[row − 1]`, `sourceFrame = {scan,
+ * k: row − 1}` — the 0-based index of the same array, which Rust resolves to the same point file
+ * (`read_scan_surface`'s `geometries[NNN-1]` = `input.NNN.xyz`). `seed` is undefined when the node
+ * has no geometry (the panel's count assert gates that first).
+ */
+export function surfaceNodeSeed<G>(
+  grid: Pick<ScanSurface2d, "nodeRow">,
+  geometries: G[],
+  i1: number,
+  i2: number,
+): { row: number; seed: G | undefined; sourceFrame: SourceFrame } {
+  const row = grid.nodeRow(i1, i2);
+  return { row, seed: geometries[row - 1], sourceFrame: { kind: "scan", k: row - 1 } };
 }

@@ -17,7 +17,7 @@ use crate::error::AppError;
 use crate::commands::remote_jobs::SubmitResponse;
 use crate::execution_backend::{Backend, ExecutionBackend, JobHandle};
 use crate::in_flight::InFlight;
-use crate::lineage::SourceStamp;
+use crate::lineage::{SourceFrame, SourceStamp};
 use crate::models::job::{Job, JobStatus};
 
 // --- Connection-level helpers (testable) ------------------------------------
@@ -106,14 +106,24 @@ pub(crate) fn create_job_with_source_conn(
 /// command is ever called, so a wrong-charge child input never reaches the create
 /// boundary). What this Rust boundary adds is referential integrity: the caller
 /// (`create_reopt_job`) refuses when the source ensemble job is gone.
-fn create_reopt_job_conn(
+///
+/// **Its geometry source (ADR-031 §4)** is claimed as `job:<ensemble>/goat:<index>` and checked by
+/// [`stamp_for`](crate::lineage::stamp_for) against the child's own `* xyz` block; the stamp rides in
+/// the one INSERT. A member that does not resolve or does not match, or a negative index, gives an
+/// Unrecorded stamp with the reason, and the child is still created (D4). The v15 pair is written as
+/// before, whatever the stamp.
+pub(crate) fn create_reopt_job_conn(
     conn: &Connection,
     title: &str,
     input_content: &str,
     source_ensemble_job_id: &str,
     source_conformer_index: i64,
 ) -> Result<Job, AppError> {
-    let job = create_job_conn(conn, title, input_content, None, None)?;
+    let stamp = match crate::lineage::reopt_claim(source_ensemble_job_id, source_conformer_index) {
+        Ok(claimed) => crate::lineage::stamp_for(conn, &claimed, input_content)?,
+        Err(note) => SourceStamp::unrecorded(note),
+    };
+    let job = create_job_with_source_conn(conn, title, input_content, None, None, &stamp)?;
     conn.execute(
         "UPDATE jobs SET source_ensemble_job_id = ?1, source_conformer_index = ?2 WHERE id = ?3",
         params![source_ensemble_job_id, source_conformer_index, job.id],
@@ -146,25 +156,31 @@ fn create_reopt_job_conn(
 /// caller `submit_job`s it into the sequential queue), minting its OWN `index_map` from its OWN
 /// `! OptTS …` input like any job.
 ///
-/// **No lineage column** (unlike the re-opt fan-out): the TS↔source relationship is expressed by
-/// the **shared pathway** + the **`! OptTS` role** derived from the child's own input — nothing
-/// stored. If the source is attached to a pathway, the refined TS **joins that same pathway**
-/// (reusing [`attach_job_to_pathway_conn`] — one attach mechanism, no second path), so the
-/// reaction view groups the guess and its TS together.
+/// **Its geometry source (ADR-031 §4):** the caller names the frame it seeded from
+/// ([`SourceFrame`]: a scan point, the NEB TS, a mode displacement, …); Rust builds the claimed ref
+/// from `source_job_id` + that frame — never a free-text ref — and [`stamp_for`](crate::lineage::stamp_for)
+/// resolves it and compares it with the child's own `* xyz` block within 1e-6 Å. The stamp rides in
+/// the one INSERT. A frame that does not resolve or does not match gives an Unrecorded stamp with
+/// the reason, and the child is still created (D4). Besides the stamp, the TS↔source relationship is
+/// the **shared pathway**: if the source is attached to a pathway, the refined TS **joins that same
+/// pathway** (reusing [`attach_job_to_pathway_conn`] — one attach mechanism, no second path), so
+/// the reaction view groups the guess and its TS together.
 ///
 /// The (charge, multiplicity) and no-Scan/opt-leak post-conditions are enforced in the TS
 /// `buildOptTSInput` at the single construction point (it throws before this command is called),
 /// so a wrong-charge or Scan-leaking input never reaches this boundary. What this Rust boundary
 /// adds is referential integrity: it refuses (`NotFound`) when the source job is gone.
-fn create_optts_job_conn(
+pub(crate) fn create_optts_job_conn(
     conn: &Connection,
     title: &str,
     input_content: &str,
     source_job_id: &str,
+    source_frame: &SourceFrame,
 ) -> Result<Job, AppError> {
     // The source must exist (a clean NotFound instead of a dangling reference).
     let source = get_job_conn(conn, source_job_id)?;
-    let child = create_job_conn(conn, title, input_content, None, None)?;
+    let stamp = crate::lineage::stamp_for(conn, &source_frame.claim(source_job_id), input_content)?;
+    let child = create_job_with_source_conn(conn, title, input_content, None, None, &stamp)?;
     // The refined TS joins the SOURCE's pathway, if any — the same attach used everywhere.
     if let Some(pathway_id) = source.pathway_id {
         crate::commands::reactions::attach_job_to_pathway_conn(conn, &child.id, &pathway_id)?;
@@ -192,9 +208,16 @@ fn create_optts_job_conn(
 ///
 /// Both endpoints must exist (referential integrity → `NotFound`, no child created). The
 /// child joins the **reactant's** pathway (generic attach); its NEB role is derived from
-/// its own `! NEB-TS` input, no lineage column (like OptTS). Nothing here is NEB-specific
-/// beyond the aux file — the create path stays generic for reuse.
-fn create_neb_job_conn(
+/// its own `! NEB-TS` input. Nothing here is NEB-specific beyond the aux file — the create
+/// path stays generic for reuse.
+///
+/// **Its geometry source (ADR-031 §4, D3)** is the reactant only: `job:<reactant>`, checked by
+/// [`stamp_for`](crate::lineage::stamp_for) against the input's one inline `* xyz` block (the
+/// reactant; the product travels as the aux file) within 1e-6 Å. That block is the user-editable
+/// New Job buffer, so the comparison is what keeps the ref honest: an edited buffer gives an
+/// Unrecorded stamp with the reason, and the NEB job is still created (D4). The product's job is
+/// not recorded.
+pub(crate) fn create_neb_job_conn(
     conn: &Connection,
     title: &str,
     inp_content: &str,
@@ -205,7 +228,9 @@ fn create_neb_job_conn(
     // Both endpoints must exist (a clean NotFound instead of a dangling reference).
     let reactant = get_job_conn(conn, reactant_job_id)?;
     get_job_conn(conn, product_job_id)?;
-    let child = create_job_conn(conn, title, inp_content, None, None)?;
+    let claimed = SourceFrame::Final {}.claim(reactant_job_id);
+    let stamp = crate::lineage::stamp_for(conn, &claimed, inp_content)?;
+    let child = create_job_with_source_conn(conn, title, inp_content, None, None, &stamp)?;
     // The product end image travels as an aux file (rule #3: written into the isolated
     // dir at run, not here). BTreeMap → stable JSON key order.
     let aux = serde_json::json!({ "product.xyz": product_xyz_content }).to_string();
@@ -709,7 +734,8 @@ pub fn list_jobs(db: State<'_, DbState>) -> Result<Vec<Job>, AppError> {
 /// `buildReoptInput` before this call. Create-boundary post-condition (rule #9):
 /// the source ensemble job must still exist — otherwise `NotFound`, and no child
 /// is created (referential integrity; the jobs-survive rule works the other way —
-/// deleting the source would null this link, never cascade).
+/// deleting the source would null this link, never cascade). The returned `Job` carries the
+/// checked `job:<ensemble>/goat:<index>` stamp (ADR-031 §4).
 #[tauri::command]
 pub fn create_reopt_job(
     db: State<'_, DbState>,
@@ -733,24 +759,29 @@ pub fn create_reopt_job(
 /// Create ONE OptTS-refinement child of a TS guess (Phase 4.5 Stage E1a, ADR-020). The child is
 /// created as a `draft`; the caller then `submit_job`s it into the sequential queue.
 /// `input_content` is built + charge/Scan-checked by the TS `buildOptTSInput` before this call.
-/// **Source-agnostic:** `source_job_id` is any job (the scan is today's caller, NEB tomorrow).
-/// Create-boundary post-condition (rule #9): the source job must still exist — otherwise
-/// `NotFound`, and no child is created. If the source is on a pathway, the TS joins it.
+/// **Source-agnostic:** `source_job_id` is any job (a scan, a 2D surface, a NEB, a TS with Freq).
+/// `source_frame` (invoke key `sourceFrame`, **required**) names the frame of it the seed came from
+/// (ADR-031 §4); the returned `Job` carries the checked stamp (`source_ref`/`source_job_id`, or the
+/// `source_note` saying why it is unrecorded). Create-boundary post-condition (rule #9): the source
+/// job must still exist — otherwise `NotFound`, and no child is created. If the source is on a
+/// pathway, the TS joins it.
 #[tauri::command]
 pub fn create_optts_job(
     db: State<'_, DbState>,
     source_job_id: String,
+    source_frame: SourceFrame,
     title: String,
     input_content: String,
 ) -> Result<Job, AppError> {
     let conn = db.lock()?;
-    create_optts_job_conn(&conn, &title, &input_content, &source_job_id)
+    create_optts_job_conn(&conn, &title, &input_content, &source_job_id, &source_frame)
 }
 
 /// Create ONE NEB-TS child from a reactant + product pair (Phase 4.5 Stage E3a-1). The
 /// child is a `draft`; the caller then `submit_job`s it. `inp_content` (with the `%neb`
 /// block) and `product_xyz_content` are built + same-order/charge-checked by the frontend
-/// `buildNebInput` before this call. Both endpoint jobs must still exist (→ `NotFound`).
+/// `buildNebInput` before this call. Both endpoint jobs must still exist (→ `NotFound`). The
+/// returned `Job` carries the reactant stamp (ADR-031 D3).
 #[tauri::command]
 pub fn create_neb_job(
     db: State<'_, DbState>,
@@ -1604,8 +1635,8 @@ mod tests {
              %geom Calc_Hess true end\n* xyz 0 1\nN 0 0 0\nC 0 0 2.353\n*\n";
 
         // Source NOT on a pathway → the child is a plain draft, pathway_id NULL (the caller
-        // submits it to reach `queued`). No lineage column is stamped.
-        let child = create_optts_job_conn(&conn, "OptTS — Menshutkin", ts_input, &source.id).unwrap();
+        // submits it to reach `queued`). (Its source stamp is `lineage_writer_tests`' subject.)
+        let child = create_optts_job_conn(&conn, "OptTS — Menshutkin", ts_input, &source.id, &SourceFrame::Final {}).unwrap();
         assert_eq!(child.status, JobStatus::Draft);
         assert_eq!(child.pathway_id, None);
 
@@ -1624,7 +1655,7 @@ mod tests {
         conn.execute("UPDATE jobs SET pathway_id = 'pw1' WHERE id = ?1", params![source.id])
             .unwrap();
 
-        let ts2 = create_optts_job_conn(&conn, "OptTS #2", ts_input, &source.id).unwrap();
+        let ts2 = create_optts_job_conn(&conn, "OptTS #2", ts_input, &source.id, &SourceFrame::Final {}).unwrap();
         assert_eq!(
             ts2.pathway_id.as_deref(),
             Some("pw1"),
@@ -1634,7 +1665,7 @@ mod tests {
         // Generic-source referential integrity: a missing source is a clean NotFound, and creates
         // NOTHING (no dangling child).
         let before = list_jobs_conn(&conn).unwrap().len();
-        let err = create_optts_job_conn(&conn, "orphan", ts_input, "no-such-job").unwrap_err();
+        let err = create_optts_job_conn(&conn, "orphan", ts_input, "no-such-job", &SourceFrame::Final {}).unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)));
         assert_eq!(
             list_jobs_conn(&conn).unwrap().len(),
@@ -1710,7 +1741,7 @@ mod tests {
         put_in_group(&conn, "g1", "Menshutkin", &source.id);
 
         let ts_input = "! r2SCAN-3c OptTS Freq\n%geom Calc_Hess true end\n* xyz 0 1\nN 0 0 0\n*\n";
-        let child = create_optts_job_conn(&conn, "OptTS", ts_input, &source.id).unwrap();
+        let child = create_optts_job_conn(&conn, "OptTS", ts_input, &source.id, &SourceFrame::Final {}).unwrap();
         // BITE: without the inherit, child.group_id is NULL → this goes red.
         assert_eq!(
             child.group_id.as_deref(),
@@ -1786,7 +1817,7 @@ mod tests {
         assert_eq!(source.group_id, None);
 
         let ts_input = "! r2SCAN-3c OptTS Freq\n* xyz 0 1\nN 0 0 0\n*\n";
-        let child = create_optts_job_conn(&conn, "OptTS", ts_input, &source.id).unwrap();
+        let child = create_optts_job_conn(&conn, "OptTS", ts_input, &source.id, &SourceFrame::Final {}).unwrap();
         assert_eq!(
             child.group_id, None,
             "ungrouped source → ungrouped child (no invented group)"
@@ -1822,7 +1853,7 @@ mod tests {
             .unwrap();
 
         let ts_input = "! r2SCAN-3c OptTS Freq\n* xyz 0 1\nN 0 0 0\n*\n";
-        let child = create_optts_job_conn(&conn, "OptTS", ts_input, &source.id).unwrap();
+        let child = create_optts_job_conn(&conn, "OptTS", ts_input, &source.id, &SourceFrame::Final {}).unwrap();
         assert_eq!(child.pathway_id.as_deref(), Some("pw1"), "pathway attach preserved");
         assert_eq!(child.group_id.as_deref(), Some("g1"), "group inherited independently");
 

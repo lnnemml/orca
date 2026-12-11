@@ -36,6 +36,9 @@ interface JobsScreenProps {
    *  table and is offered as a suggestion by the destination pickers; it is never a default. */
   selection: GroupSelection;
   onSelectionChange: (sel: GroupSelection) => void;
+  /** New Job's Create landed here with a job created without a recorded source (ADR-031 §4): its
+   *  one-line warning, or null. */
+  createdNotice?: string | null;
 }
 
 export function JobsScreen({
@@ -43,6 +46,7 @@ export function JobsScreen({
   queuePaused,
   selection,
   onSelectionChange,
+  createdNotice = null,
 }: JobsScreenProps) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -54,8 +58,9 @@ export function JobsScreen({
   const projectRootId = useActiveProjectRootId();
   const projectNotice = useActiveProject((s) => s.notice);
   const [error, setError] = useState<string | null>(null);
-  // What the last Cancel / Retry cancel / Undo cancel answered, in words (ADR-024 o22.14.7).
-  const [notice, setNotice] = useState<string | null>(null);
+  // What the last Cancel / Retry cancel / Undo cancel answered, in words (ADR-024 o22.14.7); on
+  // arrival from New Job's Create, the created job's no-source warning (ADR-031 §4).
+  const [notice, setNotice] = useState<string | null>(createdNotice);
   // The rows whose cancel-family click is in flight (their buttons are disabled meanwhile).
   const [cancelling, setCancelling] = useState<ReadonlyMap<string, "cancel" | "undo">>(new Map());
   const [movingJobId, setMovingJobId] = useState<string | null>(null);

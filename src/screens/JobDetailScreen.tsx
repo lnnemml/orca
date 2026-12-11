@@ -26,6 +26,9 @@ import { CancelButtons } from "../jobs/CancelButtons";
 import { autoRunRefusal } from "../jobs/claude";
 import { fanoutChildRefusal, fanoutReport, keepsGoing, runFanout, submitChild } from "../jobs/fanout";
 import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget, useRemoteRecords } from "../jobs/fanout-hooks";
+import type { OpenAndRun } from "../jobs/fanout-refine";
+import { unrecordedWarnings } from "../jobs/lineage";
+import { UnrecordedWarnings } from "../jobs/UnrecordedWarnings";
 import { ClaudeBadge, DetailReasons } from "../jobs/ClaudeMarks";
 import { clickCancelFamily, openJobView, tauriBridge, trackRemoteStates, type RemoteStateTracker } from "../jobs/live-wiring";
 import {
@@ -87,11 +90,15 @@ interface JobDetailScreenProps {
   /** A navigating refine's child (ADR-024 o27.12.2): a refused **server** auto-run says the child was
    *  fitted for that server. Absent = an ordinary Create & Run. */
   fanoutChild?: boolean;
+  /** The one-line warning of a job just created without a recorded source (ADR-031 §4), from the
+   *  create that opened this view (a refine, New Job's Create & Run); null or absent otherwise. */
+  createdNotice?: string | null;
   /** Open another job's detail screen to look at it — never runs anything (ADR-024 o27.12.1). */
   onOpenJob: (jobId: string) => void;
   /** Open a refine's new child with auto-run on `target` (o27.12.1): `openDetail(id, true, target,
-   *  { fanoutChild: true })`. Required, so a refine can never leave an unsubmitted draft silently. */
-  onOpenAndRun: (jobId: string, target: string | null) => void;
+   *  { fanoutChild: true, createdNotice })`. Required, so a refine can never leave an unsubmitted draft
+   *  silently. */
+  onOpenAndRun: OpenAndRun;
 }
 
 export function JobDetailScreen({
@@ -99,6 +106,7 @@ export function JobDetailScreen({
   autoRun,
   runTarget,
   fanoutChild = false,
+  createdNotice = null,
   onBack,
   onIterate,
   onUseConformer,
@@ -160,7 +168,8 @@ export function JobDetailScreen({
   const [reoptSolvation, setReoptSolvation] = useState<"none" | "cpcm" | "smd">("none");
   const [reoptSolvent, setReoptSolvent] = useState("water");
   const [reoptBusy, setReoptBusy] = useState(false);
-  const [reoptMsg, setReoptMsg] = useState<{ text: string; tone: "ok" | "warn" | "err" } | null>(null);
+  // What the last re-opt fan-out did, and each child it created without a recorded source (ADR-031 §4).
+  const [reoptMsg, setReoptMsg] = useState<{ text: string; tone: "ok" | "warn" | "err"; unrecorded?: string[] } | null>(null);
   // D2b read side: the xTB-vs-DFT comparison over this GOAT job's re-opt children.
   // Derived at read time from `read_conformer_reoptimization` + the D1 ensemble;
   // never stored. `null` = no children yet (no fan-out launched).
@@ -399,6 +408,7 @@ export function JobDetailScreen({
         setReoptMsg({
           text: `DFT re-opt (${mode}) ${runsOnText(result.target)}: ${fanoutReport(result)}`,
           tone: clean ? "ok" : "warn",
+          unrecorded: unrecordedWarnings(result.children.map((c) => c.job)),
         });
         // Show the (provisional) aggregate at once — the new children appear as queued/running
         // and are surfaced as such, not weighted.
@@ -803,6 +813,7 @@ export function JobDetailScreen({
         </div>
       ) : null}
       <SubmitNoticeBanners notice={notice} memoryNotice={memoryNotice} />
+      <UnrecordedWarnings lines={[createdNotice]} />
       {remote ? <RemotePanel view={remote} busy={remoteBusy} onAction={runRemoteAction} cancelBusy={cancelBusy} onCancelAction={cancelFamily} /> : null}
       {/* A live remote job's error_message is the remote panel's text (the server's facts), not
           an error banner. */}
@@ -1034,6 +1045,7 @@ export function JobDetailScreen({
                 {reoptMsg.text}
               </div>
             ) : null}
+            {reoptMsg?.unrecorded ? <UnrecordedWarnings lines={reoptMsg.unrecorded} /> : null}
           </div>
 
           {/* Stage D unit D2b — DFT re-optimisation aggregate: xTB ranking vs DFT

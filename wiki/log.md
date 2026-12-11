@@ -16183,3 +16183,249 @@ Uncommitted; on top of U4 A1+A2 (verified PASS WITH FINDINGS at tree `2e3bcc1`).
   `modules/conformer-reoptimization.md` (the v15 pair is a claim; the checked stamp). `orcastudio-core.md` does not
   describe the touched code (the WASM crate is unchanged), so it is not edited.
 - **Next:** verifier CODE, then L3 (the writers, and the pass wired behind `lineage_backfill`).
+
+## [2026-12-11] milestone | ADR-031 L2 committed `cd94353` (schema v27)
+- Verifier CODE PASS WITH FINDINGS (4 LOW) at tree `cc799d1`; committed with the tree-hash binding. Backup before
+  the unit: `orcastudio.db.bak-2026-12-11-pre-l2`. The next `tauri dev` migrates Anton's DB to v27 (columns only;
+  the backfill runs once L3 wires it).
+- **Carried to L3** (LOW): (1) `SourceStamp::columns()`'s empty-note refusal has no test that bites; (2) ADR §1's
+  "a test pins that every insert path goes through it" — add the structural source-scan test when L3 adds the four
+  writers; (3) ADR §7 says the pass "returns `()`", the code returns `BackfillReport` (never fails; `completed`
+  feeds the marker) — amend the wording; (4) the L2 feat entry's vitest line: 140 files + 1 skipped, 2052 passed +
+  2 skipped. Plus L1's carry: a TS-generated mode-child fixture and Anton's chemistry gate before L3's live gate.
+- **Next:** L3 — the writers (Rust Part A, TS Part B, the startup pass wired behind `lineage_backfill`), live gate.
+
+## [2026-12-11] feat | ADR-031 L3 Part A — the writers stamp their source
+Uncommitted; on top of `cd94353` (L2) and the L2 milestone docs. Rust only; TS untouched (Part B).
+- **Main risk addressed: a wrong source must never be Recorded.** Each Recorded test reads its seed through
+  the same Rust reader the panel's command calls and passes the frame ADR §4 names for that panel, so an
+  off-by-one between the panel's seed and the frame Rust resolves fails a test, not the chemistry.
+- **What landed.**
+  - `lineage.rs`: `SourceFrame` (tagged serde enum, `deny_unknown_fields`; `Final {}` / `NebTs {}` are empty
+    struct variants because serde does not apply `deny_unknown_fields` to a unit variant of an internally
+    tagged enum — measured by the frame test, ADR §4 clarified), `SourceFrame::claim`, `reopt_claim` (negative
+    index → `Err`, now shared with the backfill), `mcp_source_stamp` (never fails).
+  - `commands/jobs.rs`: `create_optts_job` **requires `source_frame`** (invoke key `sourceFrame`);
+    `create_optts_job_conn`, `create_reopt_job_conn` and `create_neb_job_conn` (`job:<reactant>`, D3) decide
+    their stamp with `stamp_for` on the held connection and write it through `create_job_with_source_conn`'s
+    one INSERT. Their FK-pair, aux-file, pathway and group UPDATEs are unchanged. A source that does not
+    resolve or does not match is Unrecorded and the job is still created (D4).
+  - `mcp/steps.rs`: step A's insert goes through `create_job_with_source_conn` with
+    `mcp_source_stamp(&source.label)`. The stamp is decided inside step A's transaction, before the charge,
+    and cannot fail. A source deleted between the resolve and step A keeps its ref with a NULL id.
+  - `lib.rs`: the `dead_code` allow moved from the whole `lineage` module to `lineage::backfill` (the only
+    part still uncalled until Part B wires the pass); the build stays warning-clean.
+- **Tests (16 new; every Recorded case also has an Unrecorded control on the same fixture).**
+  - `lineage/writer_tests.rs:105` scan profile (real `scan-ethane-cc`; seed `read_scan_geometries[tsIndex]`,
+    `tsIndex = maxIndex` = 5) → `job:scan1d/scan:5`; controls `scan:<k+1>` and the next point's seed.
+  - `:142` 2D node (real Diels-Alder `.dat`, synthesized point files; seed `read_scan_surface.geometries[row-1]`,
+    rows 1/2/46/99/100) → `scan:<row-1>`; control `scan:<row>`.
+  - `:180` NEB band (real Menshutkin `_NEB-TS_converged.xyz` as `neb.ts_geometry`) → `job:neb/neb:ts`; control
+    `{final}`.
+  - `:199` Connectivity (real saddle with Freq; `imagIdx = frequencies_cm.findIndex(v<0)` asserted = `.hess`
+    column 6; phase ¼ child 0 / ¾ child 1) → `job:ts/mode:6:+0.5` / `-0.5` and `+0.35` / `-0.35`; controls:
+    the signs swapped between the children, `k+1`, δ × 1.001, δ = 0.
+  - `:238` the frames with no v1 caller: `{neb_image, k:4}` on the real HCN MEP band (control: image 5) and
+    `{final}` (control: another geometry).
+  - `:262` D4: a failed source, an `* xyzfile` input → Unrecorded and created; a missing source is still
+    `NotFound`.
+  - `:283` `SourceFrame` JSON shapes (camelCase `deltaAng`, an unknown kind, an extra field, a negative `k` are
+    refused).
+  - `:319` re-opt (real `goat/c6a2c1b4` through `read_ensemble_text`) → `job:goat/goat:0|1` with the v15 pair;
+    controls member ± 1, index 2, index −1 (Unrecorded, the v15 pair still written).
+  - `:355` NEB from New Job (the real Menshutkin NEB-TS input, one inline block) → `job:react`; controls an
+    edited buffer (atom 9 moved 1e-3 Å: "atom 9 (I) lies 1.0e-3 Å from `job:react`"), the product's geometry
+    in the buffer, `* xyzfile`; aux file, pathway and group are written as before.
+  - `:402` the MCP stamp's canonical form (`scan:007` → `scan:7`, `molecule:`/`smiles:` without an id).
+  - `:443` L2 LOW-1, an empty note refused at `columns()` and at the insert; `:488` / `:526` L2 LOW-2, the
+    structural scan of the stamp writes and its matcher.
+  - `mcp/step_a_tests.rs:542` step A writes the stamp in its INSERT (a temp trigger aborts any UPDATE of the
+    columns), SUBMITTED and PROPOSED; `:568` the deleted-between-resolve-and-step-A race (a real
+    `resolve_db_conn`, `delete_job_conn` in the `before_begin` seam): charged, `("job:opt", NULL, NULL)`;
+    `mcp/create_job_tests.rs:203` the whole `run_create_job` records `job:opt` with id `opt`.
+- **Negative controls** (each mutation applied, the named test red, then restored and confirmed
+  byte-identical by sha256):
+  - `ctl:empty_note`: drop `note.is_empty() ||` → `[ctl:empty_note] columns()`.
+  - `ctl:stray_write`: an `UPDATE jobs SET source_ref = ?1` in `commands/groups.rs` → `[ctl:stray_write] the
+    writes of the stamp columns` (4 ≠ 3).
+  - `ctl:deleted_source`: `?9` straight into `source_job_id` → `[ctl:deleted_source] step A: … extended_code:
+    787 … FOREIGN KEY constraint failed`.
+  - `ctl:step_a_stamp`: step A inserts `SourceStamp::None` → `[ctl:step_a_stamp] SUBMITTED`, and
+    `a_created_job_records_its_source` red.
+  - `ctl:frame_unit`: `Final` back to a unit variant → `{"kind":"final","k":3} must be refused`.
+  - `ctl:scan_frame_off_by_one`: `Scan { k }` claims `k + 1` → 2D "atom 3 (C) lies 2.2e-1 Å from
+    `job:surf/scan:1`", 1D "`job:scan1d/scan:6` does not resolve".
+  - `ctl:mode_sign`: the mode claim negates δ → "atom 0 (C) lies 2.8e-1 Å from `job:ts/mode:6:-0.5`".
+  - `ctl:neb_claims_product`: claim the product → "atom 9 (I) lies 1.5e0 Å from `job:prod`".
+  - `ctl:reopt_k`: `reopt_claim` claims `k + 1` → the writer test ("atom 0 (C) lies 6.7e-2 Å from
+    `job:goat/goat:1`") **and** three backfill tests red (the backfill now goes through `reopt_claim`).
+  - `ctl:optts_unstamped`: `create_optts_job_conn` inserts through `create_job_conn` → 6 writer tests red,
+    `(None, None, None)`.
+- **The NEB first-block question (L1 verifier note).** `compare_with_input` judges only the first `* xyz` block.
+  `buildNebInput` emits exactly one inline block, the reactant: `%neb` goes before it, and the product travels
+  as `product.xyz` (`NEB_End_XYZFile`). So the first block is the whole of what D3 claims; the test asserts the
+  real input has one opener. It does not matter for v1.
+- **Counts.** `cargo test --lib` 1759 passed, 0 failed, 35 ignored (L2: 1743 + 16); `cargo check` and
+  `cargo check --tests` warning-clean; `npx tsc --noEmit` clean; `npx vitest run` 141 files, 2054 passed
+  (TS unchanged).
+- **Correction to the L2 feat entry (L2 LOW-4):** its vitest line should read 140 files + 1 skipped, 2052 passed
+  + 2 skipped (the verifier's run). This unit's run on the laptop shows 141 files and 2054 passed with nothing
+  skipped. The skip depends on the environment, so the counts are recorded as measured.
+- **ADR-031:** §7 clarified (dated: the pass returns `BackfillReport`, never fails, `completed` feeds the marker;
+  L2 LOW-3); §4 clarified (dated: `Final {}` / `NebTs {}`).
+- **Broken until Part B (runtime only, tsc is clean).** The four raw `invoke("create_optts_job", …)` sites send no
+  `sourceFrame`, so Tauri refuses the call and no child is created: `ScanProfilePanel.tsx:259`,
+  `ScanSurface2dPanel.tsx:148`, `NebBandPanel.tsx:614`, `ConnectivityPanel.tsx:211`. `create_reopt_job` and
+  `create_neb_job` keep their signatures.
+- **Wiki:** `modules/tauri-core.md` (the writers' claims; the child-create commands' stamp; the three known
+  writes; the narrowed allow), `modules/mcp-server.md` (step A's geometry source and the race),
+  `modules/conformer-reoptimization.md` (`create_reopt_job` stamps at create). `reactions-ui.md`,
+  `results-ui.md` and `frontend.md` describe the TS call sites, so they change with Part B.
+- **Next:** verifier CODE, then Part B: the typed `createOptTsJob` wrapper and the no-raw-invoke test, the four
+  call sites passing their frame, `runOptTsRefine` passing it through, the Unrecorded warning line at each
+  derived-create site, and the startup pass wired between `init_db` and `app.manage` behind
+  `lineage_backfill`. Then Anton's chemistry gate (the Connectivity children) and the live gate. The L1 carry
+  "a TS-generated mode-child fixture" is not done here (it needs a TS-side test), so it rides with Part B.
+
+## [2026-12-11] feat | ADR-031 L3 Part B — the panels pass their frame, the Unrecorded warning, the startup pass
+Uncommitted; on top of L3 Part A (verified PASS WITH FINDINGS at tree `fb060d8`; Anton greenlit Part B).
+- **Main risk addressed: the frame each panel sends is the frame its seed came from.** Each site names the frame
+  next to the seed, and a component test asserts the exact `sourceFrame` sent together with the seed's coordinates
+  in the built input (`refine-panels.fanout.test.tsx`, `ConnectivityPanel.fanout.test.tsx`).
+- **What landed (TS).**
+  - `src/jobs/lineage.ts`: `SourceFrame` (mirrors Rust's tagged enum: snake_case kinds, `k`, `delta_ang`),
+    `createOptTsJob({ sourceJobId, sourceFrame, title, inputContent })` — the **only** caller of
+    `create_optts_job` — and `unrecordedWarning(job)` / `unrecordedWarnings(jobs)` ("створено без джерела:
+    <note>", one line, cut at 200 characters); `UnrecordedWarnings.tsx` renders them as warn banners.
+  - The four OptTS sites now work again (Part A had made `sourceFrame` required): scan profile `{scan, k:
+    tsIndex}` (seed `geometries[tsIndex]`); 2D node through the new `surfaceNodeSeed(grid, geometries, i1, i2)`
+    (`row = nodeRow`, seed `geometries[row-1]`, frame `{scan, k: row-1}`); NEB band `{neb_ts}`; Connectivity
+    `connectivityFrames(imagIdx, δ)` → child 0 `{mode, k: imagIdx, delta_ang: +δ}`, child 1 `-δ`, with
+    `imaginaryModeOf(f)` (`scene/connectivity.ts`) keeping `imagIdx` next to the vector the panel already took.
+    `runOptTsRefine` takes `sourceFrame` and passes it to `create(input, sourceFrame)`.
+  - **The warning, where the click lands.** A navigating create's panel is gone when the create returns (the
+    detail is keyed by job id and remounts; New Job leaves), so the line travels with the navigation:
+    `OpenAndRun(id, target, createdNotice)` from `runOptTsRefine` → App → `JobDetailScreen`'s `createdNotice`;
+    New Job's Create & Run → `onOpenDetail(…, { createdNotice })` (only when there is one, so the existing
+    calls keep their arity); New Job's Create → `onCreatedDraft(createdNotice)` → the Jobs list's notice. The
+    fan-outs that stay on their page (DFT re-opt in Job detail, Connectivity) show one line per Unrecorded child,
+    named by its title. ADR §4 clarified (dated) to say so.
+- **What landed (Rust).** `lineage::backfill::backfill_on_startup(conn) -> Option<BackfillReport>`, called in
+  `lib.rs` between `reconcile_on_startup` and `app.manage`: with the `lineage_backfill` key set it runs nothing;
+  otherwise it runs `backfill_sources_conn` once and sets the key (`completed`) only when the report says
+  `completed`. It never fails: an unreadable marker is logged and the pass runs (idempotent), an unwritable one
+  is logged. The `#[allow(dead_code)]` on `lineage::backfill` is gone; the build is warning-clean.
+- **The TS↔Rust mode-child fixture (L1 LOW-4 carry).** Shape: Rust writes `tests/fixtures/lineage/saddle_ts.json`
+  (the saddle TS input, `final_geometry` and frequencies from the verified `.hess` reader) and checks it byte for
+  byte; the vitest `src/scene/connectivity.fixture.test.ts` runs the real `imaginaryModeOf` /
+  `buildConnectivityChildren` / `connectivityFrames` on it and checks the committed
+  `connectivity_children.json` (δ = 0.5 and 0.35, both children); the Rust
+  `the_typescript_connectivity_children_are_recorded` creates each child through `create_optts_job_conn` with the
+  frame read by serde from the JSON and requires `job:ts/mode:6:+δ` / `-δ` (the sibling's frame → Unrecorded).
+  `LINEAGE_FIXTURES_WRITE=1` rewrites the file of the side it is set for. A drift goes red on the side that
+  moved. **Result: all four TS-built children are Recorded** (`job:ts/mode:6:+0.5`, `-0.5`, `+0.35`, `-0.35`).
+- **The shared frame shapes.** `tests/fixtures/lineage/source_frames.json` (one accepted shape per kind, five
+  refused ones): Rust reads each accepted shape and writes it back identically; the TS builds one frame of
+  every kind and gets exactly the accepted list.
+- **Carried LOWs.** (a) ADR §3 and §9 clarified (dated, Anton's decision): an MCP source that passed MCP's parse
+  but fails lineage's canonical check is Unrecorded, the job created (D4) — what `mcp_source_stamp` already does.
+  (b) The stamp-write scan's doc states its limit (whole literals only; `format!`/`concat!`/split SQL unseen) and
+  it now also matches `REPLACE INTO`. (c) ADR §4 clarified (dated): a missing source job is `NotFound` for all
+  three derived commands; a non-resolving or non-matching frame is Unrecorded. (d) The vitest counts of the Part A
+  entry are the laptop's; the verifier's worktree has no `resources/manual/` corpus, so its run shows 140 files
+  + 1 skipped and 2052 passed + 2 skipped (the two corpus `it.skip`s) for the same tree.
+- **Startup pass on a copy of the real DB** (`real_db_copy_startup_gate_runs_once`, ignored; a scratch copy of
+  `orcastudio.db.bak-2026-12-11-pre-l2`, migrated by `init_db`): first start `completed=true; re-opt recorded=17
+  unreadable=0 non_match=0 errors=0; mcp recorded=587 (source deleted 0) not_json=0 no_source=0 unparsable=0
+  errors=0`, marker set; second start runs nothing, no job changed; FK and integrity checks pass; 3.1 s for
+  `init_db` + the pass + the checks in a debug build.
+- **Tests.** `npx tsc --noEmit` clean. `npx vitest run` 143 files, 2076 passed (Part A: 141 / 2054; +22). `cargo
+  test --lib` 1764 passed, 0 failed, 36 ignored (Part A: 1759 / 35; +5, +1 ignored). `cargo check` and `cargo
+  check --tests` warning-clean (only the vendored `tao`). The existing panel, fan-out and New Job tests passed
+  unchanged before the new ones were added (803 tests in the touched directories); the only edit to an existing
+  test is the type of `refine-panels`' open callback (`OpenAndRun`).
+- **Negative controls** (each mutation applied, the named test red, restored and confirmed byte-identical by
+  sha256):
+  - `ctl:startup_marker_gates`: drop the `Ok(()) => return None` arm → "[ctl:startup_marker_gates] the second
+    start runs nothing" (and `an_incomplete_run_leaves_the_marker_unset` red at its last line).
+  - `ctl:startup_marker_only_completed`: set the marker whatever `completed` says → "[ctl:startup_marker_only_completed]
+    an incomplete run sets no marker".
+  - `ctl:ts_mode_fixture`: swap the signs in `connectivityFrames` → vitest "[ctl:ts_mode_fixture] rewrite with
+    LINEAGE_FIXTURES_WRITE=1 …"; the file rewritten under the swap → Rust `(None, None, Some("atom 0 (C) lies
+    2.8e-1 Å from `job:ts/mode:6:-0.5`"))` vs `(Some("job:ts/mode:6:+0.5"), Some("ts"), None)`; restored and
+    rewritten → the fixture byte-identical.
+  - `ctl:saddle_fixture`: one digit of `ts_input` in `saddle_ts.json` → "[ctl:saddle_fixture] … is not the saddle
+    Rust reads".
+  - `ctl:shared_frame_shape`: `deltaAng` in the fixture → Rust "must read: unknown field `deltaAng`, expected `k` or
+    `delta_ang`"; `deltaAng` in the TS type and its literal → vitest "[ctl:shared_frame_shape]".
+  - The stamp-write matcher without `|| word("replace")` → `the_stamp_write_matcher_tells_writes_from_reads` red.
+  - Scan profile `k: tsIndex + 1` → "expected { kind: 'scan', k: 2 } to deeply equal { kind: 'scan', k: 1 }"; seed
+    `geometries?.[tsIndex + 1]` → the input no longer holds the seed's `2.00000000` row.
+  - `surfaceNodeSeed` with `k: row` → the 2D panel test (`k: 2` vs `k: 1`) and the real-grid test (`k: 1` vs
+    `k: 0`).
+  - NEB band `{kind: "final"}` → "expected { kind: 'final' } to deeply equal { kind: 'neb_ts' }".
+  - Connectivity: the signs swapped → "expected { kind: 'mode', k: 3, delta_ang: -0.4 } to deeply equal { …,
+    delta_ang: 0.4 }"; `connectivityFrames(0, δ)` → `k: +0` vs `k: 3`.
+  - The raw `invoke<Job>("create_optts_job", …)` put back in `NebBandPanel` → the no-raw-invoke pin "expected
+    [ Array(3) ] to deeply equal [ Array(2) ]"; `sourceFrame` dropped from the wrapper → "sends the four arguments".
+  - The 200-character cut removed → "expected [ Array(411) ] to have a length of 200".
+  - `runOptTsRefine` opening without the notice → three panel tests "expected [ [ 'child-1', 'p-uni', undefined ] ]".
+  - `unrecorded:` dropped from the re-opt or the Connectivity message, `<UnrecordedWarnings lines={[createdNotice]}
+    />` dropped from the detail, the Jobs list's `notice` starting at null, `createdNotice` dropped from either New
+    Job call ("expected vi.fn() to be called with arguments: [ 'neb-1', true, null, { …(1) } ]") or from App's
+    `onOpenAndRun` → each named test red.
+- **Wiki:** `modules/frontend.md` (the lineage create sites, where the warning shows), `reactions-ui.md`
+  (Connectivity frames, NEB band frame, NEB from New Job), `results-ui.md` (the scan-profile refine, now in the
+  present: `runOptTsRefine`, `onOpenAndRun`), `scan-surface-2d.md` (`surfaceNodeSeed`), `tauri-core.md` (the
+  startup gate, the startup sequence, the shared fixtures, the scan's limit), `conformer-reoptimization.md`;
+  ADR-031 §3, §4 (×2), §9 clarified (dated).
+- **Live gate (Anton), before which: stop `tauri dev` and take a fresh DB backup — the first launch with this
+  change stamps the real DB.**
+  1. First launch: the console shows one `lineage backfill: completed=true; re-opt recorded=… mcp recorded=…`
+     line (expected ≈ 17 and ≈ 587 plus whatever was created since the L2 backup); a second launch prints no
+     `lineage backfill` line.
+  2. Scan profile: Refine with OptTS on the maximum → the child opens with no warning; `source_ref` =
+     `job:<scan>/scan:<tsIndex>`.
+  3. 2D surface: refine a node → no warning; `job:<scan>/scan:<row-1>` (the node's point file `input.<row>.xyz`).
+  4. NEB band: Refine TS → no warning; `job:<neb>/neb:ts`.
+  5. Connectivity on a located TS → both children, no warning lines; `job:<ts>/mode:<k>:+δ` (forward) and `-δ`
+     (backward). **Chemistry gate:** the forward/backward basins as before.
+  6. GOAT → Re-optimize top-k → no warning lines; each child `job:<goat>/goat:<index>`.
+  7. New Job → NEB-TS from two parsed endpoints → Create & Run → no warning; `job:<reactant>`.
+  8. The same NEB with one reactant coordinate edited in the buffer → Create (and Create & Run) → the job is
+     created and the Jobs list (the detail) shows "створено без джерела: atom … lies … from `job:<reactant>`".
+  The stamps are not on the job card until L4; read them with `sqlite3 … "SELECT id, source_ref, source_note FROM
+  jobs ORDER BY created_at DESC LIMIT 10"` on a copy, or wait for L4.
+- **Next:** verifier CODE → Anton's live + chemistry gate → commit.
+
+## [2026-12-11] fix | ADR-031 L3 — verifier findings (startup panic containment, refine-failure note)
+Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fixed in place, uncommitted.
+- **MED — the startup pass had no panic containment.** It parses third-party files (GOAT ensembles, MCP audit
+  args); a panic would have escaped into Tauri `setup` and, the marker being set only after a completed run, aborted
+  every launch. Now `backfill_on_startup` runs the **whole pass** under `catch_unwind(AssertUnwindSafe(..))`
+  (through the seam `backfill_on_startup_with(conn, pass)`): a panic is logged with its message, the marker stays
+  unset, any open transaction is rolled back (`!conn.is_autocommit()` → `ROLLBACK`), the gate returns `None`, and
+  setup goes on to `app.manage`. Whole-pass, not per-row: a panicked run has not completed and must not be marked,
+  and every row stamped before the panic is a checked Recorded write already committed (the pass opens no
+  transaction), so stopping loses nothing the next start does not redo. The crate unwinds (no `panic = "abort"`).
+  Test `a_panic_in_the_pass_is_contained_and_leaves_the_db_usable`: the injected pass commits one stamp, opens a
+  transaction, writes inside it and panics → `None`, no marker, back in autocommit, the in-transaction write gone,
+  the committed stamp kept, `integrity_check` ok; the next start runs the real pass to completion and marks it.
+  Controls (`ctl:startup_panic_contained`): call `pass(conn)` without `catch_unwind` → the panic escapes the test
+  ("panicked at … a parser panicked on a third-party file"); drop the `ROLLBACK` → "[ctl:startup_panic_contained]
+  the open transaction is rolled back".
+- **LOW-1 — a refine's Unrecorded note was lost when its group assign or open failed.** `runOptTsRefine` now appends
+  `(“<title>” створено без джерела: <note>)` to the report the panel shows, as New Job's group-failure error does.
+  New `src/jobs/fanout-refine.test.ts` (assign fails, open fails, a Recorded child adds nothing, a clean open passes
+  the notice). Control: return `fanoutReport(result)` alone → two tests red ("expected '1 left as a draft. …' to
+  contain '(“OptTS — scan” створено без джерела:…'").
+- **LOW-2** — ADR-031's status line is left to the orchestrator.
+- **LOW-3 — `LINEAGE_FIXTURES_WRITE=1`.** With it set, the rewritten side's byte-compare is green by construction
+  (the build is written before the compare, so it checks nothing); the other side's check still runs — for the
+  TypeScript rewrite of `connectivity_children.json`, the Rust `the_typescript_connectivity_children_are_recorded`.
+  Set it for one command only, never export it, then run `cargo test` and review the diff. Stated in the doc comments
+  of `connectivity.fixture.test.ts` and `writer_tests.rs`' `FIXTURES_WRITE`.
+- **Counts.** `npx tsc --noEmit` clean; `npx vitest run` 144 files, 2079 passed (+1 file, +3); `cargo test --lib`
+  1765 passed, 0 failed, 36 ignored (+1); `cargo check` / `--tests` warning-clean (vendored `tao` only).
+- **Wiki:** `modules/tauri-core.md` (the containment), `modules/frontend.md` (the note in the refine's report).
+- **Next:** verifier CODE → Anton's live + chemistry gate → commit.

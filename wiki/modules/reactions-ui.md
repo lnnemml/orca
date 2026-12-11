@@ -274,7 +274,16 @@ construction. A scan/SP/minimum (no `.hess`, or `imaginary_count ≠ 1`) never s
   **0.5 Å**, user-adjustable), then `x_TS ± δ·v̂`. Method/solvation/charge are inherited from the TS
   input verbatim and asserted (comparability + the charge footgun; same discipline as `reopt.ts`).
 - **Two plain-Opt children** are created via the **generic `create_optts_job`** path (source = the TS
-  job, so both join its pathway) — no scan/TS-specific branch, reused unchanged by E3's NEB. They
+  job, so both join its pathway), called through the typed `createOptTsJob` (`jobs/lineage.ts`) — no
+  scan/TS-specific branch, reused unchanged by E3's NEB. **Each child claims its frame** (ADR-031 §4):
+  `imaginaryModeOf(results.frequencies)` (`scene/connectivity.ts`) gives `imagIdx` (the `.hess` column,
+  `frequencies_cm.findIndex(v < 0)`) next to the vector, and `connectivityFrames(imagIdx, δ)` gives child 0
+  (forward) `{kind:"mode", k: imagIdx, delta_ang: +δ}` and child 1 (backward) `{…, delta_ang: −δ}`, in
+  `buildConnectivityChildren`'s order. Rust recomputes each displacement from the TS job's `final_geometry`
+  and `.hess` and records `job:<ts>/mode:<k>:±δ` only when the child's input matches; a child created
+  without a recorded source gets one warn line under the report, named by its title ("створено без
+  джерела: …"). The real TS build on the saddle is cross-checked by Rust (`connectivity_children.json`,
+  see `tauri-core.md`). They
   run on the **Run on** select beside the Verify button (the TS job's own target preselected,
   ADR-024 o27), through the shared `runFanout` core: `%maxcore` fitted for that target before
   anything is created; both ids (and the target) recorded in state and `localStorage` keyed by the TS
@@ -311,7 +320,11 @@ scene-based "Generate Input" for `NebBuilderSection` (`reactions/NebBuilderSecti
 reactant job + a product job → `buildNebInput(state, …)` → **generate the `.inp` (+ product.xyz) INTO
 the editor** for review/edit. It does **not** submit; the ordinary **Create / Create & Run** then
 routes to `create_neb_job` (deferred run), gated by `pendingNeb && hasNebKeyword(content)` so a stale
-payload after a buffer replace can never create a NEB job. This **supersedes** the retired
+payload after a buffer replace can never create a NEB job. Rust records the NEB job's source as
+`job:<reactant>` only when the buffer's `* xyz` block is still the reactant's final geometry (ADR-031 §4,
+D3); an edited buffer creates the job without a recorded source, and New Job passes its one-line warning
+("створено без джерела: atom … lies … from `job:<reactant>`") to the screen the click lands on — the detail
+after Create & Run, the Jobs list's notice after Create. This **supersedes** the retired
 `NebSetupPanel` (which lived as its own New-Job section and submitted immediately).
 
 Why the builder, not a separate panel: the builder's **method/basis/family drives the NEB level**, so
@@ -372,11 +385,13 @@ parser, no Rust**.
   was built source-agnostic, ADR-020): read THIS NEB job's own input via `get_job` (never reconstructed),
   `buildOptTSInput(source.input_content, results.neb.ts_geometry)` (charge/method/solvation
   inherited + asserted — never a 0-default), then the **generic** `create_optts_job` (source = the NEB
-  job) + navigate with auto-run: the shared refine `runOptTsRefine` (ADR-024 o27.4.3) reads the
+  job, frame `{kind:"neb_ts"}`, through `createOptTsJob`; ADR-031 §4) + navigate with auto-run: the shared
+  refine `runOptTsRefine` (ADR-024 o27.4.3) reads the
   **Run on** select beside the button (the NEB job's own target preselected) once at the click, fits
   `%maxcore` for that target (`fitted_maxcore`; a server that is not a run target refuses, nothing
-  created), builds, creates, groups, and calls `onOpenAndRun(id, target)` — the child's detail submits
-  it, as Create & Run does. No NEB-specific refine path. A failure surfaces as an honest banner that
+  created), builds, creates, groups, and calls `onOpenAndRun(id, target, createdNotice)` — the child's
+  detail submits it, as Create & Run does, and shows `createdNotice` when the child was created without a
+  recorded source. No NEB-specific refine path. A failure surfaces as an honest banner that
   says "no job was created" only when that is true. The located TS it produces flows into the **existing E1b ΔG‡
   machinery** (role from `! OptTS`, pathway inherited) with **no new code** — closing NEB → located TS →
   ΔG‡. A `<GroupPicker>` beside the button (via `useGroupPicker`) sets the child's destination group,

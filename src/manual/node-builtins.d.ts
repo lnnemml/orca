@@ -6,6 +6,8 @@
 
 declare module "node:fs" {
   export function readFileSync(path: string, encoding: string): string;
+  /** Used only by a fixture test's opt-in rewrite (`LINEAGE_FIXTURES_WRITE=1`, ADR-031 L3). */
+  export function writeFileSync(path: string, data: string): void;
   export function existsSync(path: string): boolean;
   export function statSync(path: string): { isDirectory(): boolean };
   export function readdirSync(

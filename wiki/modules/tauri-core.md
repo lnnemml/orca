@@ -44,16 +44,35 @@ never runs a binary). The runtime mechanics of running ORCA live in
   on either side is a mismatch (lineage's finite pre-check names it; `check_same_atoms` refuses it too).
   `stamp_for_with_step` is the same body, also naming the step that refused (`RefusedAt::Resolve` /
   `Compare`) for the backfill's counts.
+  - **The writers' claims (L3).** `SourceFrame` is the tagged serde enum `create_optts_job` requires
+    (`{"kind":"final"}`, `{"kind":"scan","k"}`, `{"kind":"neb_image","k"}`, `{"kind":"neb_ts"}`,
+    `{"kind":"mode","k","delta_ang"}`; unknown fields refused — `Final {}` and `NebTs {}` are empty struct
+    variants because serde's `deny_unknown_fields` does not bite on a unit variant of an internally tagged
+    enum); `SourceFrame::claim(source_job_id)` builds the claimed `LineageRef`, so no caller passes a
+    free-text ref. `reopt_claim(ensemble_id, index: i64)` is the re-opt claim `job:<e>/goat:<index>`, `Err`
+    for a negative index (shared by `create_reopt_job` and the backfill). `mcp_source_stamp(reference)` is
+    MCP step A's stamp: Recorded with the canonical form of the parsed source, never an error (see
+    `modules/mcp-server.md`, "The geometry source").
   - **The write boundary: `SourceStamp::columns`.** `Recorded`'s fields are public (the ADR's shape), so
     every write of the three columns goes through `columns()`, which refuses (as `AppError::Internal`) a
     Recorded whose ref does not pass `parse_canonical` or whose `source_job_id` is neither `f(ref)` nor
     `None`, and an Unrecorded note that is empty or over 500 bytes. The id written is **recomputed** as
     `f(ref)` and written through `(SELECT id FROM jobs WHERE id = ?)`, so a source that does not exist at
     the write leaves the ref with a NULL id (the deleted-source state of §6), never a 787.
-  - **`lineage/backfill.rs`** — the startup pass of ADR-031 §7, **not wired** (L3 wires it between
-    `init_db` and `app.manage`, behind the `lineage_backfill` settings key).
+  - **`lineage/backfill.rs`** — the startup pass of ADR-031 §7. `backfill_on_startup(conn) ->
+    Option<BackfillReport>` is what `lib.rs` calls (see "Startup sequence"): with the `lineage_backfill`
+    settings key set it runs nothing (`None`); otherwise it runs `backfill_sources_conn` once and sets the
+    key (value `completed`) **only when the report says `completed`**, so an incomplete run runs again at the
+    next start. It never fails: a marker that cannot be read is logged and the pass runs anyway (it is
+    idempotent); a marker that cannot be written is logged; **a panic in the pass is contained** — the
+    whole pass runs under `catch_unwind`, a panic is logged, the marker stays unset, an open transaction is
+    rolled back and the gate returns `None`, so setup goes on (pinned by
+    `a_panic_in_the_pass_is_contained_and_leaves_the_db_usable` through the `backfill_on_startup_with` seam). Pinned by `the_marker_gates_a_second_start`
+    (rows made after the first start stay None on the second) and `an_incomplete_run_leaves_the_marker_unset`;
+    `real_db_copy_startup_gate_runs_once` (ignored; `ORCASTUDIO_DB_COPY_DIR`) runs `init_db` and the gate
+    twice on a copy of a real database.
     `backfill_sources_conn(conn) -> BackfillReport` never fails: re-opt children (the v15 pair, unstamped)
-    go through `stamp_for_with_step` with the claim `job:<ensemble>/goat:<index>` against the child's own
+    go through `stamp_for_with_step` with the claim `reopt_claim` builds (`job:<ensemble>/goat:<index>`) against the child's own
     input — Recorded is written, anything else stays None (counts `recorded`, `unreadable` (did not
     resolve, or a negative index), `non_match`, `errors`); MCP jobs get the `source` of their lowest-id
     `create_job` audit row with a `proposed`/`submitted` disposition and JSON-object args holding a string
@@ -66,8 +85,20 @@ never runs a binary). The runtime mechanics of running ORCA live in
     `write_backfilled_stamp_conn(conn, job_id, &SourceStamp)`: Recorded only, only where all three columns
     are NULL (so a second run changes nothing), never a job as its own source. On a migrated copy of the
     real database (706 jobs) the pass records 17 re-opt children and 587 MCP jobs, nothing else counted,
-    and a second run records nothing.
-  - `#[allow(dead_code)]` on the module in `lib.rs` until L3 wires the writers and the pass.
+    and a second start runs nothing (about 3 s for `init_db` plus the pass in a debug build).
+  - **Every write of the three columns is one of three statements** (pinned by
+    `every_write_of_the_stamp_columns_is_one_of_the_known_writers`, a scan of the production sources'
+    SQL literals): `create_job_with_source_conn`'s INSERT and `write_backfilled_stamp_conn`'s UPDATE, both
+    taking their columns from `columns()`, and `delete_job_conn`'s nulling of `source_job_id` (§6). So no
+    stamp is written by a later UPDATE. The scan matches an INSERT, UPDATE or REPLACE literal naming a
+    column; it does not see SQL assembled at run time (`format!`, `concat!`, pieces in several literals).
+  - **Shared fixtures with the TypeScript** (`tests/fixtures/lineage/`): `source_frames.json` (the
+    `sourceFrame` JSON shapes, read by `the_shared_source_frame_shapes_read_and_write_back` and
+    `src/jobs/lineage.test.ts`); `saddle_ts.json` (the saddle TS as Rust stores it, written and checked by
+    `the_saddle_fixture_is_the_saddle_rust_reads`) and `connectivity_children.json` (the Connectivity
+    children the TypeScript builds from it, written and checked by `src/scene/connectivity.fixture.test.ts`;
+    `the_typescript_connectivity_children_are_recorded` creates each and requires `job:ts/mode:6:±δ`).
+    `LINEAGE_FIXTURES_WRITE=1` rewrites the file of the side it is set for.
 - `main.rs` — `orcastudio --mcp` runs the MCP stdio relay and exits, before `run()` (no window, no
   GTK); anything else runs the app.
 - `models/{job,molecule}.rs` — row structs (`COLUMNS` + `from_row`).
@@ -408,7 +439,9 @@ revisit when the UI needs error codes.
 ## Startup sequence (setup hook, `lib.rs`)
 
 open + migrate SQLite → `local_backend::reconcile_on_startup(&conn)` (advance any job left
-`running` by a crash — see `execution-backends.md`) → manage `DbState(Mutex<Connection>)` (the
+`running` by a crash — see `execution-backends.md`) → `lineage::backfill::backfill_on_startup(&conn)`
+(ADR-031 §7: the one-time source pass behind the `lineage_backfill` marker; never fails, one stderr line
+with the counts) → manage `DbState(Mutex<Connection>)` (the
 `Connection` is `Send`, not `Sync`) → the MCP lifecycle (`mcp::server::wiring::app_lifecycle`, over the
 managed `DbState` and the data dir, which `memory_estimate` reads with `/proc/meminfo`; managed as
 `Arc<McpLifecycle>`) and its `mcp-tick` thread, whose first step runs at
@@ -448,8 +481,8 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
 - **Jobs:** `create_job(title, input_content, scene_json: Option<String>, scene_log_json: Option<String>) -> Job` (UUID, inserts
   `draft`, snapshot written once; its `create_job_conn` is a thin wrapper over
   `create_job_with_source_conn(…, stamp: &SourceStamp)`, which writes the ADR-031 source stamp in the
-  **same INSERT** — `create_job_conn` passes `SourceStamp::None`, and no command passes another stamp
-  until ADR-031 L3); `list_jobs() -> Vec<Job>` (`created_at DESC`); `get_job(id)`
+  **same INSERT** — `create_job_conn` passes `SourceStamp::None`; the derived-create commands below and
+  MCP step A pass the stamp they decided); `list_jobs() -> Vec<Job>` (`created_at DESC`); `get_job(id)`
   (`NotFound`); `rename_job(id, title) -> Job` — rename a job's **display title** only (unit 3):
   **NotFound-first** (a gone id refuses before any validation), then the stored value is the
   **trimmed** title and an **empty/whitespace-only** result is **REFUSED** (`AppError::Backend`, not a
@@ -490,13 +523,23 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   `read_job_output_for_viewer(id) -> OutputContent`; `read_job_convergence(id)`;
   `read_job_ensemble(id) -> String`; `open_job_folder(id)`; `search_job_output(id, opts) ->
   SearchResult`; `get_search_presets()`.
-- **Child-job create sides (source refuses on a missing source, rule #9):**
+- **Child-job create sides (source refuses on a missing source, rule #9):** each decides its **geometry
+  source** (ADR-031 §4) with `lineage::stamp_for` on the connection it holds under `db.lock()` — the
+  claimed ref resolved and compared with the child's own `* xyz` block within 1e-6 Å — and writes it in
+  its one INSERT (`create_job_with_source_conn`); the returned `Job` carries `source_ref`/`source_job_id`
+  (Recorded) or `source_note` (Unrecorded). A claim that does not resolve or does not match is
+  Unrecorded with the reason and **the child is still created** (D4); only a missing source job refuses
+  (`NotFound`), as before. The pathway, group and aux UPDATEs that follow are unchanged.
   `create_reopt_job(source_ensemble_job_id, source_conformer_index, title, input_content) -> Job` —
   a DFT re-opt child of a GOAT conformer, stamped with the two v15 linkage FKs (Stage D2a;
-  `modules/conformer-reoptimization.md`). `create_optts_job(source_job_id, title, input_content) ->
-  Job` — a **source-agnostic** OptTS-refine child (Stage E1a, ADR-020): `source_job_id` is **any**
-  job (a scan today, a NEB image in E3), **no lineage column** (the TS↔source relation is the shared
-  pathway + the `! OptTS` role); if the source is on a pathway the TS **joins it** via the shared
+  `modules/conformer-reoptimization.md`); its claim is `job:<ensemble>/goat:<index>` (a negative index
+  is Unrecorded, "conformer index `<i>` is not a 0-based index", and the v15 pair is still written).
+  `create_optts_job(source_job_id, source_frame, title, input_content) -> Job` — a **source-agnostic**
+  OptTS-refine child (Stage E1a, ADR-020): `source_job_id` is **any** job (a scan, a 2D surface, a NEB,
+  a TS with Freq); `source_frame` (`SourceFrame`, invoke key `sourceFrame`, **required** — a call
+  without it fails at `invoke`; the frontend calls it only through the typed `createOptTsJob`,
+  `src/jobs/lineage.ts`) names the frame the seed came from, and Rust builds the claimed ref from
+  the two; if the source is on a pathway the TS **joins it** via the shared
   `attach_job_to_pathway_conn` (made `pub(crate)` for this one reuse). Both create a `draft`; the
   caller `submit_job`s it. The (charge, mult) + no-Scan-leak post-conditions live in the pure TS
   builders (`buildReoptInput` / `buildOptTSInput`), which throw before the command is called.
@@ -504,7 +547,9 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   a NEB-TS child (Stage E3a-1) that mirrors `create_optts_job` but carries a **second file**: the
   product end image travels in `aux_files_json` (`{"product.xyz": …}`, v17) and is materialized into
   the isolated dir at run (rule #3). Both endpoint jobs must exist (→ `NotFound`); the child joins the
-  **reactant's** pathway, its NEB role from `! NEB-TS`, no lineage column. The same-order + charge
+  **reactant's** pathway, its NEB role from `! NEB-TS`; its source is the **reactant only** (D3):
+  `job:<reactant>` against the input's one inline block (the user-editable buffer, so an edited buffer is
+  Unrecorded). The same-order + charge
   post-conditions live in the pure `buildNebInput`, which throws before the command is called.
 - **Molecules:** `create_molecule(name, formula, xyz, charge, multiplicity, tags, group_id?)` (an
   unknown group → `NotFound`, nothing inserted), `list_molecules()` (newest first), `get_molecule(id)`,

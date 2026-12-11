@@ -13,7 +13,8 @@ import {
 } from "recharts";
 
 import type { NebResults, Job, NebImageGeometry } from "../types";
-import { runOptTsRefine } from "../jobs/fanout-refine";
+import { runOptTsRefine, type OpenAndRun } from "../jobs/fanout-refine";
+import { createOptTsJob } from "../jobs/lineage";
 import { FanoutRunOn, tauriFanoutDeps, useFanoutTarget } from "../jobs/fanout-hooks";
 import {
   OptTSMethodPicker,
@@ -82,7 +83,7 @@ export function NebBandPanel({
   /** Where this NEB ran: the refine's preselected "Run on" (ADR-024 o27.2). */
   sourceBackendId: string | null;
   /** Open the refined child with auto-run on `target` — the detail submits it (o27.4.3, o27.12.1). */
-  onOpenAndRun: (jobId: string, target: string | null) => void;
+  onOpenAndRun: OpenAndRun;
 }) {
   const iterations = neb.iterations;
   const last = iterations.length - 1;
@@ -609,9 +610,12 @@ export function NebBandPanel({
                   sourceJobId: jobId,
                   title: `OptTS — ${jobTitle}`,
                   seed: neb.ts_geometry,
+                  // The seed is the converged TS, `neb.ts_geometry` (ADR-031 §4).
+                  sourceFrame: { kind: "neb_ts" },
                   options: methodOverride,
                   getJob: (id) => invoke<Job>("get_job", { id }),
-                  create: (input) => invoke<Job>("create_optts_job", { sourceJobId: jobId, title: `OptTS — ${jobTitle}`, inputContent: input }),
+                  create: (input, sourceFrame) =>
+                    createOptTsJob({ sourceJobId: jobId, sourceFrame, title: `OptTS — ${jobTitle}`, inputContent: input }),
                   deps: tauriFanoutDeps((id) => picker.assignPicked(id)),
                   openAndRun: onOpenAndRun,
                 }),

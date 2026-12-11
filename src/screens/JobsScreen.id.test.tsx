@@ -160,3 +160,23 @@ describe("JobsScreen: identical titles are told apart by created time", () => {
     expect(document.querySelectorAll(".job-title-created")).toHaveLength(2);
   });
 });
+
+describe("JobsScreen: arriving from a Create without a recorded source (ADR-031 §4)", () => {
+  // CONTROL: start `notice` at null instead of `createdNotice` → red.
+  it("shows the created job's one-line warning, and nothing without one", async () => {
+    render(
+      <JobsScreen
+        onOpenDetail={onOpenDetail}
+        queuePaused={false}
+        selection={{ kind: "all" }}
+        onSelectionChange={() => {}}
+        createdNotice="створено без джерела: atom 1 (H) lies 1.0e-3 Å from `job:r`"
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("створено без джерела: atom 1 (H) lies 1.0e-3 Å from `job:r`")).toBeTruthy());
+    cleanup();
+    mount();
+    await waitFor(() => expect(invokeMock.mock.calls.some(([cmd]) => cmd === "list_jobs")).toBe(true));
+    expect(screen.queryByText(/створено без джерела/)).toBeNull();
+  });
+});

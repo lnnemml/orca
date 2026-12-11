@@ -83,12 +83,17 @@ Gated on the INPUT (not results), because a 2D scan has no `results.scan`; the p
   marker-only. *(The m2 bug: the old `onClick` gated on `e.points.find(curveNumber === 1)` — the 6px marker
   trace — so a click that wasn't pixel-exact on a node returned only the contour point and was silently
   dropped. Snapping makes the whole contour clickable.)*
-- The snapped node → `nodeRow` → `geometries[row-1]` → the **verbatim `ScanProfilePanel` OptTS handoff**:
-  `buildOptTSInput(source.input_content, seed)` (rebuilds a fresh OptTS input — the Scan block can't leak) →
-  `create_optts_job` → the **2b `useGroupPicker`** (default = the scan's group, overridable) → navigate
-  with auto-run: the shared `runOptTsRefine` (ADR-024 o27.4.3) reads the **Run on** select **above the
-  grid** (the scan's own target preselected) once at the click, fits `%maxcore` for it
-  (`fitted_maxcore`), and calls `onOpenAndRun(id, target)`; the child's detail submits it. The hint
+- The snapped node → `surfaceNodeSeed(grid, geometries, i1, i2)` (`scanSurface2d.ts`): `row = nodeRow(i1,
+  i2)`, `seed = geometries[row-1]` and the frame `{kind:"scan", k: row-1}` (ADR-031 §4) — one helper, so
+  the seed and the frame Rust checks it against are the same array index (pinned on the real 10×10 grid) →
+  the **verbatim `ScanProfilePanel` OptTS handoff**: `buildOptTSInput(source.input_content, seed)` (rebuilds
+  a fresh OptTS input — the Scan block can't leak) → `createOptTsJob` with that frame (`jobs/lineage.ts`;
+  Rust records `job:<scan>/scan:<row-1>`, resolving the node through `read_scan_surface`) → the **2b
+  `useGroupPicker`** (default = the scan's group, overridable) → navigate with auto-run: the shared
+  `runOptTsRefine` (ADR-024 o27.4.3) reads the **Run on** select **above the grid** (the scan's own target
+  preselected) once at the click, fits `%maxcore` for it (`fitted_maxcore`), and calls `onOpenAndRun(id,
+  target, createdNotice)`; the child's detail submits it and shows the one-line warning when the child was
+  created without a recorded source. The hint
   names the target ("runs on uni" / "runs locally on this machine"). **No node is preselected** — the user reads the surface and clicks the col.
 
 ## The plotly dependency (and the WebKitGTK gate)

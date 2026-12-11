@@ -23,11 +23,17 @@ nulls these links in the commands, it never cascades to delete the children.
 member the child was fanned out from, not that the child's coordinates are that member's. The checked
 record is the v27 `source_ref` / `source_job_id` stamp (`job:<ensemble>/goat:<index>`, both 0-based),
 written only after the child's own `* xyz` block was compared with the ensemble member within 1e-6 Å.
-For children created before the writers exist, `lineage::backfill::backfill_sources_conn` runs that
-check from the GOAT job's directory: a match is Recorded, while a missing (or remote-only) directory,
-a non-match (member ± 1) and a negative index leave the child with no source — never a ref copied from
-the v15 pair by SQL (F5). The pass is implemented and tested but **not wired** until ADR-031 L3, which
-also stamps `create_reopt_job` at create time. Deleting the GOAT job nulls the child's
+`create_reopt_job` makes that check at create time (the claim from `lineage::reopt_claim`, the check
+`stamp_for`) and writes the stamp in the child's one INSERT: a match is Recorded; a member that does not
+resolve (the GOAT directory gone, an index past the ensemble) or does not match (member ± 1), or a
+negative index, is **Unrecorded** with the reason, and the child is still created (ADR-031 D4) with its
+v15 pair. For children created before the writers existed, `lineage::backfill::backfill_sources_conn`
+runs the same check from the GOAT job's directory: a match is Recorded, while a missing (or
+remote-only) directory, a non-match and a negative index leave the child with no source (None, no note
+— nothing was claimed at a create) — never a ref copied from the v15 pair by SQL (F5). The pass runs
+once at app start, behind the `lineage_backfill` marker (`modules/tauri-core.md`, "Startup sequence").
+The fan-out in Job detail shows one warn line per child created without a recorded source, named by its
+title ("створено без джерела: …"). Deleting the GOAT job nulls the child's
 `source_job_id` beside the v15 pair and keeps its `source_ref` (`modules/tauri-core.md`, "Deleting a
 job").
 
@@ -90,8 +96,9 @@ share one mode — no mixing within a fan-out. The aggregate gets each child's f
 record (`trackRemoteStates`): a draft child reads "not submitted (draft)", a remote one the detail's
 own label (`childLabel`).
 
-`create_reopt_job` (Rust, `commands/jobs.rs`) reuses `create_job_conn` (so the child mints its
-OWN `index_map` from its OWN input) then stamps the two linkage FKs; its create-boundary
+`create_reopt_job` (Rust, `commands/jobs.rs`) inserts through `create_job_with_source_conn` with its
+checked source stamp (so the child mints its OWN `index_map` from its OWN input, and its source rides in
+the same INSERT) then stamps the two linkage FKs; its create-boundary
 post-condition is **referential integrity** — the source ensemble job must still exist, else a
 clean `NotFound` and no child is created. No scene snapshot: the child is a normal DFT job whose
 input fully defines it (ADR-008 #5).
