@@ -227,7 +227,7 @@ fn the_read_tools_are_listed_with_the_recovery_sentence() {
     };
     for name in READ_TOOLS {
         assert!(description(name).contains(RECOVERY_SENTENCE), "[ctl:recovery] {name}");
-        assert!(description(name).len() < 700, "{name}: keep the description concise");
+        assert!(description(name).len() < description_cap(name), "{name}: keep the description concise");
     }
     for name in ["measure", "get_geometry"] {
         assert!(description(name).contains("0-based"), "{name} says indices are 0-based");
@@ -246,6 +246,16 @@ fn the_read_tools_are_listed_with_the_recovery_sentence() {
     assert!(description("list_molecules").contains("reagents included") && description("list_molecules").contains("at most 80"));
     assert!(description("list_groups").contains("name_equals") && description("get_results").contains("imaginary_mode_indices"));
     assert!(description("memory_estimate").contains("profile name"));
+}
+
+/// The per-tool description cap: 700 bytes, but the two job tools, which carry the target and lineage
+/// meanings, keep 900 (as `move_jobs` keeps 800).
+fn description_cap(tool: &str) -> usize {
+    if matches!(tool, "list_jobs" | "get_job") {
+        900
+    } else {
+        700
+    }
 }
 
 /// The sentence of `description` that defines `field` (from `field:` to the first `). ` after it).
@@ -278,7 +288,16 @@ fn the_job_descriptions_say_what_each_null_target_means() {
             requested.contains("created before targets were stored") && requested.contains("cannot be run"),
             "[ctl:desc_legacy] {name}: {requested}"
         );
-        assert!(description.contains(RECOVERY_SENTENCE) && description.len() < 700, "{name}: {} bytes", description.len());
+        assert!(description.contains(RECOVERY_SENTENCE) && description.len() < description_cap(name), "{name}: {} bytes", description.len());
+        // ADR-031 L5 / ADR-027 amendment 2: the lineage fields and their null meanings.
+        // `ctl:desc_lineage` — drop `lineage_meaning!()` from either description → red.
+        assert!(
+            description.contains("source_ref:") && description.contains("source_note: why a claimed source was not recorded"),
+            "[ctl:desc_lineage] {name}: {description}"
+        );
+        // `ctl:desc_cut` — drop the `$cut` sentence from either description → red.
+        let cut = if name == "list_jobs" { "may be cut, ending in …; get_job gives the full ref" } else { "source_ref is given in full" };
+        assert!(description.contains(cut), "[ctl:desc_cut] {name}: {description}");
     }
     assert!(GET_JOB.contains("rebuilt from the parsed input") && GET_JOB.contains("values outside the display allowlist are not shown"));
     // The coordinate block is never returned: Claude reads this sentence, not the code (ADR-027 decision

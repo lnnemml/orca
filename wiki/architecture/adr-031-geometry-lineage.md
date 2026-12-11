@@ -1,7 +1,7 @@
 # ADR-031: Geometry lineage — where a job's coordinates came from
 
 **Status:** **Accepted** · 2026-12-10 (Anton) — designed from the Draft of 2026-12-07; DESIGN round 1 FAIL →
-revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10), L2 ✅ `cd94353` (2026-12-11), L3 ✅ `95dc279` (2026-12-11); L4–L5 not started.
+revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10), L2 ✅ `cd94353` (2026-12-11), L3 ✅ `95dc279` (2026-12-11), L4 ✅ `5527e4a` (2026-12-11); L5 in the working tree (2026-12-11), pending verifier CODE and Anton's MCP gate.
 **Relates:** [ADR-030](adr-030-organization-workspace.md) (split from its §4 at revision 3; its picker does
 not read lineage), [ADR-027](adr-027-mcp-orchestration-server.md) (decision 4, the source grammar,
 `mcp/resolve.rs`; the `mcp_audit` row; amended by this ADR in two places, §9),
@@ -526,7 +526,9 @@ that neither part reaches, stay **None** rather than a guess.
 - **ADR-027 amendment 2 (F4).** `get_job` and `list_jobs` return `source_ref` and `source_note`, both nullable
   strings. `list_jobs` returns up to 40 rows under a 40 KB page cap (`tools/jobs.rs:40`, `tools/mod.rs:113`),
   and unclipped refs could exceed it. So each field is **clipped per row and passed through the coordinate
-  guard (`guard.text`)**, as `title` already is. That is the last unit (L5).
+  guard (`guard.text`)**, as `title` already is. That is the last unit (L5). L5 measured the budgets: with every row at its worst the page without the two fields is 35,946 of the
+  40,000 bytes, so `list_jobs` clips each field to 80 bytes (the page then measures 39,066); `get_job` (no such
+  pressure) serves the ref whole (Anton, 2026-12-11) and the note to 500.
 - **Where the amendments live.** Both are decided here. When this ADR is accepted, ADR-027 gets one
   pointer section that names them and refers here. The text of ADR-027 itself changes when the behaviour
   lands: L1 edits decision 4's scan line, and L5 edits the read-tool output descriptions.

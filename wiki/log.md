@@ -16581,3 +16581,84 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   but actually been called 2 times`.
 - **Counts.** `npx tsc --noEmit` clean; `npx vitest run` 148 files, 2121 passed (+2); no Rust change.
 - **Next:** verifier CODE → Anton's live gate → commit.
+
+## [2026-12-11] milestone | ADR-031 L4 live gate passed; committed `5527e4a`
+- Anton's live gate in WebKitGTK (2026-12-11): "Все працює" — the "Джерело" chain on a child's detail (links open the
+  source without running it, the raw ref as tooltip), "Похідні (N)" on a source, the Unrecorded line, the 2D node
+  hover "точка N · ΔE … kcal/mol" matching a child's card, the frame labels.
+- Verifier CODE: Part A PASS WITH FINDINGS (4 LOW); A+B round 1 PASS WITH FINDINGS (1 MED: the 2D node hover hid
+  the contour's ΔE near every node — fixed by putting ΔE in the marker's hover); round 2 PASS WITH FINDINGS (1 LOW) at
+  tree `c904654`; committed with the tree-hash binding.
+- Round-2 LOW closed here: the L4 `fix` entry's vitest line was 147 files + 1 skipped, 2119 passed + 2 skipped.
+- **Next:** L5 — MCP `get_job` / `list_jobs` return `source_ref` and `source_note` (ADR-027 amendment 2), clipped,
+  through `guard.text`; a 40-row page with maximal refs and notes stays under the cap.
+
+## [2026-12-11] feat | ADR-031 L5 — MCP get_job / list_jobs return source_ref and source_note
+- **What.** `get_job` (`JobView`) and `list_jobs` (`JobSummary`) return `source_ref` and `source_note`, nullable strings, the
+  keys always served (a Recorded job has the ref, an Unrecorded one the note, a None job both `null`). `source_job_id` is not
+  exposed (§9 names two fields). Both pass `guard.opt` (the `title` guard, `Field::Text`, whole text before the cut), then
+  `clip`. Code: `mcp/tools/jobs.rs` (`lineage_fields`, four `SOURCE_*_BYTES` consts); descriptions: `lineage_meaning!` in
+  `mcp/server/read_tools.rs`; ADR-027 decision 7's table row, the guard sentence and the pointer amendment's item 2 (marked
+  landed); `mcp-server.md` "The read tools".
+- **The page cap forced per-tool budgets.** Measured, not argued: the cap test's largest page (80 jobs, 36-character ids, title
+  and error at their cuts) with `started_at`/`completed_at` set is **35,786 bytes** of 40,000 — about 105 bytes a row for both
+  fields. A first 120-byte budget (the title's) gave 40,466 and failed; 240 gave 43,906. So `list_jobs` clips a ref and a note to
+  **80** serialised bytes (a canonical job ref is at most about 70: `job:<36-char id>/mode:12:+0.30000000000000004` = 70 bytes),
+  and `get_job` has ~20 KB of headroom and serves **160 / 500** (the column's note maximum). Measured pages: maximal notes
+  (500 `"`, 1,000 serialised) 38,866; maximal SMILES refs (993 `"`) 38,906; `get_job` with the same fields 19,844 / 19,505.
+  No `*_truncated` flags were added (the ADR names two fields); a cut field ends in `…`, so a cut ref does not parse.
+- **The guard on a ref and a note.** A ref is one token with no whitespace, so `coordinate_row` (a label then three numbers, or a
+  `* xyz`-style opener) never matches it: `job:<id>/neb:4` and every canonical ref are served verbatim. The four real note
+  shapes (`atom 3 lies 1.234e-3 Å from its source`, `3 atoms, source 5`, `atom 2 is Cl, source Br`, `charge/multiplicity
+  (0, 1), source (-1, 2)`) are served verbatim too. A note with an `O 0.0 0.0 0.117790` line, or a tampered ref of that
+  shape, is replaced by `withheld: coordinate-like content (rule #9)` and named in `withheld_fields`.
+- **Descriptions.** `LIST_JOBS` 664 -> about 800 bytes and `GET_JOB` 694 -> about 830, past the shared 700-byte test cap. The job tools now keep
+  **850** (`description_cap` in `read_tools_tests.rs`), the others 700, as `move_jobs` keeps 800 — a convention change, flagged for Anton.
+- **Controls (red, then restored byte-identical to a saved copy; `diff` clean).** `ctl:lineage_values` (the ref served `None`):
+  `assertion left == right failed: [ctl:lineage_values] get_job rec`. `ctl:lineage_clip` (ref uncut / note uncut / get_job budgets
+  lifted): `[ctl:lineage_clip] list_jobs ref`, `… list_jobs note`, `… get_job ref`. `ctl:lineage_cap_note` (list note budget 500):
+  `the page is served: TooLarge { bytes: 55666, cap: 40000 }`; `ctl:lineage_cap_ref` (list ref budget 160): `TooLarge { bytes: 42106,
+  cap: 40000 }`. `ctl:lineage_guard_note` / `_ref` (field skips `guard.opt`): get_job `Refused("get_job's view of job note holds a
+  coordinate-like row in `.source_note`; not served (rule #9)")`, list_jobs `assertion left == right failed:
+  [ctl:lineage_guard_list_note]` / `_list_ref`. `ctl:desc_lineage` (macro dropped from either description): the description test
+  fails printing the description. **`the_largest_get_job_with_lineage_fits_under_the_cap` has no control by design:** with no cut at
+  all it stays green (20 KB of headroom), so it is a measurement; the cuts are guarded by the clip test.
+- **Tests.** Full `cargo test --lib` (2 jobs, 2 threads): **1782 passed, 0 failed, 36 ignored**. New: 6 tests in `jobs_tests.rs`
+  (values, clip, the largest page, the largest `get_job`, the guard in each tool) and the lineage assertion in
+  `read_tools_tests.rs`. The stamp columns are written in tests by an UPDATE in `jobs_tests.rs` (`stamped`), not by `JobRow`,
+  because `lineage::writer_tests`' scan of production sources (every file not named `*_tests.rs`, `test_support.rs` included)
+  would count a second INSERT as a stray write. No frontend change.
+- **Needs Anton's gate (not unit-testable).** Through the real MCP server, an agent calls `get_job` on a Recorded job (a child of
+  `create_optts_job`/`create_neb_job`: `source_ref` set, `source_note` null), an Unrecorded one (note set, ref null) and a None one (both
+  null), and `list_jobs` shows the same fields per row; the note on an Unrecorded row reads sensibly at 80 bytes.
+- **Next:** verifier CODE → Anton's MCP gate → commit.
+
+## [2026-12-11] fix | ADR-031 L5 — verifier findings (full ref in get_job, worst-row page test)
+- **MED-1 (Anton, 2026-12-11): `get_job` serves `source_ref` whole.** `SOURCE_REF_VIEW_BYTES` 160 -> **2,100**, past the 2,014
+  serialised bytes of the longest valid ref (a 1,000-character SMILES, `"`/`\` two bytes each), so it only bounds a tampered
+  column; `source_note` stays at 500. `list_jobs` stays at 80 each. No `*_truncated` flags (they do not fit the 934-byte margin).
+  Both descriptions now say it (`lineage_meaning!($cut)`): `LIST_JOBS` "Here either may be cut, ending in …; get_job gives the
+  full ref."; `GET_JOB` "source_ref is given in full." **Description lengths: `LIST_JOBS` 867 bytes (was 800), `GET_JOB` 859
+  (was 830); the 850 cap had to move — to 900 for the two job tools** (the others keep 700, `move_jobs` 800), `description_cap` in
+  `read_tools_tests.rs`. Not even the shortest honest sentence (23 bytes) fits GET_JOB's 20 bytes of headroom.
+- **Test.** `a_long_ref_and_a_long_note_are_cut_in_list_jobs_and_the_ref_is_whole_in_get_job`: a 1,000-character `"` SMILES ref comes
+  back equal from `get_job`; a 2,000-character (tampered) one is cut to 2,100; the list cuts to 80; the note to 500 in `get_job`. The
+  largest `get_job` with that ref measures 21,352 bytes (cap 40,000; note variant 19,844). **Control `ctl:lineage_full_ref`**
+  (`SOURCE_REF_VIEW_BYTES` back to 160): `assertion left == right failed: [ctl:lineage_full_ref] get_job serves a valid ref whole`.
+- **LOW-1 + LOW-3 — correction of the figures in the L5 `feat` entry above (the log is append-only).** The "worst page" there
+  understated the worst row. With status `cancelling` (and the remote triple the v20 CHECK needs), a title of exactly 120 bytes and
+  an error of exactly 240 (so `title_truncated` and `error_truncated` are `false`, a byte longer than `true`), an energy of
+  `-12345.678901234567` and the notes/refs ASCII filling the full 80 bytes, the page measures **35,946 bytes without the fields,
+  39,066 with maximal notes and 39,066 with maximal refs** (cap 40,000, margin 934); not 35,786 / 38,866 / 38,906.
+  `the_largest_list_jobs_page_with_lineage_fits_under_the_cap` now builds that row, so its margin is the real one. Figures fixed in
+  the `jobs.rs` doc comment, ADR-031 §9, ADR-027's pointer amendment and `mcp-server.md`.
+  **Controls:** list ref budget 80 -> 110 (`ctl:lineage_cap_30`): `[ctl:lineage_cap_ref] the page is served: TooLarge { bytes:
+  40266, cap: 40000 }`; list note budget 80 -> 110: `[ctl:lineage_cap_note] … TooLarge { bytes: 40266, cap: 40000 }`.
+- **Other controls re-run on the changed code (red, restored byte-identical):** list ref uncut `[ctl:lineage_clip] list_jobs ref`;
+  `ctl:desc_cut` (the `$cut` sentence dropped from either description) fails the description test printing it.
+- **LOW-2.** `mcp-server.md`'s caps table rows for `list_jobs` (80 each, a cut value ends in `…`) and `get_job` (ref whole, note
+  500), and its `list_jobs` paragraph now names `source_ref` and `source_note` among the guarded fields; the stale "do not return the
+  stamp yet" sentence (create_job section) is corrected.
+- **Counts.** Full `cargo test --lib` (2 jobs, 2 threads): **1782 passed, 0 failed, 36 ignored** (535 `mcp::` tests among them);
+  no frontend change.
+- **Next:** verifier CODE again → Anton's MCP gate → commit.

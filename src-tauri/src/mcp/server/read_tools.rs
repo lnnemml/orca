@@ -79,11 +79,27 @@ macro_rules! target_profile_id_meaning {
     };
 }
 
+/// What `source_ref` and `source_note` mean, word for word in both job tools (ADR-031 L5; ADR-027
+/// amendment 2). A job is in one of three states: a ref (Recorded), a note (Unrecorded) or neither.
+/// `$cut` says what each tool does with a long value: `list_jobs` may cut it (ending in `…`, the page
+/// cap), `get_job` gives the full ref.
+macro_rules! lineage_meaning {
+    ($cut:literal) => {
+        concat!(
+            "source_ref: the source its coordinates were checked equal to, else null; source_note: why a ",
+            "claimed source was not recorded, else null. ",
+            $cut,
+            " "
+        )
+    };
+}
+
 pub(super) const LIST_JOBS: &str = concat!(
     "OrcaStudio's jobs, newest first: id, title, status, origin (user or mcp), group, times (UTC), ",
     "energy (Eh), error excerpt, and ",
     requested_target_meaning!(),
     target_profile_id_meaning!("get_job's remote_host"),
+    lineage_meaning!("Here either may be cut, ending in …; get_job gives the full ref."),
     "Filter by status, origin or group_id; page with offset and limit (default 20, at most 40) and ",
     "next_offset. Coordinate-like text is withheld, named in withheld_fields. ",
     recovery_sentence!()
@@ -94,6 +110,7 @@ pub(super) const GET_JOB: &str = concat!(
     "charge, multiplicity, notices, error, MCP reasons. ",
     requested_target_meaning!(),
     target_profile_id_meaning!("remote_host"),
+    lineage_meaning!("source_ref is given in full."),
     "Header rebuilt from the parsed input: values outside the display allowlist are not shown, ",
     "geometry only as markers, never the coordinate block. Coordinate-like text is withheld (withheld_fields). ",
     recovery_sentence!()

@@ -1,6 +1,8 @@
 //! Tests for `list_jobs` and `get_job` (ADR-027 decision 7; M2 amendment, items 7 and 8).
 
-use super::jobs::{get_job, list_jobs, JobFilter, ERROR_EXCERPT_BYTES, LIST_JOBS_MAX, TITLE_MAX_BYTES};
+use super::jobs::{
+    get_job, list_jobs, JobFilter, ERROR_EXCERPT_BYTES, LIST_JOBS_MAX, SOURCE_NOTE_LIST_BYTES, SOURCE_NOTE_VIEW_BYTES, SOURCE_REF_LIST_BYTES, SOURCE_REF_VIEW_BYTES, TITLE_MAX_BYTES, WITHHELD,
+};
 use super::test_support::{assert_fits, largest_get_job, largest_list_jobs, unitless_numeric_keys, JobRow, WATER_COORDS, WATER_INPUT};
 use super::{result_text, ToolError};
 use crate::mcp::test_db::TestDb;
@@ -253,4 +255,188 @@ fn both_job_tools_serve_the_requested_target() {
     }
     let json = serde_json::to_value(&page).unwrap();
     assert!(json["jobs"][0].as_object().unwrap().contains_key("requested_target"), "[ctl:requested_target] list_jobs serves the key");
+}
+
+/// Insert `row`, then write its ADR-031 lineage columns by UPDATE (the CHECKs refuse a note beside a
+/// ref). Test code only: the production writers are pinned by `lineage::writer_tests`, whose scan reads
+/// every non-`_tests.rs` source, so `JobRow` itself does not write these columns.
+fn stamped(conn: &rusqlite::Connection, row: JobRow, source_ref: Option<&str>, source_note: Option<&str>) {
+    row.insert(conn);
+    conn.execute("UPDATE jobs SET source_ref = ?1, source_note = ?2 WHERE id = ?3", rusqlite::params![source_ref, source_note, row.id]).unwrap();
+}
+
+/// A Recorded ref as the writers stamp it (`job:<id>/neb:4`), an Unrecorded note as `stamp_for` words
+/// it, and a job with neither.
+const REF: &str = "job:11111111-2222-3333-4444-555555555555/neb:4";
+const NOTE: &str = "atom 9 (I) lies 1.0e-3 Å from `job:11111111-2222-3333-4444-555555555555/neb:4`";
+
+/// A Recorded job (`source_ref`, with its `source_job_id`), an Unrecorded one (`source_note`) and a
+/// None one, through both tools (ADR-031 L5; ADR-027 amendment 2): the values, the nulls, the keys
+/// always present, and no `source_job_id` (the ADR lists two fields). NEGATIVE CONTROLS
+/// (`ctl:lineage_values`): serve `None` for either field, or drop one from either projection → red.
+#[test]
+fn both_job_tools_serve_the_lineage_fields() {
+    let db = TestDb::new("tools-lineage-fields");
+    JobRow::new("src").insert(&db.conn);
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:03", ..JobRow::new("rec") }, Some(REF), None);
+    db.conn.execute("UPDATE jobs SET source_job_id = 'src' WHERE id = 'rec'", []).unwrap();
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:02", ..JobRow::new("unrec") }, None, Some(NOTE));
+    JobRow { created_at: "2026-11-20 10:00:01", ..JobRow::new("none") }.insert(&db.conn);
+
+    let want = [("rec", Some(REF), None), ("unrec", None, Some(NOTE)), ("none", None, None)];
+    let page = list_jobs(&db.conn, &JobFilter::default(), None, None).unwrap();
+    for (id, source_ref, source_note) in want {
+        let view = get_job(&db.conn, id).unwrap();
+        assert_eq!((view.source_ref.as_deref(), view.source_note.as_deref()), (source_ref, source_note), "[ctl:lineage_values] get_job {id}");
+        assert!(view.withheld_fields.is_empty(), "a real ref and a real note are served as they are: {id}");
+        let row = page.jobs.iter().find(|j| j.id == id).unwrap();
+        assert_eq!((row.source_ref.as_deref(), row.source_note.as_deref()), (source_ref, source_note), "[ctl:lineage_values] list_jobs {id}");
+        assert!(row.withheld_fields.is_empty(), "{id}");
+
+        for json in [serde_json::to_value(&view).unwrap(), serde_json::to_value(row).unwrap()] {
+            let keys = json.as_object().unwrap();
+            assert!(keys.contains_key("source_ref") && keys.contains_key("source_note"), "[ctl:lineage_values] the keys are always served: {id}");
+            assert!(!keys.contains_key("source_job_id"), "source_job_id is not exposed: {id}");
+        }
+    }
+}
+
+/// A long SMILES ref and a 500-byte note of `"` (2 bytes each escaped). In `list_jobs` each is cut to
+/// the page budget, ending in `…` (so a cut ref does not parse as one). In `get_job` **the ref comes
+/// back whole** (Anton, 2026-12-11): a 1,000-character SMILES ref of `"` — the most a valid ref can
+/// serialise to, 2,007 bytes — equals the stored text; only a ref past anything valid (a tampered
+/// column) is cut to `SOURCE_REF_VIEW_BYTES`; the note is cut to 500. A real 60-byte ref is whole
+/// in both. NEGATIVE CONTROLS (`ctl:lineage_clip`): drop the list cut for the ref or the note, or the
+/// get_job note cut → red; `ctl:lineage_full_ref`: reinstate a 160-byte cut on the get_job ref → red.
+#[test]
+fn a_long_ref_and_a_long_note_are_cut_in_list_jobs_and_the_ref_is_whole_in_get_job() {
+    let db = TestDb::new("tools-lineage-clip");
+    let valid_ref = format!("smiles:{}", "\"".repeat(1000));
+    let tampered = format!("smiles:{}", "\"".repeat(2000));
+    let long_note = "\"".repeat(500);
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:04", ..JobRow::new("ref") }, Some(&valid_ref), None);
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:03", ..JobRow::new("note") }, None, Some(&long_note));
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:02", ..JobRow::new("fits") }, Some(REF), None);
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:01", ..JobRow::new("tampered") }, Some(&tampered), None);
+    let serialised = |s: &Option<String>| s.as_deref().map_or(0, |t| result_text(&t).unwrap().len() - 2);
+    let cut = |s: &Option<String>, max: usize| s.as_deref().is_some_and(|t| t.ends_with('…')) && serialised(s) <= max && serialised(s) > max - 6;
+
+    let page = list_jobs(&db.conn, &JobFilter::default(), None, None).unwrap();
+    assert!(cut(&page.jobs[0].source_ref, SOURCE_REF_LIST_BYTES), "[ctl:lineage_clip] list_jobs ref");
+    assert!(cut(&page.jobs[1].source_note, SOURCE_NOTE_LIST_BYTES), "[ctl:lineage_clip] list_jobs note");
+    assert_eq!(get_job(&db.conn, "ref").unwrap().source_ref.as_deref(), Some(valid_ref.as_str()), "[ctl:lineage_full_ref] get_job serves a valid ref whole");
+    assert!(cut(&get_job(&db.conn, "note").unwrap().source_note, SOURCE_NOTE_VIEW_BYTES), "[ctl:lineage_clip] get_job note");
+    assert!(cut(&get_job(&db.conn, "tampered").unwrap().source_ref, SOURCE_REF_VIEW_BYTES), "a ref past anything valid is bounded");
+    // A canonical job ref is not cut in either tool, and the longest mode ref fits the list budget.
+    assert_eq!(page.jobs[2].source_ref.as_deref(), Some(REF));
+    assert_eq!(get_job(&db.conn, "fits").unwrap().source_ref.as_deref(), Some(REF));
+    let mode = "job:11111111-2222-3333-4444-555555555555/mode:12:+0.30000000000000004";
+    assert!(mode.len() <= SOURCE_REF_LIST_BYTES, "the longest mode ref ({} bytes) fits the list budget", mode.len());
+}
+
+/// The largest page with the lineage fields fits, **on the worst row** (verifier LOW, 2026-12-11): the
+/// cap test's 80 jobs with `started_at`/`completed_at` set, status `cancelling` (with the remote
+/// triple the v20 CHECK needs), a title of exactly 120 bytes and an error of exactly 240 (so their
+/// `_truncated` flags are `false`, one byte longer than `true`), an energy of 19 characters, and the
+/// field at its full 80 bytes of ASCII (no escapes, so the cut leaves all 80). One page of notes, one
+/// of refs. The sizes are printed (`--nocapture`) and logged. NEGATIVE CONTROLS: raise the list
+/// budgets by 30 bytes (`ctl:lineage_cap_30`), or to the `get_job` ones (`ctl:lineage_cap_note`,
+/// `ctl:lineage_cap_ref`) → the page is over the 40,000 cap, red.
+#[test]
+fn the_largest_list_jobs_page_with_lineage_fits_under_the_cap() {
+    let db = TestDb::new("tools-list-big-lineage");
+    largest_list_jobs(&db.conn);
+    db.conn
+        .execute(
+            "UPDATE jobs SET started_at = '2026-11-20 10:00:00', completed_at = '2026-11-20 11:00:00', status = 'cancelling', \
+             remote_host = 'uni', remote_job_dir = '/r/j', remote_socket = '/r/s.sock', \
+             title = ?1, error_message = ?2, energy = -12345.678901234567",
+            ["T".repeat(TITLE_MAX_BYTES), "E".repeat(ERROR_EXCERPT_BYTES)],
+        )
+        .unwrap();
+    let none = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).unwrap();
+    assert!(!none.jobs[0].title_truncated && !none.jobs[0].error_truncated && none.jobs[0].status == JobStatus::Cancelling);
+
+    db.conn.execute("UPDATE jobs SET source_note = ?1", ["n".repeat(500)]).unwrap();
+    let notes = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).expect("[ctl:lineage_cap_note] the page is served");
+    assert_fits(&notes, "[ctl:lineage_cap_note]");
+    assert_eq!(notes.jobs.len(), LIST_JOBS_MAX as usize);
+
+    let smiles = format!("smiles:{}", "C".repeat(993));
+    db.conn.execute("UPDATE jobs SET source_note = NULL, source_ref = ?1", [&smiles]).unwrap();
+    let refs = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).expect("[ctl:lineage_cap_ref] the page is served");
+    assert_fits(&refs, "[ctl:lineage_cap_ref]");
+    let size = super::test_support::size_of;
+    eprintln!("lineage cap: no lineage {} bytes, maximal notes {} bytes, maximal refs {} bytes (cap 40000)", size(&none), size(&notes), size(&refs));
+}
+
+/// The largest `get_job` still fits with a maximal note (500 bytes of `"`, served whole to its 500
+/// budget) or a maximal valid SMILES ref (1,000 characters of `"`, served whole) beside the cap test's
+/// header, error and reasons. This is a measurement, **not a guard**: the view has about 18 KB of
+/// headroom and even an uncut tampered ref fits, so no negative control exists for the cap here; the
+/// ref and note cuts are guarded by the clip test.
+#[test]
+fn the_largest_get_job_with_lineage_fits_under_the_cap() {
+    let db = TestDb::new("tools-get-job-big-lineage");
+    largest_get_job(&db.conn, "big");
+    db.conn.execute("UPDATE jobs SET source_note = ?1 WHERE id = 'big'", ["\"".repeat(500)]).unwrap();
+    let note = get_job(&db.conn, "big").expect("the largest get_job is served");
+    assert_fits(&note, "the largest get_job fits");
+    let smiles = format!("smiles:{}", "\"".repeat(1000));
+    db.conn.execute("UPDATE jobs SET source_note = NULL, source_ref = ?1 WHERE id = 'big'", [&smiles]).unwrap();
+    let r = get_job(&db.conn, "big").expect("the largest get_job is served");
+    assert_fits(&r, "the largest get_job fits");
+    assert_eq!(r.source_ref.as_deref(), Some(smiles.as_str()), "the whole ref is served");
+    let size = super::test_support::size_of;
+    eprintln!("lineage cap get_job: maximal note {} bytes, maximal ref {} bytes (cap 40000)", size(&note), size(&r));
+}
+
+/// A note and a ref holding a coordinate-like row, and the real note shapes (`mcp::assemble`,
+/// `lineage::stamp_for`: numbers and labels, but never a label followed by three numbers).
+const SHAPES: [&str; 4] =
+    ["atom 3 lies 1.234e-3 Å from its source", "3 atoms, source 5", "atom 2 is Cl, source Br", "charge/multiplicity (0, 1), source (-1, 2)"];
+
+fn lineage_guard_db(name: &str) -> TestDb {
+    let db = TestDb::new(name);
+    stamped(&db.conn, JobRow::new("note"), None, Some("the source differs:\nO 0.000000 0.000000 0.117790"));
+    stamped(&db.conn, JobRow::new("ref"), Some("O 0.000000 0.000000 0.117790"), None);
+    for (i, shape) in SHAPES.iter().enumerate() {
+        stamped(&db.conn, JobRow::new(&format!("shape{i}")), None, Some(shape));
+    }
+    db
+}
+
+/// The coordinate guard covers both fields in `get_job`, as it covers `title`: a note or a ref holding
+/// a coordinate-like row is replaced by [`WITHHELD`], named in `withheld_fields`, and the rest of the
+/// view is served (the stored values are app-written, so this is the guard's reach, not an expected
+/// case); the real note shapes are served as they are. NEGATIVE CONTROLS (`ctl:lineage_guard_note`,
+/// `ctl:lineage_guard_ref`): skip `guard.opt` for the field → red (the whole-view backstop then
+/// refuses the view).
+#[test]
+fn the_coordinate_guard_covers_the_lineage_fields_in_get_job() {
+    let db = lineage_guard_db("tools-lineage-guard-get");
+    let n = get_job(&db.conn, "note").expect("[ctl:lineage_guard_note] the guard withholds the field, not the view");
+    assert_eq!((n.source_note.as_deref(), n.withheld_fields.as_slice()), (Some(WITHHELD), &["source_note".to_string()][..]), "[ctl:lineage_guard_note]");
+    let r = get_job(&db.conn, "ref").expect("[ctl:lineage_guard_ref] the guard withholds the field, not the view");
+    assert_eq!((r.source_ref.as_deref(), r.withheld_fields.as_slice()), (Some(WITHHELD), &["source_ref".to_string()][..]), "[ctl:lineage_guard_ref]");
+    for (i, shape) in SHAPES.iter().enumerate() {
+        let v = get_job(&db.conn, &format!("shape{i}")).unwrap();
+        assert_eq!((v.source_note.as_deref(), v.withheld_fields.is_empty()), (Some(*shape), true), "shape{i} is served as it is");
+    }
+}
+
+/// The same in `list_jobs`, which has no backstop: the field guard is the only check. NEGATIVE
+/// CONTROLS: as above, `ctl:lineage_guard_list_note` and `ctl:lineage_guard_list_ref` → red.
+#[test]
+fn the_coordinate_guard_covers_the_lineage_fields_in_list_jobs() {
+    let db = lineage_guard_db("tools-lineage-guard-list");
+    let page = list_jobs(&db.conn, &JobFilter::default(), None, None).unwrap();
+    let find = |id: &str| page.jobs.iter().find(|j| j.id == id).unwrap();
+    let (n, r) = (find("note"), find("ref"));
+    assert_eq!((n.source_note.as_deref(), n.withheld_fields.as_slice()), (Some(WITHHELD), &["source_note".to_string()][..]), "[ctl:lineage_guard_list_note]");
+    assert_eq!((r.source_ref.as_deref(), r.withheld_fields.as_slice()), (Some(WITHHELD), &["source_ref".to_string()][..]), "[ctl:lineage_guard_list_ref]");
+    for (i, shape) in SHAPES.iter().enumerate() {
+        let row = find(&format!("shape{i}"));
+        assert_eq!((row.source_note.as_deref(), row.withheld_fields.is_empty()), (Some(*shape), true), "shape{i} is served as it is");
+    }
 }

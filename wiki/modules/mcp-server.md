@@ -68,7 +68,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `sidecar_smiles.rs` | `SidecarSmiles: SmilesTo3d` (`from_status(&SidecarStatus)`), `check_reply`; `SMILES_CONNECT_TIMEOUT` (5 s), `SMILES_TIMEOUT` (30 s) |
 | `preflight.rs` | `mcp_maxcore(db, meminfo, data_dir, target) -> McpMaxcore` (= the shared `FittedMaxcore { mib, source, clamped }`), `memory_verdict_for -> MemoryVerdict`, the pure `verdict_of` |
 | `tools/mod.rs` | the read tools' shared core: `ToolError` (`Refused`, `Measure`, `TooLarge`, `App`; `from_app` reads `NotFound` as a refusal), `ToolError::refused` (message ≤ 600 bytes), `echo` (echoed input ≤ 200 bytes), `CLIENT_SPILL_CHARS` (50,000), `RESULT_CAP_BYTES` (40,000), `size_of_text` (UTF-8 bytes), `result_text`, `within_cap` (the size post-condition), `clip` (serialised bytes, escapes counted), `page_limit` |
-| `tools/jobs.rs` | `list_jobs(conn, &JobFilter, offset, limit) -> JobsPage`, `get_job(conn, id) -> JobView`; `JobSummary`, `ChargeMultView`, `ReasonView`; the field-level guard (`WITHHELD`, `withheld_fields`) and `tripwire`, the backstop on the serialised view |
+| `tools/jobs.rs` | `list_jobs(conn, &JobFilter, offset, limit) -> JobsPage`, `get_job(conn, id) -> JobView`; `JobSummary`, `ChargeMultView`, `ReasonView`; `lineage_fields` (`source_ref`, `source_note`: guarded, then cut to `SOURCE_REF_LIST_BYTES`/`SOURCE_NOTE_LIST_BYTES` or `…_VIEW_BYTES`); the field-level guard (`WITHHELD`, `withheld_fields`) and `tripwire`, the backstop on the serialised view |
 | `tools/header_view.rs` | `reconstruct(input)`: `get_job`'s header built from `parse_header`, the allowlist and the display-only list, never raw text; `coordinate_row(line, Field)` (the tripwire's detector; `Field::Header`/`Text`); `GEOMETRY_BLOCKS`, `DISPLAY_INTEGER_KEYS`, `hides_bang_token` (`is_numeric_token` or `has_decimal_number`), `HIDDEN_TOKEN`, `is_identifier` |
 | `tools/results.rs` | `get_results(conn, id) -> ResultsSummary`; `FrequencySummary`, `ScanSummary`/`ScanPointView`, `NebSummary`/`MepPointView` |
 | `tools/geometry.rs` | `get_geometry(conn, reference) -> GeometryView`, `measure(conn, reference, indices) -> MeasureView`, the pure `measure_atoms -> Result<Measured, MeasureRefusal>`, `ase_dihedral`; `GEOMETRY_MAX_ATOMS` (600), `COINCIDENT_ANG`, `COLLINEAR_SIN` (both 1e-6), `SOURCE_MAX_BYTES` (200) |
@@ -326,7 +326,7 @@ lock, so its job can be deleted in between; the insert writes `source_job_id` th
 jobs WHERE id = ?)` inside step A's transaction, so such a job is created and charged with the ref kept and
 a NULL id (the deleted-source state of ADR-031 §6), never a 787 that would refuse the create
 (`a_source_deleted_between_the_resolve_and_step_a_keeps_its_ref`, a real resolve and `delete_job_conn` in
-the `before_begin` seam). `get_job` / `list_jobs` do not return the stamp yet (ADR-031 L5).
+the `before_begin` seam). `get_job` / `list_jobs` return the stamp as `source_ref` and `source_note` (ADR-031 L5; "The read tools").
 
 **The stored target** (schema v25; ADR-027 M4c amendment, item 2). A Claude job keeps the target it
 was assembled for in `jobs.mcp_target`: `local` or a server profile id, the `target_text` of the
@@ -1420,8 +1420,8 @@ resolver's messages quote it whole; so no refusal quotes more than 200 bytes of 
 
 | tool | caps (all stated in the result) |
 |---|---|
-| `list_jobs` | page 20 by default, at most 40; title cut to 120 bytes, error excerpt to 240; `total_count`, `next_offset` |
-| `get_job` | header cut to 6,000, error to 4,000; at most 20 MCP reasons of 400 (`mcp_reasons_note` counts the rest) |
+| `list_jobs` | page 20 by default, at most 40; title cut to 120 bytes, error excerpt to 240, `source_ref` and `source_note` to 80 each (a cut value ends in `…`); `total_count`, `next_offset` |
+| `get_job` | header cut to 6,000, error to 4,000; at most 20 MCP reasons of 400 (`mcp_reasons_note` counts the rest); `source_ref` served whole (bounded at 2,100 serialised bytes, past any valid ref), `source_note` to 500 |
 | `get_results` | at most 20 imaginary modes (with their `imaginary_mode_indices`), 200 scan points, 100 MEP points, 10 warnings of 300; each list beside its full count |
 | `get_geometry` | refused above 600 atoms, with a pointer to `measure` |
 | `read_output` | tail: last 256 KiB of the file, 100 lines by default, at most 400, each cut to 400 bytes, stopped at 36,000 bytes of line text; search: 20 matches by default, at most 50, context at most 3 lines, stopped at 36,000 bytes, `next_offset`; query at most 200 characters |
@@ -1439,8 +1439,32 @@ resolver's messages quote it whole; so no refusal quotes more than 200 bytes of 
 its set is refused with the set. Paging is by offset: a job created between two calls can repeat a
 row, and a deleted one can skip one. `energy_eh` is `jobs.energy` (Eh: the parsed
 `final_energy_eh`, or the tail regex's estimate while unparsed). Each row's `title` and
-`error_excerpt` pass the field-level tripwire below, checked on the whole text before the excerpt is
-cut, and `withheld_fields` names any replaced.
+`error_excerpt`, `source_ref` and `source_note` pass the field-level tripwire below, checked on the whole
+text before the excerpt is cut, and `withheld_fields` names any replaced.
+
+**The lineage fields** (both job tools; ADR-031 L5, ADR-027 amendment 2). `source_ref` is the job's
+canonical lineage ref (`jobs.source_ref`: `job:<id>`, `job:<id>/scan:<k>`, `…/neb:<k|ts>`,
+`…/goat:<k>`, `…/mode:<k>:<±δ>`, `molecule:<id>`, `smiles:<…>`), set only when the job's coordinates
+were checked equal to the source's (Recorded). `source_note` is why a claimed source was not recorded
+(Unrecorded), at most 500 bytes stored. A row holds a ref **or** a note, never both (the v27 CHECKs),
+and a job with neither (None: New Job, older jobs, file imports) reads both `null`; the keys are
+always served. `source_job_id` is not served. Each field passes `guard.opt` (the same rule-#9 field
+guard as `title`, `Field::Text`, checked whole before any cut; `withheld_fields` names it) and is then
+`clip`ped to a serialised-byte budget. The budgets differ per tool because of the page cap:
+`list_jobs` serves a ref and a note to **80** bytes (`SOURCE_REF_LIST_BYTES`,
+`SOURCE_NOTE_LIST_BYTES`), because the largest page without them is 35,946 of the 40,000 bytes
+(`RESULT_CAP_BYTES`; the worst row: status `cancelling`, a title of exactly 120 bytes and an error of
+exactly 240 so neither is flagged cut, a 19-character energy) and 40 rows with an 80-byte note or ref
+measure 39,066, a margin of 934 bytes (no `*_truncated` flag fits in it). **`get_job` serves the ref
+whole** (decided by Anton, 2026-12-11): `SOURCE_REF_VIEW_BYTES` is 2,100, past the 2,014 serialised
+bytes of the longest valid ref (a 1,000-character SMILES, `"` and `\` two bytes each), so it only bounds
+a tampered column; the note is cut to 500, the column's maximum. A value cut in `list_jobs` ends in `…`
+and a cut ref no longer parses as a ref; both job descriptions say so and say `get_job` gives the full
+ref. The guard does not touch a ref (a single
+token, never a label followed by three numbers) or the app's own note shapes (`atom 3 lies 1.234e-3 Å
+from its source`, `3 atoms, source 5`, …); a field with a coordinate row on its own line (a tampered
+row) reads `withheld: coordinate-like content (rule #9)`. In `get_job` the whole-view backstop covers
+the two fields as it covers every string.
 
 **The two target fields** (both job tools; ADR-027 M4c amendment, item 5). `requested_target` is the
 stored `jobs.mcp_target`: where Claude asked the job to run, `local` or a profile id; null for a job
@@ -1451,7 +1475,7 @@ apart). So an unsubmitted uni draft reads `requested_target = "uni-id"`, `target
 `JobSummary` and `JobView` derive only `Serialize`, so their Rust doc comments never reach the client:
 both meanings are written into the tool descriptions `LIST_JOBS` and `GET_JOB`
 (`server/read_tools.rs`, from the shared `requested_target_meaning!` and `target_profile_id_meaning!`
-macros), under the 700-byte description cap; `the_job_descriptions_say_what_each_null_target_means`
+macros), under the 900-byte cap the two job tools keep (the other tools keep 700, `move_jobs` 800); `the_job_descriptions_say_what_each_null_target_means`
 pins both meanings in both. `list_jobs` has no `remote_host`, so its description points at `get_job`'s.
 
 **`get_job`** builds its projection field by field; no field carries `input_content` or the scene
@@ -1512,7 +1536,7 @@ under the tripwire below.
 
 **The rule-#9 tripwire works per field** (Anton, round 4). Every text field (`title`, `header`,
 `header_withheld`, `charge_mult.source`/`error`, `notices`, each MCP reason's `row` and `message`,
-`mcp_reasons_note`, `error`, `remote_host`) is checked whole, before any cut. A field holding a
+`mcp_reasons_note`, `error`, `remote_host`, `source_ref`, `source_note`) is checked whole, before any cut. A field holding a
 coordinate-like row is replaced by `"withheld: coordinate-like content (rule #9)"`, named in
 `withheld_fields`, and the rest of the view is served. A failed job's stored `error` is a line with
 the exit code plus the tail of its stderr when stderr is non-empty, else the last 20 lines of
@@ -1533,8 +1557,8 @@ only** (`Field::Header`); titles, errors and reasons skip nothing (`Field::Text`
 guards, `jobs::tripwire` walks the serialised view with the same detector and refuses it if a row
 escaped every guard. ID fields (`id`, `group_id`, `target_profile_id`, `requested_target`,
 `grant_id`) and timestamps are not guarded individually: in `get_job` a coordinate-like ID field
-trips the backstop, which refuses the whole view. `list_jobs` guards each row's `title` and
-`error_excerpt` and has **no** backstop; its ID fields (`id`, `group_id`, `target_profile_id`,
+trips the backstop, which refuses the whole view. `list_jobs` guards each row's `title`,
+`error_excerpt`, `source_ref` and `source_note` and has **no** backstop; its ID fields (`id`, `group_id`, `target_profile_id`,
 `requested_target`) are v4 UUIDs the app mints (`Uuid::new_v4` in `create_job_conn`, the group and
 profile commands) or the literal `local`, and its timestamps are SQLite's.
 
@@ -1768,7 +1792,8 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
   client; the cores clamp or refuse on their own. `read_output` without `query` is the tail and
   refuses a search-only argument; with `query` it is a search and refuses `lines`.
 - **Descriptions.** Each carries `RECOVERY_SENTENCE` (pinned for every listed tool), names the units
-  it returns, and stays under 700 bytes. `get_geometry` and `measure` say indices are 0-based;
+  it returns, and stays under 700 bytes (900 for `list_jobs` and `get_job`, which also carry the target and
+  lineage meanings, `LIST_JOBS` 867 bytes and `GET_JOB` 859: `lineage_meaning!`, pinned by `ctl:desc_lineage`). `get_geometry` and `measure` say indices are 0-based;
   `get_job` says its header is rebuilt from the parsed input, values outside the display
   allowlist are not shown, and geometry appears only as markers, "never the coordinate block"
   (pinned by `the_job_descriptions_say_what_each_null_target_means`); `read_output` says it is a bounded tail or search.

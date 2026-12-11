@@ -13,8 +13,8 @@
 //! error, the reasons, the notices, …) is checked whole, before any cut, and replaced by [`WITHHELD`]
 //! when it holds a coordinate-like row; `withheld_fields` names it and the rest is served. A failed
 //! job's stored error (its stderr tail, or else the last 20 lines of `output.out`:
-//! `local_backend::detect_completion`) is the common case. `list_jobs` guards its title and error
-//! excerpt the same way, and has no backstop (its ids are app-minted v4 UUIDs, and `requested_target`
+//! `local_backend::detect_completion`) is the common case. `list_jobs` guards its title, error
+//! excerpt, `source_ref` and `source_note` the same way, and has no backstop (its ids are app-minted v4 UUIDs, and `requested_target`
 //! is `local` or an app-minted profile id, so neither needs a guard). Behind `get_job`'s
 //! guards, [`tripwire`] walks the serialised view and refuses the whole view if a row escaped them,
 //! an ID field included.
@@ -42,6 +42,22 @@ pub const LIST_JOBS_MAX: u32 = 40;
 pub const TITLE_MAX_BYTES: usize = 120;
 /// A list row's error is an excerpt of this many bytes.
 pub const ERROR_EXCERPT_BYTES: usize = 240;
+/// A job's `source_ref` and `source_note` (ADR-031) are cut to these serialised-byte budgets, per
+/// tool. **`list_jobs`' are tight because of the page cap**: the largest page without the two fields
+/// is 35,946 bytes of the 40,000 ([`RESULT_CAP_BYTES`]; the worst row: every id 36 characters, both
+/// times, status `cancelling`, a title of exactly 120 bytes and an error of exactly 240 so neither
+/// is flagged cut, a 19-character energy), which leaves about 100 bytes a row for both fields
+/// together (a row holds a ref or a note, never both: the v27 CHECKs). 80 holds every ref but a
+/// SMILES one (`job:<36-character id>/…` is at most about 70 bytes) and the start of a note, which
+/// names the claimed ref and the step that refused it; the worst page then measures 39,066.
+/// **`get_job` has the room** and serves a ref **whole** — [`SOURCE_REF_VIEW_BYTES`] is the most a
+/// valid ref takes serialised (a SMILES ref of 1,000 characters, `"` and `\` two bytes each, is
+/// 2,014), so it only bounds a tampered column — and a note to the 500 bytes the column holds. A
+/// value cut in `list_jobs` ends in `…`, so a cut ref does not parse as a ref.
+pub const SOURCE_REF_LIST_BYTES: usize = 80;
+pub const SOURCE_NOTE_LIST_BYTES: usize = 80;
+pub const SOURCE_REF_VIEW_BYTES: usize = 2_100;
+pub const SOURCE_NOTE_VIEW_BYTES: usize = 500;
 /// `get_job`: the built header, the error and each MCP reason are cut to these lengths, and at most
 /// [`REASONS_MAX`] reasons are shown. A reason for a missing header or charge is cut to
 /// [`WHY_MAX_BYTES`].
@@ -88,6 +104,13 @@ pub struct JobSummary {
     /// The start of the error message, if any.
     pub error_excerpt: Option<String>,
     pub error_truncated: bool,
+    /// Where the job's coordinates came from (ADR-031): the canonical lineage ref, set only when they
+    /// were checked equal to the source's. `None` for an Unrecorded job and for one with no claimed
+    /// source. Cut to [`SOURCE_REF_LIST_BYTES`] here, [`SOURCE_REF_VIEW_BYTES`] in `get_job`.
+    pub source_ref: Option<String>,
+    /// Why a claimed source was not recorded (Unrecorded: then `source_ref` is `None`). Cut to
+    /// [`SOURCE_NOTE_LIST_BYTES`] here, [`SOURCE_NOTE_VIEW_BYTES`] in `get_job`.
+    pub source_note: Option<String>,
     /// Fields replaced by [`WITHHELD`] because they held a coordinate-like row (rule #9).
     pub withheld_fields: Vec<String>,
 }
@@ -116,6 +139,16 @@ fn origin_filter(s: &str) -> Result<JobOrigin, ToolError> {
     JobOrigin::from_db(s).map_err(|_| ToolError::refused(format!("origin `{}` is not `user` or `mcp`", echo(s))))
 }
 
+/// A job's lineage fields as the tools show them: each guarded whole (rule #9), then cut. The two
+/// are never both set (the v27 CHECKs); `source_job_id` is not shown.
+fn lineage_fields(guard: &mut Guard, source_ref: Option<String>, source_note: Option<String>, (ref_max, note_max): (usize, usize)) -> (Option<String>, Option<String>) {
+    let cut = |text: Option<String>, max: usize| text.map(|t| clip(&t, max).0);
+    (
+        cut(guard.opt("source_ref", source_ref, Field::Text), ref_max),
+        cut(guard.opt("source_note", source_note, Field::Text), note_max),
+    )
+}
+
 fn summary_of(job: Job) -> JobSummary {
     let mut guard = Guard::default();
     let title = guard.text("title", job.title, Field::Text);
@@ -127,6 +160,7 @@ fn summary_of(job: Job) -> JobSummary {
         }
         None => (None, false),
     };
+    let (source_ref, source_note) = lineage_fields(&mut guard, job.source_ref, job.source_note, (SOURCE_REF_LIST_BYTES, SOURCE_NOTE_LIST_BYTES));
     JobSummary {
         id: job.id,
         title,
@@ -142,6 +176,8 @@ fn summary_of(job: Job) -> JobSummary {
         energy_eh: job.energy,
         error_excerpt,
         error_truncated,
+        source_ref,
+        source_note,
         withheld_fields: guard.withheld,
     }
 }
@@ -258,6 +294,10 @@ pub struct JobView {
     pub mcp_reasons_note: Option<String>,
     pub grant_id: Option<String>,
     pub mcp_state: Option<String>,
+    /// See [`JobSummary::source_ref`].
+    pub source_ref: Option<String>,
+    /// See [`JobSummary::source_note`].
+    pub source_note: Option<String>,
     /// Fields replaced by [`WITHHELD`] because they held a coordinate-like row (rule #9).
     pub withheld_fields: Vec<String>,
 }
@@ -385,6 +425,7 @@ pub fn get_job(conn: &Connection, id: &str) -> Result<JobView, ToolError> {
         None => (None, false),
     };
     let remote_host = guard.opt("remote_host", job.remote_host, Field::Text);
+    let (source_ref, source_note) = lineage_fields(&mut guard, job.source_ref, job.source_note, (SOURCE_REF_VIEW_BYTES, SOURCE_NOTE_VIEW_BYTES));
     let view = JobView {
         id: job.id,
         title,
@@ -412,6 +453,8 @@ pub fn get_job(conn: &Connection, id: &str) -> Result<JobView, ToolError> {
         mcp_reasons_note,
         grant_id: job.grant_id,
         mcp_state: job.mcp_state,
+        source_ref,
+        source_note,
         withheld_fields: guard.withheld,
     };
     within_cap(tripwire(view)?, RESULT_CAP_BYTES)

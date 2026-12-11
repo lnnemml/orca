@@ -489,7 +489,7 @@ now exposed.)*
 | tool | kind | reuses | notes |
 |---|---|---|---|
 | `list_jobs` | read | `list_jobs_conn` | filters: status, origin, group; paged |
-| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5) |
+| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2) |
 | `get_results` | read | `results::read_job_results` | a bounded summary with units in the field names (rule #11): energy (Eh), `converged`, imaginary-mode count and values (cm⁻¹), thermochemistry, scan profile, NEB summary |
 | `get_geometry` | read | the source readers of (4) | xyz with charge and multiplicity and their source. Refused above 600 atoms, with a pointer to `measure` |
 | `measure` | read | `xtb::distance`/`angle`/`dihedral` | distance, angle or dihedral by 0-based indices on a source. A number for the model to **quote**, not compute. Cross-checked against ASE on fixtures |
@@ -1164,7 +1164,7 @@ The decision text above stands, except where an item below says it replaces or q
    - **`get_job`.** `get_job_conn` returns the full `Job`, with `input_content` and `scene_json`.
      M2b serialises a **projection**, never `Job`. Control: any field of the projection carrying a
      coordinate line.
-     `get_job`'s header is reconstructed from M1a's parsed structure, and raw header text is never served (decided by Anton after two verifier FAILs on filtering, M2b): `!` tokens are shown with every numeric-looking one hidden; allowlisted keys show their admitted values; `%geom Constraints` entries are shown with their targets, although the M1a SUBMITTED allowlist admits only `{C n C}`; a display-only list shows exactly one integer value for `%pal nprocs`, `%scf MaxIter`, `%neb NImages` and `%geom Recalc_Hess` (any other value hidden), and `%maxcore N` comes from the strict reader; every other key is named without values; geometry constructs are markers; every error the view builds (the header's, the charge and multiplicity's, a coordinate row's) is a kind and a line, while the job's `error` field is ORCA's stored text, guarded by the tripwire; and the rule-#9 tripwire replaces any field holding a coordinate-like row (a geometry line, which in text fields means a geometry opener `* xyz`/`* int`/`* gzmt`/`* xyzfile` in any case and spacing, also after ORCA's input-echo prefix, and in the header field any `*` line; or an element-or-label token followed by ≥3 numbers at any position on a line; a `{` or `=` line is skipped in the header field only) with a "withheld" marker and serves the rest. The ID fields are not guarded one by one: a coordinate-like ID field trips the backstop (`jobs::tripwire`, a walk of the whole serialised view) and refuses the whole `get_job` view; `list_jobs` guards its title and `error_excerpt` and has no backstop (its IDs are v4 UUIDs). The exact definitions of "numeric-looking", "label" and "numbers" are in [mcp-server.md](../modules/mcp-server.md), "The read tools", `get_job`.
+     `get_job`'s header is reconstructed from M1a's parsed structure, and raw header text is never served (decided by Anton after two verifier FAILs on filtering, M2b): `!` tokens are shown with every numeric-looking one hidden; allowlisted keys show their admitted values; `%geom Constraints` entries are shown with their targets, although the M1a SUBMITTED allowlist admits only `{C n C}`; a display-only list shows exactly one integer value for `%pal nprocs`, `%scf MaxIter`, `%neb NImages` and `%geom Recalc_Hess` (any other value hidden), and `%maxcore N` comes from the strict reader; every other key is named without values; geometry constructs are markers; every error the view builds (the header's, the charge and multiplicity's, a coordinate row's) is a kind and a line, while the job's `error` field is ORCA's stored text, guarded by the tripwire; and the rule-#9 tripwire replaces any field holding a coordinate-like row (a geometry line, which in text fields means a geometry opener `* xyz`/`* int`/`* gzmt`/`* xyzfile` in any case and spacing, also after ORCA's input-echo prefix, and in the header field any `*` line; or an element-or-label token followed by ≥3 numbers at any position on a line; a `{` or `=` line is skipped in the header field only) with a "withheld" marker and serves the rest. The ID fields are not guarded one by one: a coordinate-like ID field trips the backstop (`jobs::tripwire`, a walk of the whole serialised view) and refuses the whole `get_job` view; `list_jobs` guards its title, `error_excerpt`, `source_ref` and `source_note` and has no backstop (its IDs are v4 UUIDs). The exact definitions of "numeric-looking", "label" and "numbers" are in [mcp-server.md](../modules/mcp-server.md), "The read tools", `get_job`.
    - **`get_results`.** `read_job_results` returns per-atom arrays. M2b builds the bounded summary,
      with units in the field names (rule #11).
    - **`measure`.** Results are `distance_ang`, `angle_deg` and `dihedral_deg` (rule #11).
@@ -2474,8 +2474,18 @@ the decision-4 and read-tool text above changes when each one lands.
    - `create_job`, `get_geometry`, `measure` and `compare_geometry` gain it alike.
    - The classification is unchanged (`ScanFrame`, `converged: None`). The syntax is unchanged.
    - `SourceRef::parse` does not accept ADR-031's lineage-only `mode:` kind.
-2. **Lineage fields (ADR-031 F4, unit L5).**
+2. **Lineage fields (ADR-031 F4, unit L5) — read side landed with L5 (2026-12-11).**
    - `get_job` and `list_jobs` return `source_ref` and `source_note`, as nullable strings, clipped per row
-     and passed through `guard.text`.
+     and passed through `guard.text`. `source_job_id` is not returned.
+   - The read-tool output descriptions say what each field means: decision 7's table row for `get_job`
+     names both, the tool descriptions (`LIST_JOBS`, `GET_JOB` in `mcp/server/read_tools.rs`) carry
+     "source_ref: the source its coordinates were checked equal to, else null; source_note: why a
+     claimed source was not recorded, else null", then say that in `list_jobs` either may be cut (ending in
+     `…`) and `get_job` gives the full ref. That pushes the two job descriptions (867 and 859 bytes) past
+     700, so they keep a 900-byte cap (the others keep 700; `move_jobs` keeps 800).
+   - The clip is per tool because of the 40,000-byte page cap: `list_jobs` 80 bytes for each field
+     (the largest page, worst row, is 35,946 bytes without the fields and 39,066 with them), `get_job`
+     serves the ref whole (Anton, 2026-12-11; bounded at 2,100 serialised bytes, past any valid ref) and
+     the note to 500. The module page, "The read tools", has the numbers.
    - `create_job` stamps `source_ref` in step A. It writes `source_job_id` only if the source job still
      exists in step A's transaction.
