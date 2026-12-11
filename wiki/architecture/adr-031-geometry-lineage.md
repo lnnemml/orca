@@ -1,7 +1,7 @@
 # ADR-031: Geometry lineage — where a job's coordinates came from
 
 **Status:** **Accepted** · 2026-12-10 (Anton) — designed from the Draft of 2026-12-07; DESIGN round 1 FAIL →
-revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10), L2 ✅ `cd94353` (2026-12-11); L3–L5 not started.
+revision 1 (F5 by Anton); round 2 PASS WITH FINDINGS → revision 2. Units: L1 ✅ `97bd2ae` (2026-12-10), L2 ✅ `cd94353` (2026-12-11), L3 ✅ `95dc279` (2026-12-11); L4–L5 not started.
 **Relates:** [ADR-030](adr-030-organization-workspace.md) (split from its §4 at revision 3; its picker does
 not read lineage), [ADR-027](adr-027-mcp-orchestration-server.md) (decision 4, the source grammar,
 `mcp/resolve.rs`; the `mcp_audit` row; amended by this ADR in two places, §9),
@@ -350,7 +350,8 @@ on the card.
 create returns (a refine opens its child's detail, which is keyed by the job id and remounts; New Job leaves for
 the detail or the Jobs list). There the creator passes the line on with the navigation and the screen the click
 lands on shows it once: a refine's child detail (`createdNotice` through `onOpenAndRun`), New Job's Create &
-Run detail, New Job's Create → the Jobs list's notice. The fan-outs that stay on their page (the DFT re-opt in
+Run detail, New Job's Create → the Jobs list's notice. *(The two detail cases are superseded by §8's L4
+clarification: the detail's card says it.)* The fan-outs that stay on their page (the DFT re-opt in
 Job detail, the Connectivity panel) show one line per Unrecorded child, named by its title, under their report.
 The note is shown on one line, cut at 200 characters.
 
@@ -480,6 +481,24 @@ that neither part reaches, stay **None** rather than a guess.
   - The raw canonical ref is always the tooltip.
 - The card fetches the chain once per job open. No polling: a stamp never changes after the insert.
 
+*Clarification (2026-12-11, L4 Part B; Anton's decisions):*
+1. **A whole-job ref `job:<id>` shows no frame qualifier.** The element is its id and title only
+   (`d316e31a OptTS`); a frame label follows a "·" only for `scan`, `neb`, `goat` and `mode` refs.
+2. **An Unrecorded oldest ancestor is shown.** When the walk ends at a job that names no source and that job
+   carries a `source_note`, the chain ends with "… (джерело не записано: <причина>)" beside that ancestor (the
+   note on one line, cut at 120 characters), so a chain broken by an unrecorded write is not mistaken for a true
+   root. A None ancestor ends the chain silently; the asked job's own Unrecorded line stays the card's
+   "Джерело не записано — <source_note>".
+3. **The card replaces the create-time banner on the detail.** With the card on the detail, the Unrecorded line
+   of §8 is the one place a child's missing source is said there. The "створено без джерела" notice that a create
+   passed on with its navigation (§4's L3 Part B clarification: `createdNotice` through `onOpenAndRun` and New Job's
+   `onOpenDetail`) is no longer carried to the detail. It stays where no card is in view: New Job's Create → the
+   Jobs list's notice, the per-child lines of the DFT re-opt and Connectivity fan-outs, and the refine panel's
+   failure report when the child was created but not opened.
+4. **The end texts** are plain strings: "джерело видалено (<ref>)", "молекула <id>", "SMILES <s>", a cycle or the
+   32-hop cap saying the chain is not whole, and a stored ref the display parser cannot read (not canonical) shown
+   as it is with "ref не розпізнано" — never labelled.
+
 ### 9. MCP
 
 - **`create_job` writes Recorded** through `create_job_with_source_conn` in step A. The ref is the canonical
@@ -493,7 +512,7 @@ that neither part reaches, stay **None** rather than a guess.
   *Clarification (2026-12-11, L3; Anton's decision):* one case is Unrecorded, not refused. A source that passed
   MCP's parse (so it resolved and the assembly's re-parse checked the input against it) but fails lineage's own
   canonical check (§2) is written **Unrecorded** with the reason, and the job is created (D4). The stamp is
-  decided inside step A, after the charge, and must not fail (`mcp_source_stamp`). The case is unreachable for a
+  decided inside step A, before the charge, and must not fail (`mcp_source_stamp`). The case is unreachable for a
   source `resolve_source` parsed (pinned by a test); it is a bug in our format, not a fact about the source. A
   source that does not resolve is still refused (R4).
 - **ADR-027 amendment 1 (F2).** Decision 4's `job:<id>/scan:<k>` reads "scan frame k: `read_scan_geometries`,

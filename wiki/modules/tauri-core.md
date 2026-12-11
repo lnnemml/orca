@@ -59,6 +59,19 @@ never runs a binary). The runtime mechanics of running ORCA live in
     `None`, and an Unrecorded note that is empty or over 500 bytes. The id written is **recomputed** as
     `f(ref)` and written through `(SELECT id FROM jobs WHERE id = ?)`, so a source that does not exist at
     the write leaves the ref with a NULL id (the deleted-source state of §6), never a 787.
+  - **`lineage/chain.rs`** — the job card's two **read** commands (ADR-031 §8, L4; no write, no filesystem),
+    registered in `lib.rs`. `get_source_chain(job_id) -> SourceChain { elements: Vec<ChainElement {id, title,
+    status, source_ref, source_note}>, end: ChainEnd }`, **newest last** (the last element is the job asked
+    about; each element's `source_ref` is the frame of the *previous* one it was seeded from). The walk
+    follows `source_job_id` at most `MAX_HOPS` = 32 times (so ≤ 33 elements) and keeps a visited set — a
+    cycle is data the CHECKs and the FK do not forbid (`source_job_id = id` satisfies both). `end`
+    (`{"kind": ...}`, snake_case) says what the walk stopped on, in stored terms: `root` (the oldest names no
+    source — a None or an Unrecorded job, whose `source_note` is on its element), `ref {source_ref}` (the
+    oldest still has a ref and no job: a deleted source, `molecule:`, `smiles:` — also a `source_job_id`
+    whose row is gone with the FK off; the ref is returned as stored, never resolved), `cycle {job_id}`,
+    `capped`. `NotFound` for an unknown id. `list_derived_jobs(job_id) -> Vec<DerivedJob {id, title, status,
+    source_ref}>` is `WHERE source_job_id = ?1 ORDER BY created_at, id` on `idx_jobs_source_job` (a test
+    plans it); the frame label is built in TypeScript (`jobs/lineage-ref.ts`). `NotFound` for an unknown id.
   - **`lineage/backfill.rs`** — the startup pass of ADR-031 §7. `backfill_on_startup(conn) ->
     Option<BackfillReport>` is what `lib.rs` calls (see "Startup sequence"): with the `lineage_backfill`
     settings key set it runs nothing (`None`); otherwise it runs `backfill_sources_conn` once and sets the

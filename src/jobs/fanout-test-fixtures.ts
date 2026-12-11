@@ -155,6 +155,8 @@ export function fakeTauri(jobs: Record<string, Job>, over: Partial<Record<string
         return FANOUT_PROFILES;
       case "list_groups":
         return [];
+      case "list_derived_jobs":
+        return []; // the job card's "Похідні" read (ADR-031 §8): none unless a test says otherwise
       case "fitted_maxcore":
         return args.target == null
           ? { mib: LOCAL_FITTED, source: "local_fitted", clamped: false }

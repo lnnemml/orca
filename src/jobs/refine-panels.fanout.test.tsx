@@ -191,23 +191,26 @@ describe.each(Object.keys(PANELS))("%s refine — the child's source (ADR-031 §
     expect(String(sent.inputContent)).toMatch(new RegExp(`\\nC +0\\.00000000 +0\\.00000000 +${SENT[name].seedZ.replace(".", "\\.")}\\n`));
   });
 
-  // CONTROL: drop the notice from `runOptTsRefine`'s open (`r.openAndRun(id, t)`) → red.
-  it("opens an Unrecorded child with its one-line warning, a Recorded one without", async () => {
+  // The open carries the id and the target and nothing else, whether the child is Unrecorded or
+  // Recorded: the Unrecorded line is the child's own card (ADR-031 §8, L4 Part B). CONTROL: put the
+  // third argument back in `runOptTsRefine`'s open (`r.openAndRun(id, t, unrecordedWarning(…))`) → red.
+  it("opens an Unrecorded child and a Recorded one the same way — id and target only", async () => {
     const note = "atom 1 (C) lies 1.0e-1 Å from `job:src/scan:1`";
     for (const [stamp, want] of [
-      [{ source_ref: null, source_job_id: null, source_note: note }, `створено без джерела: ${note}`],
-      [{ source_ref: "job:src/scan:1", source_job_id: "src", source_note: null }, null],
+      [{ source_ref: null, source_job_id: null, source_note: note }, 2],
+      [{ source_ref: "job:src/scan:1", source_job_id: "src", source_note: null }, 2],
     ] as const) {
       const t = tauri({
         create_optts_job: (args) => makeJob({ id: "child-1", title: String(args.title), ...stamp }),
       });
       invokeMock.mockReset();
       invokeMock.mockImplementation(t.impl);
-      const opened: [string, string | null, string | null | undefined][] = [];
-      render(p.render((id, target, createdNotice) => opened.push([id, target, createdNotice])));
+      const opened: unknown[][] = [];
+      render(p.render((...a: unknown[]) => void opened.push(a)));
       await waitFor(() => expect(runOn().value).toBe("p-uni"));
       fireEvent.click(await p.trigger());
-      await waitFor(() => expect(opened).toEqual([["child-1", "p-uni", want]]));
+      await waitFor(() => expect(opened).toEqual([["child-1", "p-uni"]]));
+      expect(opened[0]).toHaveLength(want);
       cleanup();
     }
   });

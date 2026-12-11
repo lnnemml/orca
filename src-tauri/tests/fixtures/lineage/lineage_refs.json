@@ -29,7 +29,8 @@
     { "text": "job:a/mode:6:+0.30", "canonical": "job:a/mode:6:+0.3" },
     { "text": "job:a/mode:6:+3e-1", "canonical": "job:a/mode:6:+0.3" },
     { "text": "job:a/mode:6:+1.0", "canonical": "job:a/mode:6:+1" },
-    { "text": "job:a/mode:6:+.5", "canonical": "job:a/mode:6:+0.5" }
+    { "text": "job:a/mode:6:+.5", "canonical": "job:a/mode:6:+0.5" },
+    { "text": "job:a/mode:6:+0.30000000000000001", "canonical": "job:a/mode:6:+0.3" }
   ],
   "invalid": [
     "job:a/mode:6:+0",

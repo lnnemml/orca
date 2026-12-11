@@ -41,8 +41,6 @@ type Screen =
       autoRun: boolean;
       runTarget: string | null;
       fanoutChild: boolean;
-      /** The warning of a job just created without a recorded source (ADR-031 §4), or null. */
-      createdNotice: string | null;
     };
 
 const DOT_COLOR: Record<SidecarState, string> = {
@@ -106,14 +104,14 @@ function App() {
 
   // `runTarget` is where an `autoRun` submits (New Job's or a fan-out's "Run on" choice); null = this
   // machine. `fanoutChild`: a navigating refine's child (ADR-024 o27.12.2) — a refused server submit
-  // then says it was fitted for that server. `createdNotice`: the create that opens the view came back
-  // without a recorded source (ADR-031 §4) — said once, on the view it lands on.
+  // then says it was fitted for that server. (A child created without a recorded source says so on its
+  // own card — ADR-031 §8 — so no notice travels with the navigation.)
   const openDetail = useCallback(
     (
       jobId: string,
       autoRun: boolean,
       runTarget: string | null = null,
-      opts: { fanoutChild?: boolean; createdNotice?: string | null } = {},
+      opts: { fanoutChild?: boolean } = {},
     ) => {
       setScreen({
         kind: "job-detail",
@@ -121,7 +119,6 @@ function App() {
         autoRun,
         runTarget,
         fanoutChild: opts.fanoutChild ?? false,
-        createdNotice: opts.createdNotice ?? null,
       });
     },
     [],
@@ -257,12 +254,11 @@ function App() {
           autoRun={screen.autoRun}
           runTarget={screen.runTarget}
           fanoutChild={screen.fanoutChild}
-          createdNotice={screen.createdNotice}
           onBack={() => setScreen({ kind: "jobs" })}
           onIterate={(job) => seedNewJob({ kind: "iteration", job })}
           onUseConformer={(seed) => (seed ? seedNewJob(seed) : setScreen({ kind: "new-job" }))}
           onOpenJob={(id) => openDetail(id, false)}
-          onOpenAndRun={(id, target, createdNotice) => openDetail(id, true, target, { fanoutChild: true, createdNotice })}
+          onOpenAndRun={(id, target) => openDetail(id, true, target, { fanoutChild: true })}
         />
       )}
 

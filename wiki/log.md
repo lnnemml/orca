@@ -16429,3 +16429,155 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   1765 passed, 0 failed, 36 ignored (+1); `cargo check` / `--tests` warning-clean (vendored `tao` only).
 - **Wiki:** `modules/tauri-core.md` (the containment), `modules/frontend.md` (the note in the refine's report).
 - **Next:** verifier CODE → Anton's live + chemistry gate → commit.
+
+## [2026-12-11] milestone | ADR-031 L3 live gate passed; committed `95dc279`
+- Anton's live + chemistry gate (2026-12-11): "Все працює". Read from the live DB afterwards (read-only, by the
+  orchestrator): `schema_version` 27, `lineage_backfill = completed`, 605 of 707 jobs carry a Recorded source (604 from
+  the startup pass — 17 re-opt + 587 MCP — and one new scan-profile refine `job:8ae23d6c…/scan:11`), 0 Unrecorded,
+  integrity ok, no FK violation. Only that one refine was still present in the DB; Anton confirmed he exercised the
+  other gate items (2D node, NEB band TS, Connectivity ± with the basins, re-opt, NEB from New Job incl. an edited
+  buffer) — recorded as his confirmation, not as a DB observation.
+- Verifier CODE: Part A PASS WITH FINDINGS (1 MED doc → Anton: an MCP own-format failure is Unrecorded, ADR §9
+  clarified); A+B round 1 PASS WITH FINDINGS (1 MED: no panic containment in the startup pass — fixed with
+  `catch_unwind` + rollback); round 2 PASS WITH FINDINGS (2 LOW docs) at tree `8405121`; committed with the tree-hash
+  binding. Backup before the first launch: `orcastudio.db.bak-2026-12-11-pre-l2` (the DB had not changed since).
+- Round-2 LOWs closed here: ADR-031 §9's clarification now says the MCP stamp is decided in step A **before** the
+  charge (it said "after"); the L3 `fix` entry's vitest line was 143 files + 1 skipped, 2077 passed + 2 skipped.
+- **Carried to L4:** the Unrecorded `createdNotice` banner on a child's detail duplicates the card's
+  "Джерело не записано" line once L4 lands — drop one; the stamp-write structural scan cannot see SQL built with
+  `format!`/`concat!` (documented).
+- **Next:** L4 — the card ("Джерело", "Похідні (N)", the Unrecorded line; "точка N" in the 2D tooltip), then L5 (MCP
+  reads of the two fields).
+
+## [2026-12-11] feat | ADR-031 L4 Part A — get_source_chain, list_derived_jobs, the ref labels
+- **Main risk:** the walk must terminate and never lie; the labels must carry the source panel's own numbering; TS
+  and Rust must agree on what is canonical. Part A is the pure, tested core: no card UI yet.
+- **Rust** (`src-tauri/src/lineage/chain.rs`, registered in `lib.rs`, read-only): `get_source_chain(job_id) ->
+  SourceChain { elements (newest last, each {id, title, status, source_ref, source_note}), end }` — at most 32 hops
+  (≤ 33 elements), a visited set, and `end` ∈ `root | ref {source_ref} | cycle {job_id} | capped`: a deleted source,
+  `molecule:` and `smiles:` end with the stored ref as text, a missing row behind a `source_job_id` (FK off) the same,
+  and a cap or a cycle says the chain is not whole instead of ending silently. `list_derived_jobs(job_id) ->
+  [{id, title, status, source_ref}]` (`WHERE source_job_id = ?1 ORDER BY created_at, id`, planned on
+  `idx_jobs_source_job`). Both `NotFound` for an unknown id. 11 tests in `lineage/chain/tests.rs`: None, Unrecorded,
+  a 3-job chain newest-last, molecule + SMILES ends, a deleted source (direct and mid-chain), a dangling id, the cap
+  (40 jobs → 33 elements `Capped`; exactly 33 → `Root`), a self-loop and a two-job loop, unknown id + "a read writes no
+  row" (`total_changes`), the derived list, the index plan.
+- **TypeScript** (`src/jobs/lineage-ref.ts`, wrappers + types in `src/jobs/lineage.ts`): `parseCanonicalRef` accepts
+  exactly Rust's canonical texts (index `0|[1-9]\d*`; δ signed, non-zero, no exponent, shortest round-trip), checked
+  on the shared `lineage_refs.json` (`canonical` / `notCanonical` / `invalid`); `describeRef` gives `{canonical,
+  label, raw}` and **no label for a ref that is not canonical** (the card shows `raw`); `frameLabel`: scan "точка k+1",
+  GOAT "конформер k+1", NEB "TS" / "образ k" (0-based), mode `col<k>, ±δ Å` via `modeLabelOrColumn(k, [])` and the stored
+  δ text verbatim; `chainLinks` (each element carries the frame its successor was seeded from) and `chainEndText`.
+  Each label is pinned to its panel line by a source-pin test: `ScanProfilePanel.tsx:178` `point {clamped + 1}`
+  (`:215` `scan-point-${clamped + 1}`), `JobDetailScreen.tsx:395` `re-opt #${confs[i].index + 1}`,
+  `NebBandPanel.tsx:474` `Image {clampedImage} / {nImages - 1}` (`:520` `neb-image-${clampedImage}`),
+  `mode-export.ts:80` `` `col${modeIndex}` ``.
+- **Controls (each shown red, then restored byte-identical):** `ctl:cap` — drop the `elements.len() >= MAX_HOPS` break →
+  `the_walk_is_capped_at_32_hops_and_says_so` red (`[ctl:cap]` left 40, right 33); `ctl:visited` — drop the
+  `visited.contains` break → `a_cycle_in_the_data_terminates_and_is_named` red (the self-loop walks to 33 copies of one
+  job); derived filter — `WHERE source_ref IS NOT NULL OR ?1 = 1` → `the_derived_jobs_are_the_children_by_source_job_id`
+  and `the_derived_query_uses_the_source_job_index` red (a foreign child listed); `ctl:index` — the same plan on
+  unindexed `source_note` reads `SCAN`, so the plan assertion tells the two apart. TS: `ctl:ts_canonical` (a leading
+  zero allowed → `job:a/scan:007` accepted, 4 failures; an optional sign → `job:a/mode:6:0.3` accepted; the shortest
+  check and the trailing-zero rule removed → `+0.30` and `+0.30000000000000001` accepted), `ctl:label_scan` (`k` for
+  `k+1` → `expected 'точка 0' to be 'точка 1'`), `ctl:label_goat` (`'конформер 0'`), `ctl:label_neb` (`k+1` → `'образ 4'`
+  for `neb:3`), `ctl:label_mode` (a re-implemented `col ${k}, 0.3 Å` → `expected 'col 6, 0.3 Å' to be 'col6, +0.3 Å'`),
+  `ctl:no_label` (a label on a non-canonical ref → red naming `job:a/scan:007`), the wrapper's argument key
+  (`job_id` for `jobId` → red), a raw `invoke("get_source_chain")` in `src/jobs/zz-tmp.ts` → the source pin names the
+  file, and the panel pin (`point {clamped}` in `ScanProfilePanel.tsx`, restored by `git checkout`) → red.
+- **Counts.** `npx tsc --noEmit` clean; `npx vitest run` 145 files, 2095 passed (+1 file, +16); `cargo test --lib`
+  1776 passed, 0 failed, 36 ignored (+11); no warning from the new files.
+- **Wiki:** `modules/tauri-core.md` (the two commands, `lineage/chain.rs`), `modules/frontend.md` (the parser, labels and
+  wrappers), `modules/results-ui.md` (one line: the scan number on the card; the card UI lands in Part B).
+- **Open for Part B:** the card's wording is partly mine, not the ADR's: a whole-job ref (`job:<id>`) has no frame label
+  (the chain shows no qualifier there); the end texts are plain strings without the ADR's backticks ("джерело видалено
+  (job:…/goat:0)"); a cycle / cap / unreadable-ref text is new; the mode label is `col6, +0.3 Å` (the `modeLabelOrColumn`
+  form has no space after `col`). The Unrecorded line "Джерело не записано — <note>" and the `createdNotice` duplicate
+  (carried from L3) are Part B. The ADR cites `ScanProfilePanel.tsx:177` / `JobDetailScreen.tsx:386`; the lines are now in
+  `src/scan/ScanProfilePanel.tsx:178` / `src/screens/JobDetailScreen.tsx:395`.
+- **Next:** verifier CODE, then Part B (the card: "Джерело", "Похідні (N)", the Unrecorded line; "точка N" in the 2D panel's
+  node tooltip), then the live gate.
+
+## [2026-12-11] feat | ADR-031 L4 Part B — the source card, Похідні, точка N
+- **Anton's decisions (recorded as ADR-031 §8's dated clarification):** (1) a whole-job ref `job:<id>` shows no frame
+  qualifier; (2) an Unrecorded oldest ancestor is shown — "… (джерело не записано: <причина>)", note on one line, cut at
+  120 characters — so a chain broken by an unrecorded write is not mistaken for a true root (Part A verifier LOW-3);
+  (3) the card replaces the create-time banner on the detail; (4) the end texts are plain strings.
+- **The card** (`src/jobs/SourceCard.tsx`, mounted by `JobDetailScreen` under the title block): "Джерело" — the chain
+  newest last, each ancestor a link (`onOpenJob`), the frame after a "·", the raw canonical ref as the tooltip, "ця
+  задача" last, the old end first (deleted source, molecule, SMILES, cycle, cap, an unreadable ref shown raw,
+  Unrecorded ancestor); Unrecorded → "Джерело не записано — <note>" (warn tone, no chain read); None → nothing (no chain
+  read); "Похідні (N)" from `list_derived_jobs` (short id, title, frame label, link; folded above 8). Both reads once
+  per job open; a failed read — or a reply that is not a list — is an error banner, never an empty chain or list.
+- **"точка N" on the 2D panel** (`src/scan/nodeMarkers.ts`, `ContourPlot`, `ScanSurface2dPanel`): the node markers carry
+  the hover "точка N", `N = grid.nodeRow(i1, i2)`, built by `scanPointLabel(nodeRow − 1)` — the same function as the
+  card's scan label. The marker order and the template are pure and tested; plotly's drawing is the live gate.
+- **The duplicate dropped:** `JobDetailScreen` has no `createdNotice` prop and no banner; App's `job-detail` state,
+  `openDetail`'s options, `OpenAndRun`'s third argument, New Job's `onOpenDetail` options and `runOptTsRefine`'s open no
+  longer carry one. **Kept:** New Job's Create → the Jobs list's notice, the per-child lines of the DFT re-opt and
+  Connectivity fan-outs, and `runOptTsRefine`'s failure report (child created, not opened). **Tests changed by design:**
+  `JobDetailScreen.fanout.test.tsx` (the banner test is now "says an Unrecorded job's missing source once, on its card —
+  no banner"), `fanout-refine.test.ts` and `refine-panels.fanout.test.tsx` (the open carries the id and the target only),
+  `NewJobScreen.draft.test.tsx` (Create & Run → `onOpenDetail("neb-1", true, null)`), `lineage.test.ts` (the App source
+  pin: nothing rides to `<JobDetailScreen>`); `fanout-test-fixtures.ts` answers `list_derived_jobs` with `[]`.
+- **Part A LOWs closed:** LOW-2 — `canonicalDelta`'s doc says JS and Rust may differ on the last digit of a 17-digit δ at
+  |δ| ≥ ~1.3e13, which the TS parser refuses, and that `chainEndText` shows such a ref as "ref не розпізнано"/raw;
+  LOW-4 — `job:a/mode:6:+0.30000000000000001` is in `lineage_refs.json` `notCanonical`, read by both the Rust and the TS
+  tests (`lineage::` 50 passed, 2 ignored). **LOW-1, a correction to the Part A entry above:** its counts were
+  145 files / 2095 passed; the verifier's run of that tree was 144 files + 1 skipped and 2093 passed + 2 skipped.
+- **Controls (each shown red, then restored byte-identical — `cmp` against the saved copy):** the chain rendered
+  newest-first (`ctl:links`) → `expected 'Джерело:c0ffee00 refine →d316e31a Opt…' to be 'Джерело:6ab71f69 GOAT · конформер 1 →…'`;
+  the `recorded` gate dropped → `expected 1 to be +0` (a None job reads a chain); the Unrecorded line off → red;
+  `chainEnding` null for `root` (`ctl:ancestor`) → `expected null to be '… (джерело не записано: atom 1 (H) li…'`, in the card
+  and in the unit test; the ancestor note uncut → red; a failed chain read shown as an empty chain (`ctl:honest`) → red; a
+  failed derived read swallowed → red; `точка ${k}` for `k+1` → 6 failures across the card, the parser, the markers;
+  the effect keyed on the whole job (`ctl:once`) → `expected [ 3, 3 ] to deeply equal [ 1, 1 ]`; the create-time banner back
+  on the detail → `expected <div class="banner warn" …> to be null`; `<SourceCard>` dropped from the detail → red;
+  the notice back in `runOptTsRefine`'s open → `expected [ 3 ] to deeply equal [ 2 ]`; `{ createdNotice }` back in
+  `NewJobScreen`'s Create & Run → `expected "vi.fn()" to be called with arguments: [ 'job-1', true, 'p1' ]`; `createdNotice` back
+  on `<JobDetailScreen>` in App → the source pin is red; the tooltip's `nodeRow` unshifted (`ctl:node_label`) →
+  `expected 'точка 2' to be 'точка 1'`; the hover template without `%{customdata}` → red; the marker order transposed →
+  `expected 'точка 91' to be 'точка 10'`; the shortest-round-trip check dropped → `[ctl:ts_canonical]
+  job:a/mode:6:+0.30000000000000001: expected { kind: 'mode', … } to be null` (the new fixture case).
+- **Counts.** `npx tsc --noEmit` clean; `npx vitest run` 148 files, 2119 passed (+3 files, +24 against Part A's 145/2095);
+  `cargo test --lib lineage::` 50 passed, 2 ignored (the full `--lib` was 1776 passed in Part A; Part B changes no Rust but the
+  fixture file). Not run: `tauri dev`; the live DB.
+- **Live gate (Anton, WebKitGTK) — checklist:**
+  1. Open a re-opt child of a GOAT job: "Джерело: 6ab71f69 <GOAT title> · конформер N → ця задача"; the GOAT job's card
+     lists "Похідні (N)" with each child's "конформер k"; click a link in either direction.
+  2. Open a Connectivity child (mode ±): the label reads `col<k>, ±δ Å`; the TS job's card lists both children.
+  3. Open a scan-profile refine child and a 2D-node refine child: "точка N" on the card matches the point shown on the
+     source's panel (1D: "point N / M"; 2D: hover the grid node — the marker hover reads "точка N").
+  4. A NEB TS refine child: "TS". An edited-NEB-buffer job (Create & Run): the card shows the warn line "Джерело не
+     записано — …", and there is **no second** "створено без джерела" banner.
+  5. A job whose source was deleted: "джерело видалено (job:…)"; a chain with an Unrecorded ancestor: "… (джерело не записано: …)".
+  6. A plain New Job: no "Джерело" row; a job with many children: "Похідні" folded under its count.
+  7. Hover the plotly node markers in the 2D panel (they were `hoverinfo: skip` before): the "точка N" tooltip appears and does
+     not break the contour's own hover or the click-to-refine.
+- **Wiki:** `modules/frontend.md` (the card, `chainEnding`, `scanPointLabel`, the dropped notice), `modules/results-ui.md`,
+  `modules/scan-surface-2d.md` (the node hover), `modules/reactions-ui.md` (the NEB create's notice), ADR-031 §8 (the
+  dated clarification) and its §4 L3 clarification (marked superseded for the two detail cases).
+- **Next:** verifier CODE → Anton's live gate → commit.
+
+## [2026-12-11] fix | ADR-031 L4 — verifier findings (ΔE on the node hover, render-gate and link tests)
+- **MED — the node hover hid the contour's ΔE.** Plotly's `closest` hover keeps the nearest point only, so within ~20 px
+  of a node the marker's "точка N + coordinates" replaced the contour's "ΔE: … kcal/mol". The marker now carries
+  `customdata = [label, ΔE]` and its template reads `точка N` / `ΔE: %{customdata[1]:.2f} kcal/mol` / coordinates — the
+  contour's own line (value, unit, format) through one `energyLine` helper. The two traces are now built by the pure
+  `gridTraces` in `src/scan/nodeMarkers.ts` (`ContourPlot` only draws them); the contour's template is pinned
+  byte-for-byte unchanged. **Checked in jsdom by trace data only** (every node's `customdata` ΔE equals the grid's value
+  at that node, the product corner is 0); what plotly draws on hover is Anton's live gate (checklist item 7 of the Part B
+  entry: the tooltip now also shows ΔE).
+- **LOW-1 — the None/Unrecorded render gate.** Both tests now assert no `source-chain-loading` and no "Джерело:" text in the
+  card. **LOW-2 — links never run.** A `JobDetailScreen` test clicks a chain link and a "Похідні" link: `onOpenJob` gets
+  `goat` then `grand`, `onOpenAndRun` is never called, no `submit_job`. **LOW-3 — stale text:** `frontend.md` ("the card UI
+  itself lands in Part B") and the comment in `runOptTsRefine`. **LOW-4 — correction to the Part B entry's counts:** the
+  verifier's run of that tree was 147 files + 1 skipped, 2117 passed + 2 skipped.
+- **Controls (red, then restored byte-identical):** marker template without the ΔE line → `expected '%{customdata[0]}<br>
+  coordinate 2 (Å):…' to be '%{customdata[0]}<br>ΔE: %{customdata[…'`; marker `customdata` with the wrong cell → `точка 2 ΔE:
+  expected 67.64999543974814 to be 67.60649648301175`; the contour's template without its ΔE line → red (the byte-for-byte
+  pin); the render gate `{recorded ? <ChainRow` → `{true ? …` → `expected <div class="muted" …> to be null` (None and
+  Unrecorded tests); `<SourceCard onOpenJob={(id) => onOpenAndRun(id, null)}>` → `expected "vi.fn()" to not be called at all,
+  but actually been called 2 times`.
+- **Counts.** `npx tsc --noEmit` clean; `npx vitest run` 148 files, 2121 passed (+2); no Rust change.
+- **Next:** verifier CODE → Anton's live gate → commit.

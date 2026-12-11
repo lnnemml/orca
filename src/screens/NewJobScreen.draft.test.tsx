@@ -746,10 +746,12 @@ describe("the remaining draft fields survive a tab switch", () => {
   });
 
   // ADR-031 §4: a NEB job created without a recorded source (an edited reactant block) says so on the
-  // screen the click lands on — the Jobs list after Create, the detail after Create & Run; a Recorded
-  // one says nothing (the calls keep their old arity). CONTROL: drop `createdNotice` from either call
-  // in `NewJobScreen.create()` → red.
-  it("an Unrecorded NEB create passes its one-line warning to the screen it lands on", async () => {
+  // screen the click lands on — the Jobs list after Create (the notice), the detail after Create & Run
+  // (nothing is passed: the job's own card says it, ADR-031 §8); a Recorded one says nothing (the calls
+  // keep their old arity). CONTROL: drop `createdNotice` from `onCreatedDraft`'s call in
+  // `NewJobScreen.create()` → red; pass `{ createdNotice }` to `onOpenDetail` again → the second
+  // expectation is red.
+  it("an Unrecorded NEB create passes its one-line warning to the Jobs list, and nothing to the detail", async () => {
     parsedJobs = [
       { id: "r", title: "H2 short", status: "parsed", input_content: H2_INPUT } as Job,
       { id: "p", title: "H2 long", status: "parsed", input_content: H2_INPUT } as Job,
@@ -776,7 +778,7 @@ describe("the remaining draft fields survive a tab switch", () => {
     await generate();
     fireEvent.click(screen.getByText("Create & Run"));
     await flush();
-    expect(onOpenDetail).toHaveBeenCalledWith("neb-1", true, null, { createdNotice: `створено без джерела: ${note}` });
+    expect(onOpenDetail).toHaveBeenCalledWith("neb-1", true, null);
     cleanup();
 
     onOpenDetail.mockReset();

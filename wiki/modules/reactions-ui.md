@@ -322,9 +322,9 @@ the editor** for review/edit. It does **not** submit; the ordinary **Create / Cr
 routes to `create_neb_job` (deferred run), gated by `pendingNeb && hasNebKeyword(content)` so a stale
 payload after a buffer replace can never create a NEB job. Rust records the NEB job's source as
 `job:<reactant>` only when the buffer's `* xyz` block is still the reactant's final geometry (ADR-031 §4,
-D3); an edited buffer creates the job without a recorded source, and New Job passes its one-line warning
-("створено без джерела: atom … lies … from `job:<reactant>`") to the screen the click lands on — the detail
-after Create & Run, the Jobs list's notice after Create. This **supersedes** the retired
+D3); an edited buffer creates the job without a recorded source: after Create & Run the job's own card
+says "Джерело не записано — atom … lies … from `job:<reactant>`" (ADR-031 §8), and after Create New Job
+passes its one-line warning ("створено без джерела: …") to the Jobs list's notice. This **supersedes** the retired
 `NebSetupPanel` (which lived as its own New-Job section and submitted immediately).
 
 Why the builder, not a separate panel: the builder's **method/basis/family drives the NEB level**, so
@@ -389,8 +389,8 @@ parser, no Rust**.
   refine `runOptTsRefine` (ADR-024 o27.4.3) reads the
   **Run on** select beside the button (the NEB job's own target preselected) once at the click, fits
   `%maxcore` for that target (`fitted_maxcore`; a server that is not a run target refuses, nothing
-  created), builds, creates, groups, and calls `onOpenAndRun(id, target, createdNotice)` — the child's
-  detail submits it, as Create & Run does, and shows `createdNotice` when the child was created without a
+  created), builds, creates, groups, and calls `onOpenAndRun(id, target)` — the child's
+  detail submits it, as Create & Run does, and its card says so when the child was created without a
   recorded source. No NEB-specific refine path. A failure surfaces as an honest banner that
   says "no job was created" only when that is true. The located TS it produces flows into the **existing E1b ΔG‡
   machinery** (role from `! OptTS`, pathway inherited) with **no new code** — closing NEB → located TS →

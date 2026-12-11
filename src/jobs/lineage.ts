@@ -16,7 +16,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import type { Job } from "../types";
+import type { Job, JobStatus } from "../types";
 
 /**
  * Which frame of its source job an OptTS child was seeded from. Every index is 0-based, the index of
@@ -73,9 +73,16 @@ export const UNRECORDED_NOTE_MAX_CHARS = 200;
 export function unrecordedWarning(job: Pick<Job, "source_ref" | "source_note">): string | null {
   // `== null`: a row read from an older shape (or a partial test double) may lack the fields.
   if (job.source_ref != null || job.source_note == null) return null;
-  const note = Array.from(job.source_note.replace(/\s+/g, " ").trim());
-  const shown = note.length > UNRECORDED_NOTE_MAX_CHARS ? `${note.slice(0, UNRECORDED_NOTE_MAX_CHARS - 1).join("")}…` : note.join("");
-  return `створено без джерела: ${shown}`;
+  return `створено без джерела: ${oneLineNote(job.source_note, UNRECORDED_NOTE_MAX_CHARS)}`;
+}
+
+/**
+ * A stored `source_note` on one line (whitespace runs collapsed), cut at `maxChars` characters when
+ * given (a cut note ends in `…`). Shared by the create-time warning and the card's lines.
+ */
+export function oneLineNote(note: string, maxChars?: number): string {
+  const chars = Array.from(note.replace(/\s+/g, " ").trim());
+  return maxChars !== undefined && chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : chars.join("");
 }
 
 /** The warnings of several created children (a fan-out), each named by its title. */
@@ -86,4 +93,53 @@ export function unrecordedWarnings(jobs: Pick<Job, "title" | "source_ref" | "sou
     if (w !== null) out.push(`“${job.title}” ${w}`);
   }
   return out;
+}
+
+// ── The job card's two reads (ADR-031 §8, unit L4) ──────────────────────────────────────────────
+
+/** Mirrors `lineage::chain::ChainElement`: one job in a source chain, with what it records of its own source. */
+export interface ChainElement {
+  id: string;
+  title: string;
+  status: JobStatus;
+  /** The canonical ref of the frame this job was seeded from (the previous element's frame, or the
+   *  chain's end); null for a None or Unrecorded job. */
+  source_ref: string | null;
+  /** The reason an Unrecorded job has no source; null otherwise. */
+  source_note: string | null;
+}
+
+/** Mirrors `lineage::chain::ChainEnd` (`#[serde(tag = "kind", rename_all = "snake_case")]`): why the walk stopped. */
+export type ChainEnd =
+  /** The oldest element names no source (a None or an Unrecorded job). */
+  | { kind: "root" }
+  /** The oldest element's stored ref, with no job behind it: a deleted source, a molecule, a SMILES. */
+  | { kind: "ref"; source_ref: string }
+  /** The walk met `job_id` a second time (corrupt data); it stopped. */
+  | { kind: "cycle"; job_id: string }
+  /** 32 hops were followed and the oldest element has a further source job. */
+  | { kind: "capped" };
+
+/** Mirrors `lineage::chain::SourceChain`: the chain **newest last** (the last element is the job asked about). */
+export interface SourceChain {
+  elements: ChainElement[];
+  end: ChainEnd;
+}
+
+/** Mirrors `lineage::chain::DerivedJob`: one job seeded from a given job. */
+export interface DerivedJob {
+  id: string;
+  title: string;
+  status: JobStatus;
+  source_ref: string | null;
+}
+
+/** `get_source_chain`: the job's ancestry, read-only. Rejects with `NotFound` for an unknown id. */
+export function getSourceChain(jobId: string, call: Invoke = invoke): Promise<SourceChain> {
+  return call<SourceChain>("get_source_chain", { jobId });
+}
+
+/** `list_derived_jobs`: the jobs seeded from this one, oldest first, read-only. */
+export function listDerivedJobs(jobId: string, call: Invoke = invoke): Promise<DerivedJob[]> {
+  return call<DerivedJob[]>("list_derived_jobs", { jobId });
 }

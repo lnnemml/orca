@@ -412,6 +412,7 @@ fn compare_with_input(input: &str, atoms: &[SourceAtom], label: &str) -> Result<
 }
 
 pub(crate) mod backfill;
+pub(crate) mod chain;
 
 #[cfg(test)]
 pub(crate) mod tests;

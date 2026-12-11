@@ -72,7 +72,14 @@ Gated on the INPUT (not results), because a 2D scan has no `results.scan`; the p
 `read_scan_surface`.
 
 - **Contour + heatmap** of ΔE (kcal/mol vs the global minimum) over (coord2 = x, coord1 = y), with a colorbar
-  and hover `(c1, c2, ΔE)`. The four corners are labelled by **bond length** ("reactant — both long",
+  and hover `(c1, c2, ΔE)`. The grid-node markers carry their own hover: **"точка N"**, `N = nodeRow(i1, i2)`
+  (the point-file / `.dat` row), then the node's **ΔE** (the contour's own line — same value, unit and
+  format, repeated because plotly's `closest` hover shows the nearest marker instead of the contour near a
+  node), then its two coordinates — `scanPointLabel(nodeRow − 1)`, the same function that builds the
+  "точка N" of a derived job's card (ADR-031 §8), so the number on the card is found here. The traces
+  (`gridTraces`: the contour, whose hover is unchanged, and the markers with `customdata = [label, ΔE]`) are
+  `nodeMarkers.ts` (pure, tested in jsdom by trace data only); plotly's drawing of the hover is Anton's live
+  gate. The four corners are labelled by **bond length** ("reactant — both long",
   "product — both short", "stepwise — 1 long, 1 short"; long/short is per-axis, correct whichever way the
   scan steps) — **orientation facts, never a TS claim**.
 - **The whole surface is clickable — a click SNAPS to the nearest grid node.** `ContourPlot`'s `onClick`
@@ -92,8 +99,8 @@ Gated on the INPUT (not results), because a 2D scan has no `results.scan`; the p
   `useGroupPicker`** (default = the scan's group, overridable) → navigate with auto-run: the shared
   `runOptTsRefine` (ADR-024 o27.4.3) reads the **Run on** select **above the grid** (the scan's own target
   preselected) once at the click, fits `%maxcore` for it (`fitted_maxcore`), and calls `onOpenAndRun(id,
-  target, createdNotice)`; the child's detail submits it and shows the one-line warning when the child was
-  created without a recorded source. The hint
+  target)`; the child's detail submits it, and a child created without a recorded source says so on its
+  own card. The hint
   names the target ("runs on uni" / "runs locally on this machine"). **No node is preselected** — the user reads the surface and clicks the col.
 
 ## The plotly dependency (and the WebKitGTK gate)

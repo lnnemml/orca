@@ -1469,9 +1469,9 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
   opened, else the banner's text. Each panel passes its seed **and the frame the seed is**
   (`sourceFrame`, ADR-031 §4: scan profile `{scan, k: tsIndex}`, 2D node `{scan, k: row-1}` via
   `surfaceNodeSeed`, NEB band `{neb_ts}`); the refine hands the frame to its `create` closure
-  (`createOptTsJob`), and opens the child with `OpenAndRun(id, target, createdNotice)` — the child's
-  one-line warning when Rust created it without a recorded source, else null. When the child is created
-  but not opened (its group or its open failed), the warning is appended to the report the panel shows.
+  (`createOptTsJob`), and opens the child with `OpenAndRun(id, target)` — a child Rust created without a
+  recorded source says so on its own card (`SourceCard`, below). When the child is created but not opened
+  (its group or its open failed), the warning is appended to the report the panel shows.
 - **The panels.** Re-opt (`JobDetailScreen`) and connectivity (`ConnectivityPanel`) call `runFanout`
   directly (`submitEach` / `createAllThenSubmit`), read the target at the click, and show
   `fanoutReport` in their banners; connectivity persists `{ forwardId, backwardId, target }` through
@@ -1486,12 +1486,46 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
   `create_optts_job` (a source-scan test fails on any other string literal naming the command), so no site
   can forget the required frame. `unrecordedWarning(job)` is "створено без джерела: <note>" for an
   Unrecorded job (note on one line, cut at 200 characters), else null; `unrecordedWarnings(jobs)` names
-  each by its title. **Where it shows:** a navigating create passes it on with the navigation, because the
-  panel is gone when the create returns — `onOpenAndRun`'s third argument and New Job's `onOpenDetail(…,
-  { createdNotice })` → `JobDetailScreen`'s `createdNotice` (a warn banner under the submit notices); New
-  Job's `onCreatedDraft(createdNotice)` → the Jobs list's notice. App carries it in the `job-detail` /
-  `jobs` screen state.
-
+  each by its title. **Where it shows:** where the panel stays — the per-child lines of the re-opt and
+  Connectivity fan-outs and a refine's failure report — and, because New Job leaves for the Jobs list, as
+  New Job's `onCreatedDraft(createdNotice)` → the Jobs list's notice (App's `jobs` screen state). **Not on
+  the detail**: a navigating create no longer carries a notice there (`OpenAndRun`, `onOpenDetail` and the
+  `job-detail` screen state have no `createdNotice`); the job's own card says it ("Джерело не записано —
+  …"), ADR-031 §8.
+- **Geometry lineage on the card — the reads and the display parser** (`jobs/lineage.ts`, `jobs/lineage-ref.ts`,
+  ADR-031 §8, L4; the card that shows them is `jobs/SourceCard.tsx`, below). `getSourceChain(jobId)` and
+  `listDerivedJobs(jobId)` are the typed wrappers of `get_source_chain` / `list_derived_jobs` (the only
+  names of the two commands in `src/`, source-scanned); their types mirror Rust's `ChainElement`, `ChainEnd`
+  (`root | ref | cycle | capped`), `SourceChain`, `DerivedJob`. `parseCanonicalRef(text)` parses a stored
+  ref **only if it is canonical** (the accept set of Rust's `parse_canonical`, checked against the shared
+  `lineage_refs.json` — `canonical` / `notCanonical` / `invalid`); anything else is `null`.
+  `describeRef(raw)` → `{canonical, label, raw}`: **a ref that is not canonical gets no label** and the card
+  shows `raw`; `raw` is always the tooltip. The labels use the numbering of the source's own panel:
+  scan "точка k+1" (`ScanProfilePanel` `point {clamped + 1}`), GOAT "конформер k+1" (the re-opt title
+  `#index+1`), NEB "TS" / "образ k" (the NEB panel's 0-based `Image k`), mode `col<k>, ±δ Å`
+  (`modeLabelOrColumn(k, [])` — the raw `.hess` column, never a table `#` — and the stored δ verbatim);
+  a whole-job ref (`job:<id>`), `molecule:` and `smiles:` carry no frame label. `chainLinks(chain)` gives
+  each element the frame its successor was seeded from; `chainEndText(end)` is the end of the chain as
+  stored ("джерело видалено (<ref>)", "молекула <id>", "SMILES <s>", a cycle or cap saying the chain is not
+  whole, an unreadable ref shown raw), `null` for a root. `chainEnding(chain)` is the old end of the
+  chain: `chainEndText`, and — for a walk that ended at a root whose oldest ancestor is **Unrecorded** — "…
+  (джерело не записано: <причина>)" (note on one line, cut at 120 characters), so a chain broken by an
+  unrecorded write is not read as a true root. `scanPointLabel(k)` ("точка k+1") is the one function of the
+  card's scan label and the 2D panel's node tooltip.
+- **The source card** (`jobs/SourceCard.tsx`, ADR-031 §8, L4 Part B) — mounted by `JobDetailScreen` under
+  the title block, for the loaded job. **Recorded** (`source_ref` set): "Джерело:" reads `get_source_chain`
+  and shows the chain **newest last**, each ancestor a `linkish` button (`onOpenJob`; short id + title),
+  the frame of it its successor was seeded from after a "·" (`describeRef`; a whole-job ref has none; a
+  stored ref that is not canonical is shown **raw**, never labelled), the raw canonical ref as the tooltip,
+  and "ця задача" (not a link) last; the old end (`chainEnding`) comes first, before an arrow.
+  **Unrecorded** (`source_note` set, no ref): a `banner warn` "Джерело не записано — <note>" (note on one
+  line), no chain read. **None**: no "Джерело" line and no chain read. "Похідні (N)" reads
+  `list_derived_jobs` (every job) and lists each child (short id, title, frame label, raw ref tooltip, a
+  link) in a `<details>` that is open up to `DERIVED_OPEN_MAX` = 8 children and folded under its count
+  beyond; none shows nothing. **Both reads once per job open** (the effect is keyed on the job id and on
+  whether it has a ref — a refreshed row does not re-read; no polling). A **failed read** shows an error
+  banner ("Не вдалося прочитати джерело: …" / "…похідні задачі: …", a reply that is not a list included),
+  never an empty chain or list.
 - **`resolveSourceTarget(options, backendId)`** (`remote.ts`, beside `resolveRunTarget`) — the
   preselect: the source job's `backend_id` while it is among `runTargetOptions` **and** enabled; else
   Local (`null`). A NULL `backend_id` (a local source, a deleted profile) is Local.

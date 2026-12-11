@@ -53,8 +53,12 @@ describe("runOptTsRefine — a child left unopened keeps its Unrecorded note (AD
   it("adds nothing for a Recorded child, and opens a clean one with no report", async () => {
     const failing = refine(recorded, { deps: { ...refine(recorded).deps, assignGroup: async () => Promise.reject("database is locked") } });
     expect(await runOptTsRefine(failing)).not.toContain("створено без джерела");
-    const opened: (string | null | undefined)[] = [];
-    expect(await runOptTsRefine(refine(unrecorded, { openAndRun: (_id, _t, notice) => opened.push(notice) }))).toBeNull();
-    expect(opened).toEqual([`створено без джерела: ${NOTE}`]);
+    // The open carries the id and the target only: an Unrecorded child says so on its own card
+    // (ADR-031 §8, L4 Part B), no longer in a notice the navigation brings along. CONTROL: pass
+    // `unrecordedWarning(made.job)` as a third argument again in `runOptTsRefine` → red.
+    const opened: unknown[][] = [];
+    expect(await runOptTsRefine(refine(unrecorded, { openAndRun: (...a: unknown[]) => void opened.push(a) }))).toBeNull();
+    expect(opened.map((a) => a.length)).toEqual([2]);
+    expect(opened[0][0]).toBe("child-1");
   });
 });

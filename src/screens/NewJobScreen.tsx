@@ -168,14 +168,9 @@ interface NewJobScreenProps {
   /** After a Create: go to the Jobs list. `createdNotice` is the job's one-line warning when it was
    *  created without a recorded source (ADR-031 §4: an edited NEB buffer); absent otherwise. */
   onCreatedDraft: (createdNotice?: string) => void;
-  /** Open a job's detail screen, optionally auto-running it on `runTarget` (null = this machine);
-   *  `opts.createdNotice` as `onCreatedDraft`'s, shown on the detail. */
-  onOpenDetail: (
-    jobId: string,
-    autoRun: boolean,
-    runTarget?: string | null,
-    opts?: { createdNotice?: string | null },
-  ) => void;
+  /** Open a job's detail screen, optionally auto-running it on `runTarget` (null = this machine). A job
+   *  created without a recorded source says so on its own card there (ADR-031 §8). */
+  onOpenDetail: (jobId: string, autoRun: boolean, runTarget?: string | null) => void;
   /** What the navigation brings into the draft — a library molecule ("Use"), a job to iterate
    * ("New iteration"), a conformer scene ("Use this conformer", the `new` branch) — with the id
    * that makes its consumption idempotent (ADR-026 items 6, 7). Absent on a tab return: the
@@ -1557,8 +1552,7 @@ export function NewJobScreen({
       // Remember the choice of this Create & Run (ADR-024 o20.1; "" = Local) — here, whatever
       // the submit's outcome: a retry after an unreachable server keeps the choice.
       invoke("set_setting", { key: LAST_RUN_TARGET_SETTING, value: start.runTarget ?? "" }).catch(() => {});
-      if (createdNotice === null) onOpenDetail(job.id, true, start.runTarget);
-      else onOpenDetail(job.id, true, start.runTarget, { createdNotice });
+      onOpenDetail(job.id, true, start.runTarget);
     } else if (createdNotice === null) onCreatedDraft();
     else onCreatedDraft(createdNotice);
   };

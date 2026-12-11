@@ -17,11 +17,10 @@ import { fanoutReport, runFanout, type FanoutDeps, type FanoutTarget } from "./f
 import { unrecordedWarning, type SourceFrame } from "./lineage";
 
 /**
- * Open a refine's new child with auto-run on `target` (o27.12.1). `createdNotice` is the child's
- * one-line warning when it was created without a recorded source (ADR-031 §4), shown on the detail
- * the click opens — the panel itself is gone by then; null or absent otherwise.
+ * Open a refine's new child with auto-run on `target` (o27.12.1). A child created without a recorded
+ * source says so on its own card, which the click opens (ADR-031 §8).
  */
-export type OpenAndRun = (jobId: string, target: string | null, createdNotice?: string | null) => void;
+export type OpenAndRun = (jobId: string, target: string | null) => void;
 
 export interface OptTsRefine {
   /** The select's choice now — called once, before anything is awaited. */
@@ -40,7 +39,7 @@ export interface OptTsRefine {
   /** `createOptTsJob` for the built input and the seed's frame. */
   create: (input: string, sourceFrame: SourceFrame) => Promise<Job>;
   deps: Omit<FanoutDeps, "create">;
-  /** Open the child's detail with auto-run on `target` (`onOpenAndRun`), with its Unrecorded warning. */
+  /** Open the child's detail with auto-run on `target` (`onOpenAndRun`). */
   openAndRun: OpenAndRun;
 }
 
@@ -56,8 +55,8 @@ export async function runOptTsRefine(r: OptTsRefine): Promise<string | null> {
   } catch (e) {
     return `could not read the source job: ${String(e)} — no job was created`;
   }
-  // The created child, so its open — or the report, when the run stops before the open — carries the
-  // child's own warning (an Unrecorded source, ADR-031 §4).
+  // The created child, so the report — when the run stops before the open — carries the child's own
+  // warning (an Unrecorded source, ADR-031 §4). A child that is opened says it on its own card (§8).
   const made: { job: Job | null } = { job: null };
   const result = await runFanout(
     {
@@ -65,7 +64,7 @@ export async function runOptTsRefine(r: OptTsRefine): Promise<string | null> {
       build: (mib) => [buildOptTSInput(source.input_content, r.seed, mib, r.options)],
       run: {
         kind: "open",
-        openAndRun: (id, t) => r.openAndRun(id, t, made.job?.id === id ? unrecordedWarning(made.job) : null),
+        openAndRun: (id, t) => r.openAndRun(id, t),
       },
     },
     {

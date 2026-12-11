@@ -12,6 +12,7 @@ import Plotly from "plotly.js-cartesian-dist-min";
 import createPlotlyComponent from "react-plotly.js/factory";
 
 import { nearestIndex } from "./nearestIndex";
+import { gridTraces } from "./nodeMarkers";
 
 const Plot = createPlotlyComponent(Plotly);
 
@@ -27,6 +28,8 @@ export interface ContourPlotProps {
   colorbarTitle: string;
   /** Orientation labels (reactant / product / stepwise corners) — facts, NOT a TS claim. */
   annotations?: Array<{ i1: number; i2: number; text: string }>;
+  /** The hover text of grid node `(i1, i2)` — the panel's "точка N" (the point-file / `.dat` row). */
+  nodeLabel: (i1: number, i2: number) => string;
   /** Fired when a grid node is clicked, in grid indices (i1 = coord1, i2 = coord2). */
   onNodeClick: (i1: number, i2: number) => void;
   height?: number;
@@ -46,43 +49,14 @@ export function ContourPlot({
   x1Label,
   colorbarTitle,
   annotations,
+  nodeLabel,
   onNodeClick,
   height = 420,
 }: ContourPlotProps) {
-  const n2 = axis2.length;
-
-  // Grid-node markers in ROW-MAJOR order (i1 outer, i2 inner), so a marker's pointNumber k
-  // maps back to (i1, i2) = (⌊k/N2⌋, k mod N2) — the same order as `nodeRow`.
-  const markerX: number[] = [];
-  const markerY: number[] = [];
-  for (let i1 = 0; i1 < axis1.length; i1++) {
-    for (let i2 = 0; i2 < n2; i2++) {
-      markerX.push(axis2[i2]);
-      markerY.push(axis1[i1]);
-    }
-  }
-
-  const data = [
-    {
-      type: "contour" as const,
-      x: axis2,
-      y: axis1,
-      z,
-      colorscale: "Viridis",
-      contours: { coloring: "heatmap" as const },
-      colorbar: { title: { text: colorbarTitle }, thickness: 12 },
-      hovertemplate: `${x2Label}: %{x:.3f}<br>${x1Label}: %{y:.3f}<br>ΔE: %{z:.2f} kcal/mol<extra></extra>`,
-    },
-    {
-      type: "scatter" as const,
-      mode: "markers" as const,
-      x: markerX,
-      y: markerY,
-      marker: { size: 6, color: "rgba(255,255,255,0.35)", line: { width: 0 } },
-      hoverinfo: "skip" as const,
-      showlegend: false,
-    },
-  ];
+  // The contour and the clickable grid-node markers (row-major, so a marker's pointNumber k maps back
+  // to (i1, i2) = (⌊k/N2⌋, k mod N2) — the same order as `nodeRow`). A marker's hover is "точка N" + its
+  // ΔE + coordinates (`nodeMarkers.ts`).
+  const data = gridTraces({ axis1, axis2, z, x1Label, x2Label, colorbarTitle, nodeLabel });
 
   const layout = {
     height,

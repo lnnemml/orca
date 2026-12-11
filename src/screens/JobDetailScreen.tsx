@@ -28,6 +28,7 @@ import { fanoutChildRefusal, fanoutReport, keepsGoing, runFanout, submitChild } 
 import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget, useRemoteRecords } from "../jobs/fanout-hooks";
 import type { OpenAndRun } from "../jobs/fanout-refine";
 import { unrecordedWarnings } from "../jobs/lineage";
+import { SourceCard } from "../jobs/SourceCard";
 import { UnrecordedWarnings } from "../jobs/UnrecordedWarnings";
 import { ClaudeBadge, DetailReasons } from "../jobs/ClaudeMarks";
 import { clickCancelFamily, openJobView, tauriBridge, trackRemoteStates, type RemoteStateTracker } from "../jobs/live-wiring";
@@ -90,13 +91,10 @@ interface JobDetailScreenProps {
   /** A navigating refine's child (ADR-024 o27.12.2): a refused **server** auto-run says the child was
    *  fitted for that server. Absent = an ordinary Create & Run. */
   fanoutChild?: boolean;
-  /** The one-line warning of a job just created without a recorded source (ADR-031 §4), from the
-   *  create that opened this view (a refine, New Job's Create & Run); null or absent otherwise. */
-  createdNotice?: string | null;
   /** Open another job's detail screen to look at it — never runs anything (ADR-024 o27.12.1). */
   onOpenJob: (jobId: string) => void;
   /** Open a refine's new child with auto-run on `target` (o27.12.1): `openDetail(id, true, target,
-   *  { fanoutChild: true, createdNotice })`. Required, so a refine can never leave an unsubmitted draft
+   *  { fanoutChild: true })`. Required, so a refine can never leave an unsubmitted draft
    *  silently. */
   onOpenAndRun: OpenAndRun;
 }
@@ -106,7 +104,6 @@ export function JobDetailScreen({
   autoRun,
   runTarget,
   fanoutChild = false,
-  createdNotice = null,
   onBack,
   onIterate,
   onUseConformer,
@@ -807,13 +804,16 @@ export function JobDetailScreen({
       {/* A PROPOSED draft's reasons: the whole list, or the raw text when unreadable (ADR-027 M4, item 6). */}
       {job ? <DetailReasons job={job} /> : null}
 
+      {/* Where this job's coordinates came from, and what was seeded from it (ADR-031 §8). Read once
+          per job open; the Unrecorded line here replaces the banner the create used to carry over. */}
+      {job ? <SourceCard job={job} onOpenJob={onOpenJob} /> : null}
+
       {error ? (
         <div className="banner err" style={{ marginBottom: 10 }}>
           {error}
         </div>
       ) : null}
       <SubmitNoticeBanners notice={notice} memoryNotice={memoryNotice} />
-      <UnrecordedWarnings lines={[createdNotice]} />
       {remote ? <RemotePanel view={remote} busy={remoteBusy} onAction={runRemoteAction} cancelBusy={cancelBusy} onCancelAction={cancelFamily} /> : null}
       {/* A live remote job's error_message is the remote panel's text (the server's facts), not
           an error banner. */}

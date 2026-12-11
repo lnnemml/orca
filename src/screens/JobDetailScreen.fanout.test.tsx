@@ -195,18 +195,62 @@ describe("JobDetailScreen — a child created without a recorded source (ADR-031
     expect(lines).toEqual([`“${String(t.of("create_reopt_job")[1].title)}” створено без джерела: atom 0 (C) lies 6.7e-2 Å from \`job:goat/goat:1\``]);
   });
 
-  // CONTROL: drop `<UnrecordedWarnings lines={[createdNotice]} />` from the detail → red.
-  it("shows the warning its create brought, and nothing without one", async () => {
-    const child = makeJob({ id: "child", title: "OptTS — scan", status: "draft", input_content: "! r2SCAN-3c OptTS\n* xyz 0 1\nN 0 0 0\n*\n" });
+  // ADR-031 §8 (L4 Part B): the detail no longer carries a "створено без джерела" banner from the
+  // create — the job's own card says it ("Джерело не записано — …", `source-unrecorded`), once, whether
+  // the detail was opened by a create or from the list. CONTROL: put `<UnrecordedWarnings
+  // lines={[createdNotice]} />` back in the detail → a second `unrecorded-warning` appears → red;
+  // drop `<SourceCard>` → the card line is gone → red.
+  it("says an Unrecorded job's missing source once, on its card — no banner", async () => {
+    const child = makeJob({
+      id: "child",
+      title: "OptTS — scan",
+      status: "draft",
+      input_content: "! r2SCAN-3c OptTS\n* xyz 0 1\nN 0 0 0\n*\n",
+      source_note: "the input has no readable `* xyz` block",
+    });
     const t = fakeTauri({ child });
     invokeMock.mockImplementation(t.impl);
-    render(detail({ jobId: "child", createdNotice: "створено без джерела: the input has no readable `* xyz` block" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("unrecorded-warning").textContent).toBe("створено без джерела: the input has no readable `* xyz` block"),
-    );
-    cleanup();
     render(detail({ jobId: "child" }));
-    await waitFor(() => expect(screen.getByText("OptTS — scan")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("source-unrecorded").textContent).toBe("Джерело не записано — the input has no readable `* xyz` block"));
     expect(screen.queryByTestId("unrecorded-warning")).toBeNull();
+    expect(t.of("get_source_chain")).toEqual([]); // no chain to read: it names no source
+    cleanup();
+    // A job with no source (None) shows no source card line at all.
+    const plain = makeJob({ id: "plain", title: "plain", status: "draft", input_content: "! HF\n* xyz 0 1\nN 0 0 0\n*\n" });
+    const t2 = fakeTauri({ plain });
+    invokeMock.mockImplementation(t2.impl);
+    render(detail({ jobId: "plain" }));
+    await screen.findByTestId("source-card"); // the card is mounted once the job is loaded
+    expect(screen.queryByTestId("source-unrecorded")).toBeNull();
+    expect(screen.queryByTestId("source-chain")).toBeNull();
+  });
+
+  // Opening an ancestor or a derived job from the card only LOOKS at it (ADR-024 o27.12.1): it goes
+  // through `onOpenJob`, never the run path. CONTROL (`ctl:link_open`): `onOpenJob={(id) => onOpenAndRun(id, null)}`
+  // on `<SourceCard>` → `onOpenAndRun` is called and the first expectation is red.
+  it("opens a chain link and a derived link without running anything", async () => {
+    const child = makeJob({ id: "child", title: "OptTS — scan", status: "parsed", source_ref: "job:goat/goat:0", source_job_id: "goat" });
+    const t = fakeTauri(
+      { child, goat: GOAT },
+      {
+        get_source_chain: () => ({
+          elements: [
+            { id: "goat", title: "butane GOAT", status: "parsed", source_ref: null, source_note: null },
+            { id: "child", title: "OptTS — scan", status: "parsed", source_ref: "job:goat/goat:0", source_note: null },
+          ],
+          end: { kind: "root" },
+        }),
+        list_derived_jobs: () => [{ id: "grand", title: "refine", status: "draft", source_ref: "job:child/scan:2" }],
+      },
+    );
+    invokeMock.mockImplementation(t.impl);
+    const onOpenJob = vi.fn();
+    const onOpenAndRun = vi.fn();
+    render(detail({ jobId: "child", onOpenJob, onOpenAndRun }));
+    fireEvent.click(await screen.findByRole("button", { name: "goat butane GOAT" }));
+    fireEvent.click(await screen.findByRole("button", { name: "grand refine" }));
+    expect(onOpenAndRun).not.toHaveBeenCalled(); // [ctl:link_open]
+    expect(onOpenJob.mock.calls).toEqual([["goat"], ["grand"]]); // [ctl:link_open]
+    expect(t.of("submit_job")).toEqual([]);
   });
 });

@@ -13,6 +13,7 @@ import { HARTREE_TO_KCAL } from "../units";
 import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker, useJobGroupId } from "../groups/useGroupPicker";
 import { createOptTsJob } from "../jobs/lineage";
+import { scanPointLabel } from "../jobs/lineage-ref";
 import { parseScanSurface2d, surfaceNodeSeed } from "./scanSurface2d";
 import { ContourPlot } from "./ContourPlot";
 
@@ -219,6 +220,7 @@ export function ScanSurface2dPanel({
         x2Label="coordinate 2 (Å)"
         colorbarTitle="ΔE (kcal/mol)"
         annotations={annotations}
+        nodeLabel={(i1, i2) => scanPointLabel(grid.nodeRow(i1, i2) - 1)}
         onNodeClick={(i1, i2) => refine(i1, i2)}
       />
     </div>

@@ -145,14 +145,17 @@ B1's `ParsedResults.scan` and **re-parses nothing** (ADR-012).
   (`src/scene/optts.ts` — the generic engine, NOT scan-specific), creates the child through the typed
   `createOptTsJob` (`jobs/lineage.ts`, the only caller of `create_optts_job`) with the seed's frame
   `{kind:"scan", k: tsIndex}` — the same 0-based index, shown as "point tsIndex+1" (ADR-031 §4) — and
-  opens it with auto-run via `onOpenAndRun(id, target, createdNotice)` (App → JobDetailScreen →
+  opens it with auto-run via `onOpenAndRun(id, target)` (App → JobDetailScreen →
   ResultsCard → panel); the child's detail submits it and, when Rust created it without a recorded
-  source, shows the one-line "створено без джерела: …" warning. A `buildOptTSInput` post-condition
+  source, its card says "Джерело не записано — …" (`SourceCard`). A `buildOptTSInput` post-condition
   failure (wrong charge / Scan leak) surfaces in a banner and **creates no job**. The NEB band and the
   2D surface call the SAME refine with their own seed and frame.
   A `<GroupPicker>` beside the button (via `useGroupPicker`) sets the child's destination group,
   **defaulting to this scan job's group** (`useJobGroupId(jobId)`, NOT the active sidebar group;
   `assignPicked(child.id)` before submit — [groups-ui.md](groups-ui.md#the-derived-spawn-picker-usegrouppicker)).
+  The number the scan point carries on the job card ("точка k+1") is the panel's own `point {clamped + 1}`; the
+  parser and labels are in `jobs/lineage-ref.ts`, and the card that shows them is `jobs/SourceCard.tsx`, mounted
+  by `JobDetailScreen` under the job's title block (above the results; [frontend.md](frontend.md), ADR-031 §8).
 - **The point geometries are a witness read (`xyz.rs` `first_frame`), not authoritative output** — a
   relaxed-scan point is not the input geometry, so it does not go through the reference-based geometry
   post-condition (which fails by design); its identity is the UI-boundary `elementsAgree` check, the

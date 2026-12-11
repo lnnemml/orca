@@ -102,15 +102,18 @@ describe("no raw create_optts_job call (ADR-031 §4, source pin)", () => {
   });
 });
 
-describe("the warning reaches the screen a create lands on (ADR-031 §4, App source pin)", () => {
-  // App has no render harness; what is pinned is that each navigation carries the notice on. CONTROL:
-  // drop `createdNotice` from `onOpenAndRun`'s `openDetail` options, or from either screen's props → red.
-  it("forwards the refines' and New Job's notice to the detail and the Jobs list", () => {
+describe("the warning reaches the Jobs list, and the detail carries none (ADR-031 §4/§8, App source pin)", () => {
+  // App has no render harness; what is pinned is that New Job's notice reaches the Jobs list and that
+  // no notice rides to the detail (the child's own card says it). CONTROL: drop `createdNotice` from
+  // `onCreatedDraft` or from `<JobsScreen>` → red; put it back on `<JobDetailScreen>` or in
+  // `openDetail`'s options → the `not` expectations are red.
+  it("forwards New Job's notice to the Jobs list and none to the detail", () => {
     const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
-    expect(app).toMatch(/onOpenAndRun=\{\(id, target, createdNotice\) => openDetail\(id, true, target, \{ fanoutChild: true, createdNotice \}\)\}/);
+    expect(app).toMatch(/onOpenAndRun=\{\(id, target\) => openDetail\(id, true, target, \{ fanoutChild: true \}\)\}/);
     expect(app).toMatch(/onCreatedDraft=\{\(createdNotice\) => setScreen\(\{ kind: "jobs", createdNotice \}\)\}/);
     expect(app).toMatch(/<JobsScreen\b[^>]*createdNotice=\{screen\.createdNotice \?\? null\}/);
-    expect(app).toMatch(/<JobDetailScreen\b[^>]*createdNotice=\{screen\.createdNotice\}/);
-    expect(app).toMatch(/createdNotice: opts\.createdNotice \?\? null/);
+    // The detail carries no notice any more: the child's own card says it (ADR-031 §8, L4 Part B).
+    expect(app).not.toMatch(/<JobDetailScreen\b[^>]*createdNotice/);
+    expect(app).not.toMatch(/createdNotice: opts\.createdNotice/);
   });
 });
