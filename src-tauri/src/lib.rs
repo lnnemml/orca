@@ -47,6 +47,10 @@ mod poller;
 mod remote;
 mod result_extraction;
 mod results;
+// Real run times (ADR-024 o28, unit A10): the pure core `run_times::decide`, the one writer of the
+// pair `run_times::record_run_times_conn` (called from inside the three terminal SQL writers), and the
+// one-shot `run_times::backfill` pass, run in setup below after `reconcile_on_startup`.
+mod run_times;
 mod secrets;
 mod sidecar;
 mod ssh_backend;
@@ -83,6 +87,13 @@ pub fn run() {
             // MCP jobs created before the writers existed, behind the `lineage_backfill` marker (set
             // only after a completed run). It never fails and never blocks setup: errors are logged.
             lineage::backfill::backfill_on_startup(&conn);
+            // Real run times (ADR-024 o28 item 5): the one startup pass that records the run-time pair
+            // of terminal jobs that ended before the pair writer existed, from the laptop's own copies of
+            // the markers (no ssh), behind the `run_times_backfill` marker (set only after a completed
+            // run). After `reconcile_on_startup` (its terminal writes record their own pair) and before
+            // `app.manage`, on the setup connection, so no poller runs at the same time. It never fails
+            // and never blocks setup: a panic is contained and logged, and it prints one counts line.
+            run_times::backfill::run_times_backfill_on_startup(&conn);
             app.manage(DbState(Mutex::new(conn)));
 
             // --- MCP (ADR-027 M2a, M2b): the lifecycle over the managed DbState and the data dir

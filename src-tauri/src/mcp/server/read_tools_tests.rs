@@ -248,15 +248,37 @@ fn the_read_tools_are_listed_with_the_recovery_sentence() {
     assert!(description("memory_estimate").contains("profile name"));
 }
 
-/// The per-tool description cap: 700 bytes, but the two job tools, which carry the target and lineage
-/// meanings, keep 900 (as `move_jobs` keeps 800).
+/// The per-tool description cap: 700 bytes, but the two job tools, which carry the target, lineage and
+/// run-time meanings, keep 1,100 (`get_job`) and 1,000 (`list_jobs`) (ADR-024 o28 item 6; as `move_jobs`
+/// keeps 800).
 fn description_cap(tool: &str) -> usize {
-    if matches!(tool, "list_jobs" | "get_job") {
-        900
-    } else {
-        700
+    match tool {
+        "get_job" => 1_100,
+        "list_jobs" => 1_000,
+        _ => 700,
     }
 }
+
+/// ADR-024 o28 item 6: both job descriptions carry the run-time sentence word for word, under their
+/// caps, at the measured lengths (a wording change re-measures here). NEGATIVE CONTROLS
+/// (`ctl:desc_run`): drop either sentence → red; `ctl:desc_cap`: the caps back to 900 → red.
+#[test]
+fn the_job_descriptions_say_what_the_run_times_are() {
+    assert!(
+        GET_JOB.contains(
+            "run_started_at_utc / run_ended_at_utc / run_s are the job's real run, both ends on the clock named by \
+             run_clock (laptop or server); never subtract them from any other time."
+        ),
+        "[ctl:desc_run] get_job: {GET_JOB}"
+    );
+    assert!(LIST_JOBS.contains("run_s: the real run time in seconds (start to exit on one clock)."), "[ctl:desc_run] list_jobs: {LIST_JOBS}");
+    assert_eq!((GET_JOB.len(), LIST_JOBS.len()), (GET_JOB_LEN, LIST_JOBS_LEN), "the measured description lengths");
+    assert!(GET_JOB.len() < description_cap("get_job") && LIST_JOBS.len() < description_cap("list_jobs"), "[ctl:desc_cap]");
+}
+
+/// The measured description lengths, bytes.
+const GET_JOB_LEN: usize = 1_032;
+const LIST_JOBS_LEN: usize = 933;
 
 /// The sentence of `description` that defines `field` (from `field:` to the first `). ` after it).
 fn meaning<'a>(description: &'a str, field: &str) -> &'a str {

@@ -140,8 +140,9 @@ Entry point: `submit(app, job_id)` (via the `submit_job` Tauri command). A job f
 7. **Completion** — on `child.wait()`: write the exit code to `.exit_code`, then `detect_completion`
    reads only a ~5 KB **tail** of `output.out`: `completed` iff it contains
    `ORCA TERMINATED NORMALLY` **and** exit code == 0 (domain rule #6); else `failed` with an
-   `error_message` from `stderr.log` (or the output tail). Persist via `finalize_job_conn`, release
-   the slot, emit terminal `job:status`.
+   `error_message` from `stderr.log` (or the output tail). Persist via `finalize_job_conn` (which also
+   records the job's real run times — start = `started_at`, end = the `.exit_code` just written, clock
+   `laptop`: `modules/tauri-core.md` "Run times"), release the slot, emit terminal `job:status`.
 
 Artifacts in each job dir: `input.inp`, `output.out`, `stderr.log`, `.exit_code` (plus ORCA's own
 scratch files — the cleanup policy in `orca-basics.md` is not yet applied).
@@ -366,7 +367,9 @@ directory. *(Changed in `[2026-07-28] fix: MPI ranks escape process group on can
 every **local** job still `running` in the DB (`remote_host IS NULL`; a remote job keeps computing on
 its server while the app is closed and is decided only by the server's facts) is re-checked — if its dir shows a finished ORCA run
 (`.exit_code` + banner) it is finalized (with results); otherwise it is marked `failed` with "app
-was closed while this job was running". `queued` jobs are left for the startup `try_start_next` to
+was closed while this job was running". Both go through `finalize_job_conn`, so the run times are
+recorded: start and end from the `.exit_code` it found, or the start alone (the reconcile time is not
+an end). `queued` jobs are left for the startup `try_start_next` to
 resume. This closes the Phase 1 gap where a crashed `running` job stayed `running`.
 
 ## Graceful stop — investigated, not implemented
@@ -666,7 +669,9 @@ and returns `Busy` for a busy job (o15.3). Then, with nothing locked across a ca
    classifier's verdict. The energy and wall time come from the downloaded tail
    (`RESULT_TAIL_BYTES`). Then **one transaction under one lock** re-checks the row (still this live
    remote job, else `RowChanged` and nothing written) and writes, in the local finish path's order,
-   the terminal status (`finalize_job_conn`), on `Completed` the energy/wall time
+   the terminal status (`finalize_job_conn`, which also records the run times from the fetched copy:
+   `.started`'s start and `.exit_code`'s preserved mtime, clock `server`, cross-checked against the
+   copy's `TOTAL RUN TIME`), on `Completed` the energy/wall time
    (`set_job_results_conn`), and the parsed results (`parse_results_after_completion`, which may
    advance to `parsed`). Then the live view is drained from the copy and `job:status` is emitted
    last → `Finalised`. When a delivery found the job **ended before the cancel** reached the server
@@ -1165,7 +1170,11 @@ extras; a rule added only to the curated side turns it red. `download_selects(pa
 Rust mirror of the filter, for the local side of the download post-condition — is checked against the
 same rsync runs. A reader inventory test asserts every file a reader opens comes down, with no
 allowed gap (the GOAT `input.finalensemble.xyz` included). The download argv is `rsync -a --checksum
-<filter> -e '…'`, so a retried fetch re-sends a locally corrupted file whose size and mtime match. The class syntax `[0-9]` in an
+<filter> -e '…'`, so a retried fetch re-sends a locally corrupted file whose size and mtime match.
+`-a` keeps the server's mtimes, which the run times read from the laptop copy (ADR-024 o28):
+`the_download_keeps_the_markers_server_mtimes` runs the real rsync with the production download's own
+flags (everything `download_argv` puts before `-e`) and requires each marker's local mtime to equal
+the fixture's server mtime, on a first download and over an existing copy (`--no-times` → red). The class syntax `[0-9]` in an
 rsync filter is confirmed by these runs (not by the 5.3a probe, which used only `*`).
 
 ## Invariants (both backends)

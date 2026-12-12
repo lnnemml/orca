@@ -100,6 +100,7 @@ pub(super) const LIST_JOBS: &str = concat!(
     requested_target_meaning!(),
     target_profile_id_meaning!("get_job's remote_host"),
     lineage_meaning!("Here either may be cut, ending in …; get_job gives the full ref."),
+    "run_s: the real run time in seconds (start to exit on one clock). ",
     "Filter by status, origin or group_id; page with offset and limit (default 20, at most 40) and ",
     "next_offset. Coordinate-like text is withheld, named in withheld_fields. ",
     recovery_sentence!()
@@ -111,6 +112,8 @@ pub(super) const GET_JOB: &str = concat!(
     requested_target_meaning!(),
     target_profile_id_meaning!("remote_host"),
     lineage_meaning!("source_ref is given in full."),
+    "run_started_at_utc / run_ended_at_utc / run_s are the job's real run, both ends on the clock named by ",
+    "run_clock (laptop or server); never subtract them from any other time. ",
     "Header rebuilt from the parsed input: values outside the display allowlist are not shown, ",
     "geometry only as markers, never the coordinate block. Coordinate-like text is withheld (withheld_fields). ",
     recovery_sentence!()

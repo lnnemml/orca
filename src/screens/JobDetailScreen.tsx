@@ -22,6 +22,7 @@ import { GroupPicker } from "../groups/GroupPicker";
 import { useGroupPicker } from "../groups/useGroupPicker";
 import { InlineRename } from "../jobs/InlineRename";
 import { CopyId } from "../jobs/CopyId";
+import { formatRanLine, ranLine } from "../jobs/run-times";
 import { CancelButtons } from "../jobs/CancelButtons";
 import { autoRunRefusal } from "../jobs/claude";
 import { fanoutChildRefusal, fanoutReport, keepsGoing, runFanout, submitChild } from "../jobs/fanout";
@@ -706,6 +707,9 @@ export function JobDetailScreen({
   const dashboardOpen = dashOpen ?? (isActive || autoRun);
   const showDashboard = events.length > 0 || isActive;
 
+  // The job's real run (ADR-024 o28): null unless the job is terminal and has a pair.
+  const ran = job ? ranLine(job) : null;
+
   return (
     <div className="screen detail">
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
@@ -788,11 +792,29 @@ export function JobDetailScreen({
             />{" "}
             <CopyId id={job.id} />
           </h2>
-          <div className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>
-            created {formatLaptopUtc(job.created_at)}
+          {/* The app's own events (laptop clock): created, first seen running, finalised. */}
+          <div
+            className="mono"
+            style={{ color: "var(--muted)", fontSize: 12 }}
+            data-testid="app-times"
+            title="When this app created the job, first saw it running and finalised it — this computer's clock"
+          >
+            app: created {formatLaptopUtc(job.created_at)}
             {job.started_at ? ` · started ${formatLaptopUtc(job.started_at)}` : ""}
             {job.completed_at ? ` · finished ${formatLaptopUtc(job.completed_at)}` : ""}
           </div>
+          {/* The job's real run (ADR-024 o28 item 6): both ends on one clock, shown only for a
+              terminal job with a pair; a running job shows no elapsed time. */}
+          {ran ? (
+            <div
+              className="mono"
+              style={{ color: "var(--muted)", fontSize: 12 }}
+              data-testid="ran-line"
+              title="The job's real run, start to exit, both times on the named clock — do not compare them with the app's times above"
+            >
+              {formatRanLine(ran)}
+            </div>
+          ) : null}
           {job.energy != null || job.wall_time != null ? (
             <div className="mono" style={{ color: "var(--text)", fontSize: 12, marginTop: 4 }}>
               energy {formatEnergy(job.energy)} Eh · time {formatWallTime(job.wall_time)}

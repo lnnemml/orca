@@ -217,12 +217,67 @@ fn job_tool_numbers_carry_their_units() {
     let db = TestDb::new("tools-jobs-units");
     JobRow { input: WATER_INPUT, energy: Some(-76.4), ..JobRow::new("w") }.insert(&db.conn);
     db.conn.execute("UPDATE jobs SET wall_time = 12.5 WHERE id = 'w'", []).unwrap();
+    // ADR-024 o28: `run_s` is a number in both tools and carries the `_s` suffix (rule #11).
+    // NEGATIVE CONTROL (`ctl:run_s_suffix`): rename the field `run_seconds` → the walk names it → red.
+    set_pair(&db.conn, "w", Some(("2026-12-11 08:00:00", Some("2026-12-11 08:00:13"), "server")));
     let allow = ["charge", "multiplicity", "offset", "limit", "next_offset"];
     let view = serde_json::to_value(get_job(&db.conn, "w").unwrap()).unwrap();
-    assert_eq!(unitless_numeric_keys(&view, &allow), Vec::<String>::new());
-    assert!(view["wall_time_s"].is_number() && view["energy_eh"].is_number());
+    assert_eq!(unitless_numeric_keys(&view, &allow), Vec::<String>::new(), "[ctl:run_s_suffix] get_job");
+    assert!(view["wall_time_s"].is_number() && view["energy_eh"].is_number() && view["run_s"].is_number());
     let page = serde_json::to_value(list_jobs(&db.conn, &JobFilter::default(), None, None).unwrap()).unwrap();
-    assert_eq!(unitless_numeric_keys(&page, &allow), Vec::<String>::new());
+    assert_eq!(unitless_numeric_keys(&page, &allow), Vec::<String>::new(), "[ctl:run_s_suffix] list_jobs");
+    assert!(page["jobs"][0]["run_s"].is_number());
+}
+
+/// A job's run-time pair as stored (`(start, end, clock)`), or none.
+fn set_pair(conn: &rusqlite::Connection, id: &str, pair: Option<(&str, Option<&str>, &str)>) {
+    let (start, end, clock) = match pair {
+        Some((s, e, c)) => (Some(s), e, Some(c)),
+        None => (None, None, None),
+    };
+    conn.execute(
+        "UPDATE jobs SET run_started_at = ?1, run_ended_at = ?2, run_clock = ?3 WHERE id = ?4",
+        rusqlite::params![start, end, clock, id],
+    )
+    .unwrap();
+}
+
+/// ADR-024 o28 item 6: `get_job` serves the pair, its clock and `run_s`; `list_jobs` serves `run_s`
+/// only. A start alone has no `run_s`; no pair is all null; a `run_s` past 9,999,999 is null. The keys
+/// are always present. NEGATIVE CONTROLS (`ctl:run_fields`): serve `run_s: None` in either tool, or
+/// `run_clock: None` in `get_job` → red.
+#[test]
+fn the_job_tools_serve_the_run_times() {
+    let db = TestDb::new("tools-run-times");
+    for (id, at) in [("both", "2026-11-20 10:00:04"), ("start", "2026-11-20 10:00:03"), ("none", "2026-11-20 10:00:02"), ("far", "2026-11-20 10:00:01")] {
+        JobRow { created_at: at, ..JobRow::new(id) }.insert(&db.conn);
+    }
+    set_pair(&db.conn, "both", Some(("2026-12-11 08:00:00", Some("2026-12-11 09:01:05"), "server")));
+    set_pair(&db.conn, "start", Some(("2026-12-11 08:00:00", None, "laptop")));
+    set_pair(&db.conn, "far", Some(("2026-01-01 00:00:00", Some("2026-12-31 00:00:00"), "server")));
+
+    let v = get_job(&db.conn, "both").unwrap();
+    assert_eq!(
+        (v.run_started_at_utc.as_deref(), v.run_ended_at_utc.as_deref(), v.run_clock.as_deref(), v.run_s),
+        (Some("2026-12-11 08:00:00"), Some("2026-12-11 09:01:05"), Some("server"), Some(3_665)),
+        "[ctl:run_fields] get_job"
+    );
+    let v = get_job(&db.conn, "start").unwrap();
+    assert_eq!((v.run_started_at_utc.as_deref(), v.run_ended_at_utc, v.run_clock.as_deref(), v.run_s), (Some("2026-12-11 08:00:00"), None, Some("laptop"), None));
+    let v = get_job(&db.conn, "none").unwrap();
+    assert_eq!((v.run_started_at_utc, v.run_ended_at_utc, v.run_clock, v.run_s), (None, None, None, None));
+    assert_eq!(get_job(&db.conn, "far").unwrap().run_s, None, "past 9,999,999 s: null");
+    let json: serde_json::Value = serde_json::from_str(&json_of(&get_job(&db.conn, "none").unwrap())).unwrap();
+    for key in ["run_started_at_utc", "run_ended_at_utc", "run_clock", "run_s"] {
+        assert!(json.get(key).is_some_and(serde_json::Value::is_null), "get_job always serves `{key}`");
+    }
+
+    let page = list_jobs(&db.conn, &JobFilter::default(), None, None).unwrap();
+    let run_s: Vec<(&str, Option<i64>)> = page.jobs.iter().map(|j| (j.id.as_str(), j.run_s)).collect();
+    assert_eq!(run_s, [("both", Some(3_665)), ("start", None), ("none", None), ("far", None)], "[ctl:run_fields] list_jobs");
+    let row: serde_json::Value = serde_json::from_str(&json_of(&page.jobs[1])).unwrap();
+    assert!(row.get("run_s").is_some_and(serde_json::Value::is_null), "list_jobs always serves `run_s`");
+    assert!(row.get("run_clock").is_none() && row.get("run_started_at_utc").is_none(), "list_jobs serves run_s only");
 }
 
 /// ADR-027 M4c amendment, item 5: both job tools serve `requested_target`, the stored `mcp_target`,
@@ -334,28 +389,40 @@ fn a_long_ref_and_a_long_note_are_cut_in_list_jobs_and_the_ref_is_whole_in_get_j
     assert!(mode.len() <= SOURCE_REF_LIST_BYTES, "the longest mode ref ({} bytes) fits the list budget", mode.len());
 }
 
-/// The largest page with the lineage fields fits, **on the worst row** (verifier LOW, 2026-12-11): the
-/// cap test's 80 jobs with `started_at`/`completed_at` set, status `cancelling` (with the remote
-/// triple the v20 CHECK needs), a title of exactly 120 bytes and an error of exactly 240 (so their
-/// `_truncated` flags are `false`, one byte longer than `true`), an energy of 19 characters, and the
-/// field at its full 80 bytes of ASCII (no escapes, so the cut leaves all 80). One page of notes, one
-/// of refs. The sizes are printed (`--nocapture`) and logged. NEGATIVE CONTROLS: raise the list
-/// budgets by 30 bytes (`ctl:lineage_cap_30`), or to the `get_job` ones (`ctl:lineage_cap_note`,
-/// `ctl:lineage_cap_ref`) → the page is over the 40,000 cap, red.
+/// The largest page with the lineage fields and `run_s` fits, **on the worst row** (verifier LOW,
+/// 2026-12-11; ADR-024 o28 item 6): the cap test's 80 jobs with `started_at`/`completed_at` set, status
+/// `cancelling` (with the remote triple the v20 CHECK needs), a title of exactly 120 bytes and an error
+/// of exactly 240 (so their `_truncated` flags are `false`, one byte longer than `true`), an energy of
+/// 24 characters (the longest an `f64` serialises to, L5 LOW C), the lineage field at its full 80 bytes
+/// of ASCII (no escapes, so the cut leaves all 80), and `run_s` at its largest served value, 9,999,999
+/// (7 digits). One page of notes, one of refs. The sizes are pinned (o28: ≤ 39,906) and printed
+/// (`--nocapture`). NEGATIVE CONTROLS: raise the list budgets by 30 bytes (`ctl:lineage_cap_30`), or to
+/// the `get_job` ones (`ctl:lineage_cap_note`, `ctl:lineage_cap_ref`) → the page is over the 40,000 cap,
+/// red; lift `run_s`'s bound to `i64::MAX` (`ctl:run_s_bound`) → a 19-digit `run_s` from a bogus epoch
+/// (seeded below) → over the cap, red.
 #[test]
 fn the_largest_list_jobs_page_with_lineage_fits_under_the_cap() {
     let db = TestDb::new("tools-list-big-lineage");
     largest_list_jobs(&db.conn);
+    let energy = -1.234_567_890_123_456_7e-100_f64;
+    assert_eq!(serde_json::to_string(&energy).unwrap().len(), 24, "the longest f64: {}", serde_json::to_string(&energy).unwrap());
     db.conn
         .execute(
             "UPDATE jobs SET started_at = '2026-11-20 10:00:00', completed_at = '2026-11-20 11:00:00', status = 'cancelling', \
              remote_host = 'uni', remote_job_dir = '/r/j', remote_socket = '/r/s.sock', \
-             title = ?1, error_message = ?2, energy = -12345.678901234567",
-            ["T".repeat(TITLE_MAX_BYTES), "E".repeat(ERROR_EXCERPT_BYTES)],
+             title = ?1, error_message = ?2, energy = ?3",
+            rusqlite::params!["T".repeat(TITLE_MAX_BYTES), "E".repeat(ERROR_EXCERPT_BYTES), energy],
         )
         .unwrap();
     let none = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).unwrap();
     assert!(!none.jobs[0].title_truncated && !none.jobs[0].error_truncated && none.jobs[0].status == JobStatus::Cancelling);
+
+    // `run_s` at its largest served value on every row: 9,999,999 s.
+    db.conn
+        .execute("UPDATE jobs SET run_started_at = '2026-12-11 08:00:00', run_ended_at = '2027-04-06 01:46:39', run_clock = 'server'", [])
+        .unwrap();
+    let timed = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).unwrap();
+    assert_eq!(timed.jobs[0].run_s, Some(9_999_999));
 
     db.conn.execute("UPDATE jobs SET source_note = ?1", ["n".repeat(500)]).unwrap();
     let notes = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).expect("[ctl:lineage_cap_note] the page is served");
@@ -367,7 +434,49 @@ fn the_largest_list_jobs_page_with_lineage_fits_under_the_cap() {
     let refs = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).expect("[ctl:lineage_cap_ref] the page is served");
     assert_fits(&refs, "[ctl:lineage_cap_ref]");
     let size = super::test_support::size_of;
-    eprintln!("lineage cap: no lineage {} bytes, maximal notes {} bytes, maximal refs {} bytes (cap 40000)", size(&none), size(&notes), size(&refs));
+    eprintln!(
+        "list_jobs worst page: no lineage, no run_s {} bytes; with run_s {} bytes; maximal notes {} bytes; maximal refs {} bytes (cap 40000)",
+        size(&none),
+        size(&timed),
+        size(&notes),
+        size(&refs)
+    );
+    assert_eq!((size(&none), size(&timed), size(&notes), size(&refs)), (PAGE_NONE, PAGE_RUN_S, PAGE_WORST, PAGE_WORST), "the measured worst page");
+
+    // A bogus far-future end (no TOTAL RUN TIME to cross-check it) is served as null, not 19 digits.
+    db.conn.execute("UPDATE jobs SET run_ended_at = '9999-12-31 23:59:59'", []).unwrap();
+    let bogus = list_jobs(&db.conn, &JobFilter::default(), None, Some(1000)).expect("[ctl:run_s_bound] the page is served");
+    assert_eq!(bogus.jobs[0].run_s, None, "[ctl:run_s_bound]");
+    assert_fits(&bogus, "[ctl:run_s_bound]");
+}
+
+/// The measured sizes of [`the_largest_list_jobs_page_with_lineage_fits_under_the_cap`]'s pages: no
+/// lineage field and `run_s` null on every row; `run_s` at 7 digits; and either lineage field at its 80
+/// bytes beside it (o28 item 6's figure, 39,266 + 640).
+const PAGE_NONE: usize = 36_666;
+const PAGE_RUN_S: usize = 36_786;
+const PAGE_WORST: usize = 39_906;
+
+/// ADR-031 L5 carried LOW A: in `list_jobs` the coordinate guard runs on the **whole** field before the
+/// 80-byte clip. The fixture's coordinate row straddles the cut — the clipped text alone holds no
+/// coordinate row (checked here), so a clip-then-guard order would serve the row's start. NEGATIVE
+/// CONTROL (`ctl:guard_before_clip`): swap the two in `lineage_fields` (clip, then `guard.opt`) → the
+/// partial row is served → red.
+#[test]
+fn the_list_guard_runs_before_the_clip() {
+    use super::header_view::{coordinate_row, Field};
+    let db = TestDb::new("tools-lineage-guard-before-clip");
+    let straddling = format!("{}\nO 0.000000 0.000000 0.117790", "n".repeat(60));
+    let clipped = super::clip(&straddling, SOURCE_NOTE_LIST_BYTES).0;
+    assert!(clipped.contains("\nO 0.000000"), "the row starts before the cut: {clipped:?}");
+    assert!(!clipped.lines().any(|l| coordinate_row(l, Field::Text)), "the clipped text alone holds no row: {clipped:?}");
+    assert!(straddling.lines().any(|l| coordinate_row(l, Field::Text)), "the whole text does");
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:02", ..JobRow::new("note") }, None, Some(&straddling));
+    let tampered = format!("job:{}\nO 0.000000 0.000000 0.117790", "x".repeat(60));
+    stamped(&db.conn, JobRow { created_at: "2026-11-20 10:00:01", ..JobRow::new("ref") }, Some(&tampered), None);
+    let page = list_jobs(&db.conn, &JobFilter::default(), None, None).unwrap();
+    assert_eq!(page.jobs[0].source_note.as_deref(), Some(WITHHELD), "[ctl:guard_before_clip] note");
+    assert_eq!(page.jobs[1].source_ref.as_deref(), Some(WITHHELD), "[ctl:guard_before_clip] ref");
 }
 
 /// The largest `get_job` still fits with a maximal note (500 bytes of `"`, served whole to its 500

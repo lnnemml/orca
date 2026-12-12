@@ -245,6 +245,16 @@ pub struct Job {
     pub source_job_id: Option<String>,
     /// Why a claimed source was not recorded (at most 500 bytes), or `None`.
     pub source_note: Option<String>,
+    /// The job's real run (schema v28, ADR-024 o28): when it started and ended, both on the host
+    /// `run_clock` names (`"laptop"` or `"server"`), naive-UTC `YYYY-MM-DD HH:MM:SS`. All three `None`
+    /// (no pair: the job never started, is not terminal yet, or no evidence was readable), a start
+    /// alone (the end is unknown or withheld), or a start and a later end (the v28 CHECK). Only a
+    /// difference of the two is a duration; neither is ever compared with `created_at`, `started_at`
+    /// or `completed_at`, which are the app's own events on the laptop's clock (Decision j). Written
+    /// only by `run_times::record_run_times_conn`, at a terminal write or by the backfill.
+    pub run_started_at: Option<String>,
+    pub run_ended_at: Option<String>,
+    pub run_clock: Option<String>,
 }
 
 impl Job {
@@ -255,7 +265,7 @@ impl Job {
          scene_json, scene_log_json, pathway_id, group_id, backend_id, \
          remote_host, remote_job_dir, remote_socket, cancel_requested_at, cancel_sent_at, \
          submit_pending_since, origin, mcp_reasons, grant_id, mcp_state, mcp_target, \
-         source_ref, source_job_id, source_note";
+         source_ref, source_job_id, source_note, run_started_at, run_ended_at, run_clock";
 
     /// Whether this job runs on a server. **A job is remote iff its coordinates are non-NULL**
     /// (ADR-024 o item 1) — never decided by `backend_id`, which only names the profile and is
@@ -318,6 +328,9 @@ impl Job {
             source_ref: row.get(27)?,
             source_job_id: row.get(28)?,
             source_note: row.get(29)?,
+            run_started_at: row.get(30)?,
+            run_ended_at: row.get(31)?,
+            run_clock: row.get(32)?,
         })
     }
 }
@@ -343,7 +356,8 @@ mod tests {
                 remote_host TEXT, remote_job_dir TEXT, remote_socket TEXT,
                 cancel_requested_at TEXT, cancel_sent_at TEXT, submit_pending_since TEXT,
                 origin TEXT NOT NULL DEFAULT 'user', mcp_reasons TEXT, grant_id TEXT, mcp_state TEXT,
-                mcp_target TEXT, source_ref TEXT, source_job_id TEXT, source_note TEXT
+                mcp_target TEXT, source_ref TEXT, source_job_id TEXT, source_note TEXT,
+                run_started_at TEXT, run_ended_at TEXT, run_clock TEXT
             );",
         )
         .unwrap();

@@ -83,8 +83,9 @@ The research orchestrator's scripts outside the app:
 ### Not measured in this entry
 
 - **Compute cost** from `mcp_audit` and the jobs' times. Note that `started_at_utc` is null for jobs
-  finished while the app was down, and `completed_at` is the collect time (A10) — the jobs' own times
-  under-state the run until that is fixed.
+  finished while the app was down, and `completed_at` is the collect time — those are the app's own
+  events, not the run. The real run is `get_job`'s `run_started_at_utc` / `run_ended_at_utc` / `run_s`
+  (both ends on the clock `run_clock` names) and `list_jobs`' `run_s` (ADR-024 o28, A10).
 - **False acceptances** — Anton's to mark at the chemistry gate. Known candidates from the research notes:
   the missed MeO–S bond in the TS C–O/H·K⁺ (found by a script, not by the app), and the wrong-source
   job above.

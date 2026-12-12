@@ -306,6 +306,15 @@ export interface Job {
   source_job_id: string | null;
   /** Why a claimed source was not recorded (at most 500 bytes), or null. */
   source_note: string | null;
+  /** The job's real run (schema v28, ADR-024 o28): its start and end, naive UTC `YYYY-MM-DD HH:MM:SS`,
+   *  **both on the host `run_clock` names** — `"server"` (the server's clock, not this computer's; it
+   *  drifts) or `"laptop"`. All three null (no pair), a start alone (the end is unknown or was
+   *  withheld), or a start and a later end. Written only once the job is terminal. Only the difference
+   *  of the two is a duration; never compare either with `created_at`/`started_at`/`completed_at` (the
+   *  app's own events, laptop clock). Read through `ranLine` (`src/jobs/run-times.ts`). */
+  run_started_at: string | null;
+  run_ended_at: string | null;
+  run_clock: "laptop" | "server" | null;
 }
 
 /** Mirrors `src-tauri/src/models/group.rs::Group` (schema v16, Phase 4.7.2, ADR-019).

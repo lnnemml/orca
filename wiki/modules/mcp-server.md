@@ -817,8 +817,9 @@ an oversized result rolls back, so a change never commits without its answer.
     path, cut to 360 bytes), `group_subgroup_count` (its direct sub-groups: the jobs sit beside them,
     not in them), `moved` (`[{job_id, from_group_id}]`) and `unchanged` (`[job_id]`). The destination
     fields are null for `null`.
-  - `outcome: "unchanged"`, when every job was already there, gives the same fields without `moved`;
-    it writes no row and emits nothing.
+  - `outcome: "unchanged"`, when every job was already there, gives the same destination fields
+    (`group_id`, `group_path`, `group_path_truncated`, `group_subgroup_count`) and `unchanged`, without
+    `moved`; it writes no row and emits nothing.
 
 **`rename_group(group_id, name)`** (item 5).
 - The name is bounded like `create_group`'s (`checked_name`: at most 200 characters as given, not
@@ -830,7 +831,8 @@ an oversized result rolls back, so a change never commits without its answer.
   - otherwise `rename_group_conn` and its row. The row's `args` keep `previous_name`, so a rename can be
     undone by hand.
 - Post-conditions: the stored name, re-read, equals the trimmed argument; the root set.
-- The result is `outcome: "renamed"` with `group_id`, `name`, `path` and `path_truncated`.
+- The result is `outcome: "renamed"` with `group_id`, `name`, `path` and `path_truncated`; `outcome:
+  "unchanged"` carries the same four (ADR-030 U4 carried LOW C).
 
 **`move_group(group_id, new_parent_id)`** (item 6).
 - In one transaction, in this order:
@@ -838,15 +840,17 @@ an oversized result rolls back, so a change never commits without its answer.
   - a project `group_id` is a policy refusal;
   - a `new_parent_id` in another project is a policy refusal (F2);
   - **the cycle check runs here, before the core**: a new parent equal to the group, or beneath it (the
-    group is on the new parent's bounded chain), is an argument error ending in "a group cannot go under
-    itself or its own sub-group". It is not left to `move_group_conn`, whose `Backend` error would
+    group is on the new parent's bounded chain), is an argument error that names the moved group first —
+    "group `<id>` cannot go under `<new_parent_id>`: a group cannot go under itself or its own
+    sub-group" (ADR-030 U4 carried LOW C). It is not left to `move_group_conn`, whose `Backend` error would
     surface as an internal error. The core's own guard stays as a second line;
   - the current parent is `unchanged`;
   - otherwise `move_group_conn` and its row.
 - Post-conditions: the stored parent is the new one; a bounded walk from the group reaches a project,
   the one it had before; the root set.
 - The result is `outcome: "moved"` with `group_id`, `parent_id`, `previous_parent_id`, `project_id`,
-  `path` and `path_truncated`.
+  `path` and `path_truncated`; `outcome: "unchanged"` carries `group_id`, `parent_id`, `project_id`,
+  `path` and `path_truncated` (no `previous_parent_id`, which would repeat `parent_id`).
 - A corrupt chain is an internal error, never a pass.
 
 **`groups:changed` means "the organization changed"** (item 9, F6). Each of `create_group`,
@@ -1398,7 +1402,9 @@ unknown id is a refusal, not an app error. `server/read_tools.rs` registers each
 
 **Units (rule #11).** Every number names its unit in its field: `_eh`, `_ang`, `_deg`, `_cm1`,
 `_km_mol`, `_kcal_mol`, `_k`, `_s`, `_mib`, `_kib`, `_bytes`; a count ends in `_count` and an index in `_index` or
-`_indices`. SQLite's `datetime('now')` times are UTC on the laptop's clock and end in `_utc`.
+`_indices`. A time ends in `_utc` and is UTC; it is on the laptop's clock (SQLite's `datetime('now')`)
+**unless it is a `run_*` time whose `run_clock` is `"server"`** (ADR-024 o28: the job's real run,
+both ends on the server's clock, which is not the laptop's and drifts).
 `test_support::unitless_numeric_keys` walks a serialised result and lists every numeric key without
 a suffix; the `get_results`, job and `measure` tests require it empty.
 
@@ -1420,8 +1426,8 @@ resolver's messages quote it whole; so no refusal quotes more than 200 bytes of 
 
 | tool | caps (all stated in the result) |
 |---|---|
-| `list_jobs` | page 20 by default, at most 40; title cut to 120 bytes, error excerpt to 240, `source_ref` and `source_note` to 80 each (a cut value ends in `…`); `total_count`, `next_offset` |
-| `get_job` | header cut to 6,000, error to 4,000; at most 20 MCP reasons of 400 (`mcp_reasons_note` counts the rest); `source_ref` served whole (bounded at 2,100 serialised bytes, past any valid ref), `source_note` to 500 |
+| `list_jobs` | page 20 by default, at most 40; title cut to 120 bytes, error excerpt to 240, `source_ref` and `source_note` to 80 each (a cut value ends in `…`); `run_s` null above 9,999,999; worst page 39,906 bytes; `total_count`, `next_offset` |
+| `get_job` | header cut to 6,000, error to 4,000; at most 20 MCP reasons of 400 (`mcp_reasons_note` counts the rest); `source_ref` served whole (bounded at 2,100 serialised bytes, past any valid ref), `source_note` to 500; `run_s` null above 9,999,999 |
 | `get_results` | at most 20 imaginary modes (with their `imaginary_mode_indices`), 200 scan points, 100 MEP points, 10 warnings of 300; each list beside its full count |
 | `get_geometry` | refused above 600 atoms, with a pointer to `measure` |
 | `read_output` | tail: last 256 KiB of the file, 100 lines by default, at most 400, each cut to 400 bytes, stopped at 36,000 bytes of line text; search: 20 matches by default, at most 50, context at most 3 lines, stopped at 36,000 bytes, `next_offset`; query at most 200 characters |
@@ -1452,19 +1458,37 @@ always served. `source_job_id` is not served. Each field passes `guard.opt` (the
 guard as `title`, `Field::Text`, checked whole before any cut; `withheld_fields` names it) and is then
 `clip`ped to a serialised-byte budget. The budgets differ per tool because of the page cap:
 `list_jobs` serves a ref and a note to **80** bytes (`SOURCE_REF_LIST_BYTES`,
-`SOURCE_NOTE_LIST_BYTES`), because the largest page without them is 35,946 of the 40,000 bytes
-(`RESULT_CAP_BYTES`; the worst row: status `cancelling`, a title of exactly 120 bytes and an error of
-exactly 240 so neither is flagged cut, a 19-character energy) and 40 rows with an 80-byte note or ref
-measure 39,066, a margin of 934 bytes (no `*_truncated` flag fits in it). **`get_job` serves the ref
-whole** (decided by Anton, 2026-12-11): `SOURCE_REF_VIEW_BYTES` is 2,100, past the 2,014 serialised
-bytes of the longest valid ref (a 1,000-character SMILES, `"` and `\` two bytes each), so it only bounds
-a tampered column; the note is cut to 500, the column's maximum. A value cut in `list_jobs` ends in `…`
+`SOURCE_NOTE_LIST_BYTES`), because the largest page with neither (and `run_s` null) is 36,666 of the
+40,000 bytes (`RESULT_CAP_BYTES`; the worst row: status `cancelling`, a title of exactly 120 bytes and
+an error of exactly 240 so neither is flagged cut, a 24-character energy — the longest an `f64`
+serialises to) and 40 rows with an 80-byte note or ref and a 7-digit `run_s` measure **39,906**, a
+margin of 94 bytes (no `*_truncated` flag fits in it; pinned by
+`the_largest_list_jobs_page_with_lineage_fits_under_the_cap`). **`get_job` serves the ref
+whole** (decided by Anton, 2026-12-11): `SOURCE_REF_VIEW_BYTES` is 2,100, past the 2,007 serialised
+bytes of the longest valid ref (a 1,000-character SMILES, `"` and `\` two bytes each; the `smiles:`
+prefix is not escaped), so it only bounds a tampered column; the note is cut to 500, the column's maximum. A value cut in `list_jobs` ends in `…`
 and a cut ref no longer parses as a ref; both job descriptions say so and say `get_job` gives the full
 ref. The guard does not touch a ref (a single
 token, never a label followed by three numbers) or the app's own note shapes (`atom 3 lies 1.234e-3 Å
 from its source`, `3 atoms, source 5`, …); a field with a coordinate row on its own line (a tampered
 row) reads `withheld: coordinate-like content (rule #9)`. In `get_job` the whole-view backstop covers
-the two fields as it covers every string.
+the two fields as it covers every string. The guard runs **before** the clip: a coordinate row that
+straddles the 80-byte cut is withheld whole, never served as its first bytes
+(`the_list_guard_runs_before_the_clip`).
+
+**The run times** (ADR-024 o28 item 6). `get_job` serves `run_started_at_utc`, `run_ended_at_utc`,
+`run_clock` (`"laptop"` | `"server"` | null) and `run_s`; `list_jobs` rows serve `run_s` only. They are
+`jobs.run_started_at` / `run_ended_at` / `run_clock` (`modules/tauri-core.md` "Run times"): the job's
+real run, both ends on the host `run_clock` names, set only once the job is terminal — all null with no
+pair, a start alone when the end is unknown or withheld. `run_s` is `end − start` in whole seconds
+(`run_times::run_s_conn`), null unless both ends are known and null above 9,999,999 (`RUN_S_SHOWN_MAX`:
+a bogus epoch on a job with no `TOTAL RUN TIME` cross-check cannot push a page over its cap). It is
+not `wall_time_s` (ORCA's own `TOTAL RUN TIME`, absent for a failed ORCA): `run_s` is the wrapper's
+start to exit on one clock. The keys are always served. Both descriptions say it: `GET_JOB` "run_started_at_utc
+/ run_ended_at_utc / run_s are the job's real run, both ends on the clock named by run_clock (laptop or
+server); never subtract them from any other time.", `LIST_JOBS` "run_s: the real run time in seconds
+(start to exit on one clock)." (`the_job_descriptions_say_what_the_run_times_are`, `the_job_tools_serve_the_run_times`,
+and the `_s` suffix in `job_tool_numbers_carry_their_units`).
 
 **The two target fields** (both job tools; ADR-027 M4c amendment, item 5). `requested_target` is the
 stored `jobs.mcp_target`: where Claude asked the job to run, `local` or a profile id; null for a job
@@ -1475,7 +1499,8 @@ apart). So an unsubmitted uni draft reads `requested_target = "uni-id"`, `target
 `JobSummary` and `JobView` derive only `Serialize`, so their Rust doc comments never reach the client:
 both meanings are written into the tool descriptions `LIST_JOBS` and `GET_JOB`
 (`server/read_tools.rs`, from the shared `requested_target_meaning!` and `target_profile_id_meaning!`
-macros), under the 900-byte cap the two job tools keep (the other tools keep 700, `move_jobs` 800); `the_job_descriptions_say_what_each_null_target_means`
+macros), under the caps the two job tools keep — 1,100 bytes for `get_job` and 1,000 for `list_jobs` (ADR-024
+o28; the other tools keep 700, `move_jobs` 800); `the_job_descriptions_say_what_each_null_target_means`
 pins both meanings in both. `list_jobs` has no `remote_host`, so its description points at `get_job`'s.
 
 **`get_job`** builds its projection field by field; no field carries `input_content` or the scene
@@ -1792,8 +1817,9 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
   client; the cores clamp or refuse on their own. `read_output` without `query` is the tail and
   refuses a search-only argument; with `query` it is a search and refuses `lines`.
 - **Descriptions.** Each carries `RECOVERY_SENTENCE` (pinned for every listed tool), names the units
-  it returns, and stays under 700 bytes (900 for `list_jobs` and `get_job`, which also carry the target and
-  lineage meanings, `LIST_JOBS` 867 bytes and `GET_JOB` 859: `lineage_meaning!`, pinned by `ctl:desc_lineage`). `get_geometry` and `measure` say indices are 0-based;
+  it returns, and stays under 700 bytes (1,100 for `get_job` and 1,000 for `list_jobs`, which also carry
+  the target, lineage and run-time meanings: `GET_JOB` 1,032 bytes and `LIST_JOBS` 933, pinned by
+  `the_job_descriptions_say_what_the_run_times_are`; `lineage_meaning!` pinned by `ctl:desc_lineage`). `get_geometry` and `measure` say indices are 0-based;
   `get_job` says its header is rebuilt from the parsed input, values outside the display
   allowlist are not shown, and geometry appears only as markers, "never the coordinate block"
   (pinned by `the_job_descriptions_say_what_each_null_target_means`); `read_output` says it is a bounded tail or search.

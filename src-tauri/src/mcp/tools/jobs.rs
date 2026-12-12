@@ -34,6 +34,7 @@ use crate::mcp::charge_mult::locate_charge_mult;
 use super::header_view::{coordinate_row, reconstruct, Field};
 use crate::mcp::steps::McpReason;
 use crate::models::job::{Job, JobOrigin, JobStatus};
+use crate::run_times::run_s_conn;
 
 /// `list_jobs`: the page size when the caller names none, and the largest allowed.
 pub const LIST_JOBS_DEFAULT: u32 = 20;
@@ -43,17 +44,20 @@ pub const TITLE_MAX_BYTES: usize = 120;
 /// A list row's error is an excerpt of this many bytes.
 pub const ERROR_EXCERPT_BYTES: usize = 240;
 /// A job's `source_ref` and `source_note` (ADR-031) are cut to these serialised-byte budgets, per
-/// tool. **`list_jobs`' are tight because of the page cap**: the largest page without the two fields
-/// is 35,946 bytes of the 40,000 ([`RESULT_CAP_BYTES`]; the worst row: every id 36 characters, both
-/// times, status `cancelling`, a title of exactly 120 bytes and an error of exactly 240 so neither
-/// is flagged cut, a 19-character energy), which leaves about 100 bytes a row for both fields
-/// together (a row holds a ref or a note, never both: the v27 CHECKs). 80 holds every ref but a
-/// SMILES one (`job:<36-character id>/…` is at most about 70 bytes) and the start of a note, which
-/// names the claimed ref and the step that refused it; the worst page then measures 39,066.
+/// tool. **`list_jobs`' are tight because of the page cap**: the largest page with both fields null
+/// and `run_s` null is 36,666 bytes of the 40,000 ([`RESULT_CAP_BYTES`]; the worst row: every id 36
+/// characters, both times, status `cancelling`, a title of exactly 120 bytes and an error of exactly
+/// 240 so neither is flagged cut, a 24-character energy — the longest an `f64` serialises to), which
+/// leaves about 100 bytes a row for both fields together (a row holds a ref or a note, never both: the
+/// v27 CHECKs). 80 holds every ref but a SMILES one (`job:<36-character id>/…` is at most about 70
+/// bytes) and the start of a note, which names the claimed ref and the step that refused it; with
+/// either field at 80 bytes and `run_s` at its 7 digits ([`crate::run_times::RUN_S_SHOWN_MAX`]) the
+/// worst page measures **39,906** (`jobs_tests::the_largest_list_jobs_page_with_lineage_fits_under_the_cap`).
 /// **`get_job` has the room** and serves a ref **whole** — [`SOURCE_REF_VIEW_BYTES`] is the most a
 /// valid ref takes serialised (a SMILES ref of 1,000 characters, `"` and `\` two bytes each, is
-/// 2,014), so it only bounds a tampered column — and a note to the 500 bytes the column holds. A
-/// value cut in `list_jobs` ends in `…`, so a cut ref does not parse as a ref.
+/// 2,007: the `smiles:` prefix is not escaped), so it only bounds a tampered column — and a note to
+/// the 500 bytes the column holds. A value cut in `list_jobs` ends in `…`, so a cut ref does not parse
+/// as a ref.
 pub const SOURCE_REF_LIST_BYTES: usize = 80;
 pub const SOURCE_NOTE_LIST_BYTES: usize = 80;
 pub const SOURCE_REF_VIEW_BYTES: usize = 2_100;
@@ -104,6 +108,10 @@ pub struct JobSummary {
     /// The start of the error message, if any.
     pub error_excerpt: Option<String>,
     pub error_truncated: bool,
+    /// The job's real run time in seconds (ADR-024 o28): `run_ended_at − run_started_at`, both on one
+    /// host's clock (`get_job` names it). `None` unless both ends are known, and above
+    /// [`crate::run_times::RUN_S_SHOWN_MAX`]. Not `wall_time_s` (ORCA's own `TOTAL RUN TIME`).
+    pub run_s: Option<i64>,
     /// Where the job's coordinates came from (ADR-031): the canonical lineage ref, set only when they
     /// were checked equal to the source's. `None` for an Unrecorded job and for one with no claimed
     /// source. Cut to [`SOURCE_REF_LIST_BYTES`] here, [`SOURCE_REF_VIEW_BYTES`] in `get_job`.
@@ -149,7 +157,8 @@ fn lineage_fields(guard: &mut Guard, source_ref: Option<String>, source_note: Op
     )
 }
 
-fn summary_of(job: Job) -> JobSummary {
+fn summary_of(conn: &Connection, job: Job) -> Result<JobSummary, ToolError> {
+    let run_s = run_s_conn(conn, job.run_started_at.as_deref(), job.run_ended_at.as_deref()).map_err(ToolError::App)?;
     let mut guard = Guard::default();
     let title = guard.text("title", job.title, Field::Text);
     let (title, title_truncated) = clip(&title, TITLE_MAX_BYTES);
@@ -161,7 +170,7 @@ fn summary_of(job: Job) -> JobSummary {
         None => (None, false),
     };
     let (source_ref, source_note) = lineage_fields(&mut guard, job.source_ref, job.source_note, (SOURCE_REF_LIST_BYTES, SOURCE_NOTE_LIST_BYTES));
-    JobSummary {
+    Ok(JobSummary {
         id: job.id,
         title,
         title_truncated,
@@ -176,10 +185,11 @@ fn summary_of(job: Job) -> JobSummary {
         energy_eh: job.energy,
         error_excerpt,
         error_truncated,
+        run_s,
         source_ref,
         source_note,
         withheld_fields: guard.withheld,
-    }
+    })
 }
 
 /// `list_jobs`: one page of the jobs matching `filter`, newest first.
@@ -205,7 +215,7 @@ pub fn list_jobs(conn: &Connection, filter: &JobFilter, offset: Option<u64>, lim
     let total_count = u64::try_from(total).unwrap_or(0);
     let end = offset + jobs.len() as u64;
     let page = JobsPage {
-        jobs: jobs.into_iter().map(summary_of).collect(),
+        jobs: jobs.into_iter().map(|job| summary_of(conn, job)).collect::<Result<_, _>>()?,
         total_count,
         offset,
         limit,
@@ -273,6 +283,15 @@ pub struct JobView {
     pub energy_eh: Option<f64>,
     /// ORCA's `TOTAL RUN TIME`, seconds.
     pub wall_time_s: Option<f64>,
+    /// The job's real run (ADR-024 o28): its start and end, UTC, **both on the clock `run_clock`
+    /// names** — `"laptop"` or `"server"` (the server's clock is not the laptop's; never subtract a
+    /// `run_*` time from any other time). All `None` when there is no pair; a start alone when the end
+    /// is unknown or was withheld. Set only once the job is terminal.
+    pub run_started_at_utc: Option<String>,
+    pub run_ended_at_utc: Option<String>,
+    pub run_clock: Option<String>,
+    /// See [`JobSummary::run_s`].
+    pub run_s: Option<i64>,
     /// The header built from the parsed structure ([`super::header_view`]): keywords, allowlisted
     /// values, other keys by name, markers for geometry and refused lines. `None` when the header
     /// cannot be separated from the coordinate block ([`JobView::header_withheld`] says why, as a
@@ -426,6 +445,7 @@ pub fn get_job(conn: &Connection, id: &str) -> Result<JobView, ToolError> {
     };
     let remote_host = guard.opt("remote_host", job.remote_host, Field::Text);
     let (source_ref, source_note) = lineage_fields(&mut guard, job.source_ref, job.source_note, (SOURCE_REF_VIEW_BYTES, SOURCE_NOTE_VIEW_BYTES));
+    let run_s = run_s_conn(conn, job.run_started_at.as_deref(), job.run_ended_at.as_deref()).map_err(ToolError::App)?;
     let view = JobView {
         id: job.id,
         title,
@@ -441,6 +461,10 @@ pub fn get_job(conn: &Connection, id: &str) -> Result<JobView, ToolError> {
         completed_at_utc: job.completed_at,
         energy_eh: job.energy,
         wall_time_s: job.wall_time,
+        run_started_at_utc: job.run_started_at,
+        run_ended_at_utc: job.run_ended_at,
+        run_clock: job.run_clock,
+        run_s,
         header,
         header_truncated,
         header_withheld,

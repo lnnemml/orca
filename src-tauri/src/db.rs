@@ -193,12 +193,25 @@ use crate::error::AppError;
 ///   checked pass `lineage::backfill::backfill_sources_conn`, never this migration's SQL (F5). Guarded
 ///   ALTERs (column_exists, on `jobs.id` and per column). Existing rows: all three NULL (None).
 ///
+/// - v28: real run times (ADR-024 o28, unit A10). Three nullable `jobs` columns: `run_started_at
+///   TEXT`, `run_ended_at TEXT` and `run_clock TEXT CHECK ((run_clock IS NULL AND run_started_at IS
+///   NULL AND run_ended_at IS NULL) OR (run_clock IS NOT NULL AND run_clock IN ('laptop','server') AND
+///   run_started_at IS NOT NULL AND (run_ended_at IS NULL OR run_ended_at >= run_started_at)))` — the
+///   CHECK on the last added column, naming the earlier two (the v20 form). `run_clock IS NOT NULL` is
+///   explicit because a CHECK passes on NULL and `NULL IN (…)` is NULL (o28 item 1's original text,
+///   corrected in the ADR, admits a start with no clock without it — measured). A pair is all-NULL, a start alone, or a start and a
+///   later end, both on the host `run_clock` names (Decision j); never an end without a start. Times
+///   are naive-UTC `YYYY-MM-DD HH:MM:SS`, formatted by SQLite's `datetime(?, 'unixepoch')`. Written
+///   only by `run_times::record_run_times_conn` (the terminal writers and the backfill), never by this
+///   migration. Guarded ALTERs (column_exists, on `jobs.id` and per column). Existing rows: all three
+///   NULL.
+///
 /// Unit 5.4b takes **no** schema version (ADR-024 o25.3): the re-enqueue counter is the server's
 /// `.reenqueue-1` claim, and the terminal `lost` status needs no CHECK (the status column has none)
 /// — `finalize_job_conn` writes it and NULLs the pending columns as for any terminal state.
 ///
 /// [`Job::is_remote`]: crate::models::job::Job::is_remote
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 
 /// The longest `mcp_audit.args` the database accepts, in characters (the v24 CHECK). The writer
 /// (`mcp::audit`) builds a bounded text below it, and cuts and marks anything over it.
@@ -223,9 +236,9 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
 }
 
 /// [`migrate`] stopping at `target`, which must lie in `23..=SCHEMA_VERSION`: every arm up to v23
-/// runs, and each later arm (v24, v25, v26, v27) only when `target` reaches its version. The app
+/// runs, and each later arm (v24, v25, v26, v27, v28) only when `target` reaches its version. The app
 /// always migrates to [`SCHEMA_VERSION`]; a lower target exists so a test can build a real v23 (or
-/// v24, v25, v26) database that the later arms have **never** touched — a fixture built by migrating to the
+/// v24, v25, v26, v27) database that the later arms have **never** touched — a fixture built by migrating to the
 /// current version and then dropping the later objects would already carry any damage those arms
 /// did to existing rows (the M1b verifier's MED-1).
 fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
@@ -752,6 +765,35 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_jobs_source_job ON jobs(source_job_id);")?;
         }
         version = 27;
+    }
+
+    // --- v27 -> v28: real run times (ADR-024 o28, unit A10). Three nullable `jobs` columns in order;
+    // the CHECK rides on the last and names the earlier two (the v20 form), so SQLite tests it against
+    // every existing row, which has all three NULL (its first branch). `run_clock IS NOT NULL` is
+    // spelled out: a CHECK passes on NULL, and `NULL IN (...)` is NULL, so without it a start (or a
+    // pair) with no clock would pass (`run_times::tests::the_v28_check_refuses_every_illegal_pair`
+    // measures o28 item 1's original text, corrected in the ADR, admitting it). Guarded on `jobs.id`
+    // and per column, so a re-run is a no-op. It fills nothing: the pair is written only by
+    // `run_times::record_run_times_conn` — at a terminal write, or by the checked backfill pass. ---
+    if version < 28 && target >= 28 {
+        if column_exists(conn, "jobs", "id")? {
+            let columns = [
+                ("run_started_at", "TEXT"),
+                ("run_ended_at", "TEXT"),
+                (
+                    "run_clock",
+                    "TEXT CHECK ((run_clock IS NULL AND run_started_at IS NULL AND run_ended_at IS NULL) \
+                         OR (run_clock IS NOT NULL AND run_clock IN ('laptop', 'server') AND run_started_at IS NOT NULL \
+                             AND (run_ended_at IS NULL OR run_ended_at >= run_started_at)))",
+                ),
+            ];
+            for (col, def) in columns {
+                if !column_exists(conn, "jobs", col)? {
+                    conn.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {col} {def};"))?;
+                }
+            }
+        }
+        version = 28;
     }
 
     // Persist the resulting version so subsequent runs skip completed steps.
@@ -2832,10 +2874,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orcastudio-v27-fresh-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let conn = init_db(&dir).unwrap();
-        assert_eq!(SCHEMA_VERSION, 27);
-        assert_eq!(current_version(&conn).unwrap(), 27);
+        assert!(SCHEMA_VERSION >= 27);
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
         let cols = column_names(&conn, "jobs");
-        assert_eq!(&cols[cols.len() - 4..], ["mcp_target", "source_ref", "source_job_id", "source_note"]);
+        let at = cols.iter().position(|c| c == "mcp_target").unwrap();
+        assert_eq!(&cols[at..at + 4], ["mcp_target", "source_ref", "source_job_id", "source_note"]);
         conn.execute("INSERT INTO jobs (id, title, input_content) VALUES ('n', 't', '! SP')", []).unwrap();
         assert_eq!(job_sources(&conn), vec![("n".into(), None, None, None)]);
         let fk: (String, String, String) = conn
@@ -2935,6 +2978,125 @@ mod tests {
         assert_eq!(at_bound.len(), 500);
         conn.execute("UPDATE jobs SET source_note = ?1 WHERE id = 'm-proposed'", [&at_bound]).expect("Unrecorded at 500 bytes");
         set("source_note = NULL").expect("None");
+    }
+
+    // --- v28: the run-time pair (ADR-024 o28, unit A10) -------------------------------------------
+
+    /// A real v27 database the v28 arm has **never** run on (MED-1, as for v24–v27):
+    /// [`v26_db_with_lineage_material`] migrated by `migrate_to(.., 27)`, with a lineage stamp, and the
+    /// terminal jobs of the fixture given times and a job dir — the rows a migration that backfilled by
+    /// SQL would fill.
+    fn v27_db_with_terminal_jobs() -> Connection {
+        let conn = v26_db_with_lineage_material();
+        migrate_to(&conn, 27).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 27);
+        assert!(!column_exists(&conn, "jobs", "run_clock").unwrap(), "the v28 arm never ran");
+        conn.execute_batch(
+            "UPDATE jobs SET source_ref = 'job:full', source_job_id = 'full' WHERE id = 'm-queued';
+             UPDATE jobs SET started_at = '2026-12-11 08:00:00', completed_at = '2026-12-11 08:10:00', wall_time = 600.0, \
+                 job_dir = '/data/jobs/' || id WHERE status = 'completed' AND remote_host IS NULL;",
+        )
+        .unwrap();
+        conn
+    }
+
+    /// The three run-time columns of every job, by id.
+    fn job_run_times(conn: &Connection) -> Vec<(String, Option<String>, Option<String>, Option<String>)> {
+        let mut stmt = conn.prepare("SELECT id, run_started_at, run_ended_at, run_clock FROM jobs ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// v28 on a fresh database: the three columns in order after `source_note`, a new row has all three
+    /// NULL, and the CHECK sits on `run_clock`.
+    #[test]
+    fn fresh_db_migrates_to_v28_with_the_run_time_columns() {
+        let dir = std::env::temp_dir().join(format!("orcastudio-v28-fresh-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let conn = init_db(&dir).unwrap();
+        assert_eq!(SCHEMA_VERSION, 28);
+        assert_eq!(current_version(&conn).unwrap(), 28);
+        let cols = column_names(&conn, "jobs");
+        assert_eq!(&cols[cols.len() - 4..], ["source_note", "run_started_at", "run_ended_at", "run_clock"]);
+        conn.execute("INSERT INTO jobs (id, title, input_content) VALUES ('n', 't', '! SP')", []).unwrap();
+        assert_eq!(job_run_times(&conn), vec![("n".into(), None, None, None)]);
+        let table: String = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'", [], |r| r.get(0)).unwrap();
+        assert!(table.contains("run_clock TEXT CHECK ((run_clock IS NULL AND run_started_at IS NULL"), "{table}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rule #9 on the v28 migration (o28 item 1: "the arm fills nothing"): every table of a real v27
+    /// database keeps every row and every value, column for column — the lineage stamp and the terminal
+    /// jobs with their times among them — and every job has all three run-time columns NULL.
+    /// NEGATIVE CONTROLS: an `UPDATE jobs SET title = ''` in the v28 arm → `ctl:v28_full_row` red; a SQL
+    /// backfill (`UPDATE jobs SET run_started_at = started_at, run_clock = 'laptop' WHERE started_at IS
+    /// NOT NULL`) in the arm → `ctl:v28_no_backfill` red.
+    #[test]
+    fn migrate_v27_to_v28_keeps_every_row_and_fills_nothing() {
+        let conn = v27_db_with_terminal_jobs();
+        let before = snapshot_tables(&conn, "");
+        let terminal: i64 = conn.query_row("SELECT COUNT(*) FROM jobs WHERE status = 'completed' AND started_at IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert!(terminal >= 1, "the fixture has a terminal job with times");
+        migrate(&conn).expect("v27 -> v28");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "[ctl:v28_full_row] {table}: no row changed");
+        }
+        let filled: Vec<_> = job_run_times(&conn).into_iter().filter(|(_, s, e, c)| s.is_some() || e.is_some() || c.is_some()).collect();
+        assert_eq!(filled, vec![], "[ctl:v28_no_backfill] every existing job has no pair");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        migrate(&conn).expect("v28 -> v28 no-op");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// NEGATIVE CONTROL for the guarded ALTERs (`ctl:v28_guard`): re-running the v28 arm over a database
+    /// that already has the columns (the version set back to 27) is a no-op, not a "duplicate column"
+    /// error, and keeps a stored pair. Make an ALTER unguarded → red.
+    #[test]
+    fn the_v28_arm_reruns_over_its_own_columns() {
+        let conn = v27_db_with_terminal_jobs();
+        migrate(&conn).expect("v27 -> v28");
+        conn.execute("UPDATE jobs SET run_started_at = '2026-12-11 08:00:00', run_clock = 'laptop' WHERE id = 'full'", []).unwrap();
+        conn.execute("UPDATE settings SET value = '27' WHERE key = 'schema_version'", []).unwrap();
+        let rerun = migrate(&conn);
+        assert!(rerun.is_ok(), "[ctl:v28_guard] the v28 arm again, over its own columns: {rerun:?}");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        let kept = job_run_times(&conn).into_iter().find(|(id, ..)| id == "full").unwrap();
+        assert_eq!(kept, ("full".into(), Some("2026-12-11 08:00:00".into()), None, Some("laptop".into())), "the re-run keeps a stored pair");
+    }
+
+    /// The v28 migration on a copy of a real v27 database (rule #9). Every table keeps every row and every
+    /// value, column for column; every job has no pair; the integrity and FK checks pass. Run by hand on a
+    /// scratch copy — this test migrates the file it is given:
+    /// `ORCASTUDIO_V27_DB_COPY_FOR_V28=/scratch/orcastudio.db cargo test real_v27_db_copy_migrates_to_v28 -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs ORCASTUDIO_V27_DB_COPY_FOR_V28 = a scratch copy of a real v27 orcastudio.db"]
+    fn real_v27_db_copy_migrates_to_v28_without_touching_any_row() {
+        let Ok(path) = std::env::var("ORCASTUDIO_V27_DB_COPY_FOR_V28") else {
+            panic!("set ORCASTUDIO_V27_DB_COPY_FOR_V28 to a scratch copy of a v27 database");
+        };
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 27, "the copy must be a v27 database");
+        let before = snapshot_tables(&conn, "");
+        migrate(&conn).expect("v27 -> v28 on the real copy");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "{table}: no row changed");
+            eprintln!("{table}: {} rows, {} columns unchanged", rows.len(), cols.len());
+        }
+        let (jobs, filled): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COUNT(run_started_at) + COUNT(run_ended_at) + COUNT(run_clock) FROM jobs",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(filled, 0, "the arm fills nothing");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk_violations, 0);
+        eprintln!("v27 -> v28: {} tables unchanged; {jobs} jobs, all three run-time columns NULL; integrity {integrity}; 0 FK violations", before.len());
     }
 
     /// The v27 migration on a copy of a real v26 database (rule #9). Every table keeps every row and

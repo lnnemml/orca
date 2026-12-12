@@ -16732,3 +16732,255 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   self-heals on the success-path `load()` that follows a save or move, and Rust validates the group id on the write.
   A later unit may move Molecules onto the shared reader. Render (the reason's look beside the button) is for the
   live gate.
+
+## [2026-12-11] milestone | Wave 2 LOWs committed `aaa8351`
+- Anton's live gate (2026-12-11): "Пройдено" — a sub-group created in New Job's and a derived-child picker appears once
+  and stays picked; New Job "Save to Library" and Molecules "Add Molecule" work as before. The failed-list state (the
+  reason + Retry) is not reachable live and is covered by its tests.
+- Verifier CODE: round 1 PASS WITH FINDINGS (4 LOW: a count, a duplicate append, the Molecules wording, the Molecules
+  race) → fixed or closed; round 2 PASS WITH FINDINGS (1 LOW) at tree `5560c91`; committed with the tree-hash binding.
+- **Correction to the fix entry's counts (round-2 LOW):** the 1 skipped file and 2 skipped tests a verifier worktree
+  prints are the manual-corpus tests (`src/manual/selection-lookup.corpus.test.ts`, the corpus test of
+  `src/manual/render.corpus.test.ts`), which skip where `resources/manual/6.1` is absent; such a tree prints 148 passed
+  + 1 skipped files, 2133 passed + 2 skipped tests (2135). The main checkout runs all 2135.
+- Carried LOWs: U3 A/B/C and U4 A/B are closed by this unit (U3-B by its correction note, Molecules' own picker race
+  consciously closed); U4 C and the L5 LOWs fold into A10.
+
+## [2026-12-11] probe | A10 — job timestamps and the server clock (uni)
+- A prober on uni (read-only) and on a read-only copy of the real DB: the full record is the new page
+  `architecture/job-timestamps.md`. Load-bearing: uni's clock is 144.4 s ahead and drifts (172 s in October,
+  126–148 s through November, `NTPSynchronized=no`); `.started`'s `started_at` equals its mtime (631/631);
+  `.exit_code`'s mtime is the real end (≤ 1 s from `output.out`'s, ±1.12 s from ORCA's `TOTAL RUN TIME` on 596 jobs);
+  both markers come down with their mtimes (`MARKERS` + `rsync -a`, 601/601 and 597/597); 222 of 603 remote rows have
+  `started_at` NULL and the rest lag up to 2 h 7 min.
+
+## [2026-12-11] decision | A10 forks revised by the probe; ADR-024 o28 proposed
+- The probe overturned two of this morning's leans (decision entry "Wave 2 rest"): writing the server's start into
+  `started_at` would mix two clocks in one column (Decision j), and a `.finished` marker adds nothing over
+  `.exit_code`'s mtime. **Anton accepted the revision (2026-12-11):** a separate pair `run_started_at` /
+  `run_ended_at` with `run_clock` (`laptop` | `server`), both ends on one clock; the end is `.exit_code`'s mtime,
+  cross-checked against ORCA's `TOTAL RUN TIME` (±3 s, else the end is withheld); no wrapper change; old jobs
+  backfilled from the laptop's own copies of the markers. `created_at`/`started_at`/`completed_at` keep their
+  meaning (the app's own events, laptop clock). Written as ADR-024 **o28** (Proposed), going to verifier DESIGN.
+
+## [2026-12-11] decision | ADR-024 o28 accepted — real run times (A10)
+- Verifier DESIGN: round 1 **FAIL** (1 HIGH: the live start write could not be built — the collect path returns only an
+  `Outcome`, no snapshot reaches `record_shown`; 7 MED: `reconcile_on_startup` and the evidence path were missing as
+  writers, the backfill contradicted its L3 precedent, `run_seconds` broke the rule-#11 suffix and the `list_jobs` page
+  cap, the `_utc` convention, a running job's elapsed time would cross clocks, no local tolerance measured; 9 LOW) →
+  rewritten; round 2 **PASS WITH FINDINGS** (7 LOW) → applied. **Accepted by Anton 2026-12-11.**
+- Final rule: the pair `run_started_at`/`run_ended_at`/`run_clock` is written **only when a job becomes terminal**, by one
+  function called from inside the three terminal SQL writers (`finalize_job_conn`, the terminal arm of
+  `update_job_status_conn`, `mark_cancelled_conn`), and once for old jobs by an L3-style startup pass after
+  `reconcile_on_startup`; no live write, no elapsed time for a running job. MCP: `get_job` gains the pair, `run_clock`
+  and `run_s`, `list_jobs` gains `run_s` (description caps 1,100 / 1,000; worst page ≤ 39,906 of 40,000). The carried
+  ADR-031 L5 LOWs and ADR-030 U4 C fold into the unit.
+- **Measurement (rule #10, orchestrator, read-only DB copy):** on the 89 local rows with all three values,
+  `(completed_at − started_at) − wall_time` is −0.81 … +0.95 s (median −0.02) — the local envelope for o28's ±3 s
+  cross-check; recorded on `architecture/job-timestamps.md`.
+
+## [2026-12-11] feat | A10 Part A — run times (schema v28), the pair writer, the backfill (not wired), MCP run_s
+- **What (ADR-024 o28, items 1–6, 8, 9; uncommitted, implementer Part A).**
+  - **Schema v28** (`db.rs`, `SCHEMA_VERSION` 27 → 28): `jobs.run_started_at`, `run_ended_at`, `run_clock`, guarded
+    ALTERs (`column_exists` on `jobs.id` and per column), gated on `target >= 28`; the CHECK on `run_clock` names the
+    other two (the v20 form). **The arm fills nothing.** `Job` gains the three fields (`COLUMNS`/`from_row` 30–32; the
+    two stub `jobs` tables in `models/job.rs` and `execution_backend.rs` carry them). The TS `Job` does not yet (Part B).
+  - **`run_times.rs`** (new): the pure core `decide(&RunEvidence) -> Decision` (o28 items 2–3: floor to whole seconds;
+    `end ≥ start`; `|(end − start) − TOTAL RUN TIME| ≤ 3 s` when known; local `end ≤ completed_at + 1 s`; a rejected end
+    withheld with the start kept; no pair for a local job without `started_at`, a remote job without `.started`, an
+    unparsable `.started` — `remote::markers::parse_started`, read capped at 4 KiB). **`record_run_times_conn(conn,
+    job_id)`** is the only SQL writing the three columns: terminal rows only (`JobStatus::is_terminal`), the stored
+    laptop times read as epochs through `strftime('%s', …)`, `total` = stored `wall_time` else `extract_wall_time` over
+    `read_tail(output.out, RESULT_TAIL_BYTES)`, epochs formatted by `datetime(?, 'unixepoch')`, written under a savepoint
+    and read back (rule #9; rolled back on a mismatch). Never fails the caller, never takes `DbState::lock()`, body
+    under `catch_unwind`. The ADR's `warn!` is an `eprintln!("run times: job <id>: …")` line (the crate has no logging
+    facade; no dependency added).
+  - **Called from inside the three terminal SQL writers**: `finalize_job_conn`, the terminal arm of
+    `update_job_status_conn`, `mark_cancelled_conn` (when it wrote a row).
+  - **`run_times/backfill.rs`** (new, built like `lineage/backfill.rs`, **not wired**: `lib.rs` is unchanged except
+    `mod run_times;`, scoped `#[allow(dead_code)]` on the module until Part B): `backfill_run_times_conn` lists
+    `completed`/`parsed`/`failed`/`cancelled`/`lost` rows with `run_clock` NULL, writes each through
+    `record_run_times_checked` in one transaction, each row under its own `catch_unwind`, and counts `both`,
+    `start_only`, `end_withheld`, `no_pair`, `failed`; `run_times_backfill_on_startup` runs it behind
+    `run_times_backfill` (set after a completed run, also with zero rows; whole pass under `catch_unwind`, ROLLBACK of
+    an open transaction).
+  - **MCP** (`mcp/tools/jobs.rs`, `server/read_tools.rs`): `get_job` gains `run_started_at_utc`, `run_ended_at_utc`,
+    `run_clock`, `run_s`; `list_jobs` rows gain `run_s` (i64 via `run_times::run_s_conn`, null unless both ends, null
+    above 9,999,999). o28 item 6's two sentences are in the descriptions word for word; caps 1,100 / 1,000.
+- **Deviation from o28 item 1's original text (corrected in the ADR by the orchestrator, accepted).** The original CHECK text **admitted a start (or a
+  pair) with no clock**: SQLite passes a CHECK that evaluates to NULL, and `run_clock IN ('laptop','server')` is NULL
+  when `run_clock` is NULL, so `(start, NULL, NULL)` makes the second branch NULL and the whole CHECK NULL → accepted.
+  Measured in `the_v28_check_refuses_every_illegal_pair` on a scratch table with o28 item 1's original text. The arm adds
+  `run_clock IS NOT NULL AND` to the second branch, which is exactly o28's stated intent ("a pair is all-NULL, a start
+  alone, or a start and a later end"). The ADR's item 1 now carries the same clause (the orchestrator's correction).
+- **Measured figures.** Descriptions: `GET_JOB` **1,032** bytes (cap 1,100), `LIST_JOBS` **933** (cap 1,000), pinned
+  in `the_job_descriptions_say_what_the_run_times_are`. `list_jobs` worst page (40 rows, 36-char ids, `cancelling`,
+  120-byte title, 240-byte error, a **24-character energy** `-1.2345678901234567e-100`): **36,666** bytes with no lineage
+  field and `run_s` null; 36,786 with `run_s` = 9,999,999; **39,906** with an 80-byte note or ref beside it (o28's
+  expected 39,906 exactly; margin 94), pinned. The L5 entry's 2,014 bytes for the longest valid ref is **2,007** (the
+  `smiles:` prefix is not escaped) — corrected in `jobs.rs` and `mcp-server.md`; the L5 log entries are not edited
+  (append-only).
+- **Carried LOWs closed.** L5 (A): `the_list_guard_runs_before_the_clip` — a note and a tampered ref whose coordinate row
+  straddles byte 80 (the clipped text alone holds no row; checked in the test) are withheld whole. L5 (B): 2,007 above.
+  L5 (C): the worst-row figures above (24-char energy). U4 (C): `move_group`'s cycle refusal names the moved group first
+  ("group a cannot go under a1: a group cannot go under itself or its own sub-group"); `rename_group`'s `unchanged`
+  carries `path`/`path_truncated` and `move_group`'s carries `project_id`/`path`/`path_truncated` (no
+  `previous_parent_id`, which would repeat `parent_id`); `move_jobs`' `unchanged` already carried the destination's
+  fields — now pinned equal to a `moved` answer's (`unchanged_results_name_what_they_left_as_the_changes_do`).
+- **rsync mtime (probe caveat C4).** `remote::sync::tests::the_download_keeps_the_markers_server_mtimes` runs the real
+  rsync with the production download's own flags (everything `download_argv` puts before `-e`) and requires
+  `.exit_code`'s and `.started`'s local mtimes to equal the fixture's server mtimes, on a first download and over an
+  existing copy.
+- **Negative controls** — each a scripted literal edit in five batches (`control.py` + `b1…b5.json` in the session
+  scratchpad, backed up), red, then restored and checked byte-identical with `sha256sum -c` (every file `OK`):
+  - `ctl:v28_check_end_alone` (drop `run_started_at IS NOT NULL`): `[ctl:v28_check_end_alone] an end without a start`.
+  - `ctl:v28_check_order` (drop the `run_ended_at >= run_started_at` clause): `[ctl:v28_check_order] an end before its start`.
+  - `ctl:v28_check_no_clock` (drop `run_clock IS NOT NULL AND`): `[ctl:v28_check_no_clock] a start without a clock`.
+  - `ctl:v28_full_row` (`UPDATE jobs SET title = ''` in the arm): `[ctl:v28_full_row] jobs: no row changed` (and the
+    v25–v27 full-row tests, which migrate through it).
+  - `ctl:v28_no_backfill` (a SQL backfill in the arm): `[ctl:v28_no_backfill] every existing job has no pair`.
+  - `ctl:v28_guard` (unguarded ALTER): `[ctl:v28_guard] the v28 arm again, over its own columns: Err(… "duplicate column
+    name: run_started_at")` (the v24–v27 re-run tests and the v19–v22 tests red the same way).
+  - `ctl:run_swapped` (drop `end < start`): `assertion left == right failed: [ctl:run_swapped]`.
+  - `ctl:run_total` (drop the ±3 s cross-check): `[ctl:run_total] a 10 s mismatch`.
+  - `ctl:run_local_bound` (drop `end ≤ completed_at + 1`): `[ctl:run_local_bound]`.
+  - `ctl:clock_columns` (the writer also sets `started_at` from the marker): `[ctl:clock_columns] started_at is the app's
+    observation, unchanged`.
+  - `ctl:run_reread` (drop the read-back comparison; a TEMP TRIGGER shifts the start): `[ctl:run_reread] the shifted pair
+    is not kept`.
+  - `ctl:run_catch_unwind` (call the body without `catch_unwind`): the test panics with `a third-party byte`.
+  - `ctl:terminal_coverage` (remove the call from `mark_cancelled_conn`): `[ctl:terminal_coverage] a terminal write not
+    followed by record_run_times_conn  left: ["ssh_backend.rs:1138"]`.
+  - `ctl:run_stray_write` (a production literal `UPDATE jobs SET run_clock = NULL WHERE id = ?1`): `[ctl:run_stray_write]
+    the writes of the run-time columns:` (two hits).
+  - `ctl:backfill_idempotent` (drop `AND run_clock IS NULL`): `[ctl:backfill_idempotent] the stored pair and the running
+    job are not listed` (left `listed: 8 … start_only: 3`, right `listed: 7 … start_only: 2`: the kept pair is relisted
+    and rewritten).
+  - `ctl:backfill_zero_marker` (marker only when `listed > 0`): `[ctl:backfill_zero_marker] zero rows still set the marker`.
+  - `ctl:backfill_row_panic` (drop the row's `catch_unwind`): the test panics with `a row that cannot be read`.
+  - `ctl:backfill_pass_panic` (drop the pass's `catch_unwind`): the test panics with `the pass broke`.
+  - `ctl:backfill_rollback` (drop the ROLLBACK): `[ctl:backfill_rollback] the open transaction was rolled back`.
+  - `ctl:run_s_suffix` (serde-rename `JobSummary.run_s` to `run_seconds`): `[ctl:run_s_suffix] list_jobs` (and the page
+    goes over the cap: `TooLarge { bytes: 40146, cap: 40000 }` — the 94-byte margin is real).
+  - `ctl:run_fields` (`run_s: None` in `list_jobs`): `[ctl:run_fields] list_jobs`.
+  - `ctl:run_s_bound` (`RUN_S_SHOWN_MAX = i64::MAX`): `[ctl:run_s_bound] the page is served: TooLarge { bytes: 40106, cap:
+    40000 }` and `[ctl:run_s_bound] past it`.
+  - `ctl:desc_run` (drop `LIST_JOBS`' sentence): `[ctl:desc_run] list_jobs: OrcaStudio's jobs, …`.
+  - `ctl:desc_cap` (caps back to 900): `[ctl:desc_cap]` (and the two older description tests).
+  - `ctl:guard_before_clip` (clip, then guard, in `lineage_fields`): `[ctl:guard_before_clip] note`.
+  - `ctl:cycle_order` (the old message): `[ctl:cycle_order] a: Err(Refused("a is a or one of its sub-groups: …"))`.
+  - `ctl:unchanged_fields` (an empty `path` in `rename_group`'s `Unchanged`): `[ctl:unchanged_fields] rename_group`.
+  - `ctl:rsync_mtime` (`--no-times` in `download_argv`): `[ctl:rsync_mtime] first download: .exit_code local mtime
+    SystemTime { tv_sec: 1797014500, … }, server SystemTime { tv_sec: 1796976000, tv_nsec: 870000000 }`.
+- **Tests.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): lib **1810 passed, 0 failed, 38
+  ignored** (was 1782 / 36 at L5: 28 new tests, 2 new ignored real-copy tests —
+  `real_v27_db_copy_migrates_to_v28_without_touching_any_row`, `real_v28_db_copy_run_times_backfill_finishes_and_is_idempotent`,
+  not run: the live DB is not opened); `tests/mcp_relay_bin.rs` 3 passed; doc-tests 0. `cargo check` warning-clean
+  (only the vendored `tao` deprecations). `cargo clippy` is not installed on this toolchain — not run. No TS touched
+  (no `tsc`/`vitest` run).
+- **Wiki.** `modules/tauri-core.md` (v28; a "Run times" section; the job's times; the state machine now lists
+  `cancelling` and `lost`), `modules/execution-backends.md` and `modules/remote-jobs.md` (the terminal writes record the
+  pair; the rsync mtime gate), `modules/mcp-server.md` (the `_utc` rule amended for `run_*` server-clock times; the run
+  fields; caps 1,100 / 1,000 and the measured lengths; the 39,906 page; 2,007; guard-before-clip; the U4 C results),
+  ADR-027 decision 7's two rows (pointer to o28), `m5-metrics-journal.md` (points at the `run_*` fields),
+  `architecture/overview.md` (the state machine without the non-existent `uploading`/`syncing`).
+- **Next:** verifier CODE → (Anton greenlight) → Part B: wire `run_times_backfill_on_startup` in `lib.rs` setup after
+  `reconcile_on_startup`, the TS `Job` fields and the "Ran" line in `JobDetailScreen`. (The o28 item 1 CHECK clause is
+  settled: the orchestrator corrected the ADR text.)
+
+## [2026-12-11] fix | A10 Part A — verifier findings (savepoint in the caller's transaction, terminal-status scan, body bound)
+- **Verifier CODE round 1 (tree `ca92928`): FAIL on one check** (MED-1); the rest passed (lib 1810, 9 sampled controls
+  red). The orchestrator corrected ADR-024 o28 item 1's CHECK text to carry `run_clock IS NOT NULL` (with the reason), so
+  the deviation in the entry above is accepted.
+- **MED-1 — the savepoint inside a caller's transaction was untested.** `undo_savepoint` changed to a plain `ROLLBACK;`
+  left the suite green, because `a_pair_stored_otherwise_is_rolled_back_and_the_status_stands` runs in autocommit. New
+  `a_failed_pair_inside_the_callers_transaction_rolls_back_only_its_savepoint`: the same TEMP TRIGGER shift inside
+  `db.conn.unchecked_transaction()`, then `finalize_job_conn(&tx, "s", Failed, …)` → `set_job_results_conn(&tx, …)` →
+  `tx.commit()`; asserts the commit is Ok, status `failed`, `wall_time` 12.0, the pair `(None, None, None)`, and no
+  transaction left open. (Not repeated through `poller::finalise`: it is private and needs a `DbState`; the test drives
+  the same `&tx` path.) **Control `ctl:savepoint_only`** (`undo_savepoint` → `ROLLBACK;`): `[ctl:savepoint_only] the
+  caller's transaction commits: Err(SqliteFailure(…, Some("cannot commit - no transaction is active")))`.
+- **LOW-1 (a) — a terminal write that skips `completed_at` was invisible.** New
+  `every_terminal_status_write_is_one_of_the_three_writers`: every production SQL literal whose **SET clause** (from
+  ` set ` to ` where `; a WHERE `status = ?3` is a filter) gives `status` a terminal value (`completed`, `parsed`,
+  `failed`, `cancelled`, `lost`) or a `?N` must sit in `finalize_job_conn`, `update_job_status_conn` or
+  `mark_cancelled_conn`; every INSERT naming `status` must be the job insert (`create_job_with_source_conn`, which writes
+  `JobStatus::Draft`) or one of the three `#[cfg(test)]` fixture files (`mcp/create_job_test_support.rs`,
+  `mcp/test_db.rs`, `mcp/tools/test_support.rs`) — an explicit, commented allowlist; any other `status =` form (a CASE, a
+  column) fails as unclassified. Non-terminal literals (`'queued'`, `'running'`, `'cancelling'`) pass. Each literal is
+  located in its source by the longest prefix after a `"` and attributed to its enclosing function. Plus
+  `status_writes_are_classified` (the classifier on the shapes it meets). **Control `ctl:stray_terminal_status`**
+  (`let _stray = "UPDATE jobs SET status = 'lost', error_message = 'gone' WHERE id = ?1";` in `poller::set_message`):
+  `[ctl:stray_terminal_status] a status write outside the three terminal writers  left: ["poller.rs in set_message:
+  UPDATE jobs SET status = 'lost', error_message = 'gone' WHERE id = ?1"]`.
+- **LOW-1 (b) — the body bound.** The coverage scan's function body ended at the first `"\n}\n"`, which for an indented
+  method is its `impl`'s end. `enclosing_fn` now ends a body at the first later line that is exactly the `fn` line's
+  indentation followed by `}` (a one-line `fn … { … }` ends with its line; a nested `fn` closing before the site is
+  skipped), and both scans use it. New `a_sibling_methods_call_does_not_cover_a_miss` (a synthetic `impl` whose first
+  method sets `completed_at` with a nested one-line `fn` before it and whose sibling calls the writer). **Control
+  `ctl:fn_body_bound`** (body to the first `"\n}\n"` again): `[ctl:fn_body_bound] the sibling method's call must not cover
+  the miss  left: []  right: ["x.rs:5"]`.
+- **LOW-2.** The text that said the ADR lacks the clause now reads "o28 item 1's original text (corrected in the ADR)":
+  `run_times/tests.rs` (the CHECK test's doc, comment and message), the `db.rs` v28 doc and arm comment, `tauri-core.md`,
+  and this session's `feat` entry above (uncommitted, so edited in place: the deviation bullet and the Next line).
+- **LOW-3.** `tauri-core.md`: "`None` unless both ends are set, and `None` above `RUN_S_SHOWN_MAX`". The page also names
+  the two new scans and the savepoint-only rollback.
+- **A harness note.** The control script's restore used `shutil.copy2`, which keeps the backup's (older) mtime; cargo's
+  fingerprint then kept the mutated build, and the first full run after round 2's restore showed the two new tests red
+  on the restored (`sha256sum -c` OK) sources. `touch` and a rebuild cleared it; the restore now copies and bumps the
+  mtime. Round 1's controls were unaffected (each batch's apply rewrote the files, and later edits rebuilt the crate
+  before the final round-1 run).
+- **Counts.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): lib **1814 passed, 0 failed, 38
+  ignored** (4 new: the transaction test, the status scan, its classifier test, the body-bound test);
+  `tests/mcp_relay_bin.rs` 3 passed; doc-tests 0. `cargo check` warning-clean apart from the vendored `tao`. Controls
+  restored byte-identical (`sha256sum -c` OK for `run_times.rs`, `run_times/tests.rs`, `poller.rs`).
+- **Next:** verifier CODE again → Anton greenlight → Part B.
+
+## [2026-12-12] feat | A10 Part B — the startup pass wired, the "Ran" line
+- **Context.** Part A passed verifier CODE round 2 (PASS WITH FINDINGS, 1 LOW) at tree `81d2de3`; Anton gave the greenlight
+  for Part B (2026-12-12). Uncommitted, implementer Part B.
+- **The startup pass (o28 item 5).** `lib.rs` setup now runs `run_times::backfill::run_times_backfill_on_startup(&conn)`
+  after `local_backend::reconcile_on_startup` (whose terminal writes record their own pairs) and the lineage pass, and
+  before `app.manage(DbState(…))`, on the setup connection — so no poller runs at the same time. It is contained (a
+  panic is caught and logged, the marker stays unset; an error never fails setup) and prints one counts line. The
+  scoped `#[allow(dead_code)]` on `run_times::backfill` is gone. Pin:
+  `run_times::backfill::tests::setup_runs_the_pass_after_reconcile_and_before_manage` (a source pin, as
+  `mcp::server::wiring_tests` does — no `AppHandle` harness exists): in `lib.rs`'s code, comments left out, reconcile <
+  the pass < `app.manage`, each called exactly once. **Control `ctl:startup_order`** (the pass moved above reconcile):
+  `[ctl:startup_order] reconcile (1207) < run-times pass (1136) < manage (1322)`.
+- **TS `Job`** (`src/types.ts`) gains `run_started_at`, `run_ended_at` (`string | null`) and `run_clock`
+  (`"laptop" | "server" | null`), the names `Job` serialises with; the 15 test fixtures that build a whole `Job` gain
+  the three nulls.
+- **The "Ran" line (o28 item 6).** `src/jobs/run-times.ts` (pure): `ranLine(job)` → `{start, end, durationS,
+  clockLabel}` or null; `formatRanLine`, `formatRunDuration` (`45s`, `12m 05s`, `3h 04m 05s`), `CLOCK_LABELS` ("server
+  clock", "this computer's clock"); `isTerminalStatus` added to `src/jobs/status.ts` (the Rust `is_terminal`). A line
+  only for a terminal job with a pair and a known clock; the duration only from the pair (both parsed as UTC), never
+  from `Date.now()` nor `completed_at`; "end unknown" for a start-only pair; a running job shows nothing (no elapsed
+  time), even if a start were stored. `JobDetailScreen` shows `ran <start> → <end> · <duration> · <clock>` under the
+  header times (`data-testid="ran-line"`, a tooltip: do not compare with the app's times), and the existing line now
+  reads `app: created … · started … · finished …` (`data-testid="app-times"`, tooltip: the app's own events, this
+  computer's clock). `wall_time` ("time") and the Jobs list column are unchanged.
+- **Controls (TS, one batch, red then restored byte-identical, `sha256sum -c` OK, mtimes bumped):**
+  - `ctl:ran_from_pair` (the duration from `completed_at`): `never reads the clock of this computer — AssertionError:
+    expected 6060 to be 3665` (and the both-ends test's deep-equal fails).
+  - `ctl:ran_running` (the terminal check dropped): `shows nothing for a job that is not terminal — AssertionError:
+    draft: expected { start: '2026-12-11 10:00:00', …(3) } to be null`; on screen, `shows no elapsed time for a running
+    job — expected <div class="mono" …(3)></div> to be null`.
+  - `ctl:ran_line_wired` (the line's text removed from the screen): `expected '' to match /^ran .+ → .+ · 1h 01m 05s ·
+    server cl…/` and `expected '' to match /→ end unknown · server clock$/`.
+- **Verifier LOW-A (the status scan).** `status_write` treats an interpolated quoted value (`'{}'`, `'{status}'`) as
+  `TerminalOrParam`; `status_writes_are_classified` asserts `UPDATE jobs SET status = '{}' WHERE id = ?1`. **Control
+  `ctl:interpolated_status`** (the arm dropped): `[ctl:interpolated_status] an interpolated value may be terminal`
+  (left `NonTerminal`).
+- **Counts.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): lib **1815 passed, 0 failed, 38
+  ignored** (1 new: the startup pin); `tests/mcp_relay_bin.rs` 3 passed; doc-tests 0; `cargo check` warning-clean apart
+  from the vendored `tao`. `npx tsc --noEmit` clean. `npx vitest run --maxWorkers=2`: **151 files passed, 2148 tests
+  passed** (13 new: 9 in `run-times.test.ts`, 4 in `JobDetailScreen.runtimes.test.tsx`).
+- **Wiki.** `modules/tauri-core.md` (startup sequence: reconcile → lineage pass → run-times pass → manage; the backfill
+  paragraph; the TS `Job` mirrors the fields), `modules/frontend.md` (the JobDetail header's app times and the "Ran"
+  line).
+- **Needs Anton's live gate (render, not unit-testable):** the first launch runs the pass once on the real DB (expected
+  ~601 remote starts with ~597 ends, ~97 local starts with ~95 ends; the counts line is on stderr); a finished remote job
+  shows `ran … → … · <duration> · server clock`, a local one `· this computer's clock`, a cancelled-while-running remote
+  job `→ end unknown`, a running job no Ran line; how the two header lines read and wrap.
+- **Next:** verifier CODE → Anton's live gate → commit.

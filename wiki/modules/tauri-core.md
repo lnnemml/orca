@@ -16,7 +16,10 @@ never runs a binary). The runtime mechanics of running ORCA live in
 ## Files
 
 - `lib.rs` — Tauri builder, setup hook, exit handling, invoke-handler registration.
-- `db.rs` — SQLite open + versioned migrations (v1–v27).
+- `db.rs` — SQLite open + versioned migrations (v1–v28).
+- `run_times.rs` (+ `run_times/backfill.rs`) — a job's real run times (ADR-024 o28): the pure core
+  `decide`, the one writer of the pair `record_run_times_conn`, `run_s_conn`, and the one-shot backfill
+  pass. See "Run times" below.
 - `results.rs` — store/read parsed results (all four artifact readers) into the `results` table
   (ADR-012); the completion hook lives in `local_backend`. See `modules/artifact-readers.md`.
 - `orca_json.rs` — spawn `orca_2json` (ADR-009), lazy-cached gbw→JSON in the job dir (unit 3.7).
@@ -380,6 +383,22 @@ survives a restart.
   251 characters, an id naming no job → 787; each by UPDATE and the first two by INSERT), and the ignored
   real-copy test `real_v26_db_copy_migrates_to_v27_without_touching_any_row` (`ORCASTUDIO_V26_DB_COPY`;
   on the 2026-12-11 copy: 13 tables, 706 jobs, 1308 audit rows unchanged, integrity ok, 0 FK violations).
+- **v28** — **real run times** (ADR-024 o28, unit A10). Three nullable `jobs` columns in order:
+  `run_started_at TEXT`, `run_ended_at TEXT`, `run_clock TEXT CHECK ((run_clock IS NULL AND
+  run_started_at IS NULL AND run_ended_at IS NULL) OR (run_clock IS NOT NULL AND run_clock IN
+  ('laptop','server') AND run_started_at IS NOT NULL AND (run_ended_at IS NULL OR run_ended_at >=
+  run_started_at)))` — the v20 form, the CHECK on the last column naming the other two. A pair is
+  all-NULL, a start alone, or a start and a later end; never an end without a start, never a time
+  without its clock. `run_clock IS NOT NULL` is explicit: SQLite passes a CHECK that evaluates to NULL
+  and `NULL IN (…)` is NULL, so o28 item 1's original text (corrected in the ADR) admits a clockless start without it (measured in
+  `run_times::tests::the_v28_check_refuses_every_illegal_pair`). The arm **fills nothing**; the pair is
+  written only by `run_times::record_run_times_conn`. Guarded ALTERs on `jobs.id` and per column; gated
+  on `target >= 28`. `Job` carries the three fields after `source_note` (`COLUMNS`/`from_row` indices
+  30–32; the TS `Job` mirrors them, `run_clock: "laptop" | "server" | null`). Tests: `fresh_db_migrates_to_v28_with_the_run_time_columns`,
+  `migrate_v27_to_v28_keeps_every_row_and_fills_nothing` (every table value by value, on a v27 fixture
+  built by `migrate_to(conn, 27)` whose terminal job has times and a job dir),
+  `the_v28_arm_reruns_over_its_own_columns`, and the ignored real-copy test
+  `real_v27_db_copy_migrates_to_v28_without_touching_any_row` (`ORCASTUDIO_V27_DB_COPY_FOR_V28`).
 - The queue statuses (`queued`, `cancelled`) and `parsed` needed **no migration** — `status` is TEXT.
 - Migration tests assert preservation across each step (…`migrate_v6_to_v7_adds_homo_lumo_gap`,
   `migrate_v7_to_v8_backfills_energy_from_results`, `migrate_v8_to_v9_adds_manual_tables_and_preserves_data`,
@@ -414,18 +433,74 @@ iteration (a diverged log is rejected, the snapshot wins).
 (`models/reaction.rs`, v13) and `Group` (`models/group.rs`, v16 — `{ id, name, parent_id:
 Option<String>, created_at }`) follow the same shape. `from_row` hydrates from a
 row in `COLUMNS` order; `COLUMNS` is the single source of truth for the select list (`Job` gained
-`scene_json` as its 11th column in v4). `JobStatus` = `Draft | Queued | Running | Completed |
-Parsed | Failed | Cancelled`, serialized to/from lowercase strings on the wire and in the DB
-(`as_str`/`from_db`; the TS `JobStatus` union tracks it in lockstep). State machine: `draft →
-queued → running → completed → parsed | failed | cancelled`. **`parsed` is post-`completed`**
+`scene_json` as its 11th column in v4). `JobStatus` = `Draft | Queued | Running | Cancelling |
+Completed | Parsed | Failed | Cancelled | Lost`, serialized to/from lowercase strings on the wire and
+in the DB (`as_str`/`from_db`; the TS `JobStatus` union tracks it in lockstep). State machine:
+`draft → queued → running → completed → parsed`, with `failed` and `cancelled` from `queued` or
+`running`; remote jobs add `cancelling` (live, not terminal: a cancel reached the server and some
+processes still run — `running`/`queued` → `cancelling` → `cancelled` or another verdict, ADR-024
+o22.5) and the terminal `lost` (the wrapper is gone with no `.exit_code`, o25.1). `is_terminal()` is
+`completed | parsed | failed | cancelled | lost`. **`parsed` is post-`completed`**
 (Phase 3): the calculation already succeeded; `parsed` only adds that our `.property.txt` parse of
 it succeeded too. The two failure modes are kept distinct — a `failed` job is a calculation that
 failed; a `completed` job with an `error_message` is a calculation that ran fine but whose results
 would not parse (OUR problem, not the run's); and a completed job with no `.property.txt` is
-"nothing to parse", not a failure. Remote states (uploading/syncing) are still deferred. An unknown
-status string from the DB → `AppError::Internal` via `from_db`. See ADR-024 (proposed): remote
-execution adds a terminal `lost` state (process gone, no `.exit_code`) and makes the server FS
-authoritative over this cache.
+"nothing to parse", not a failure. There are no upload or sync states: a remote job's transfers
+happen inside `queued` (submit) and before its terminal write (the fetch). An unknown status string
+from the DB → `AppError::Internal` via `from_db`.
+
+**The job's times.** `created_at`, `started_at` and `completed_at` are the app's own events on the
+laptop's clock (`datetime('now')`, UTC): created, first seen running (a local spawn; a remote job's
+first poll that saw it running), finalised. `run_started_at` / `run_ended_at` / `run_clock` (v28) are
+the job's **real run**, both ends on the host `run_clock` names; they are never compared with the other
+three (Decision j). See "Run times" below.
+
+## Run times (`run_times.rs`, ADR-024 o28)
+
+- **Sources** (read from the laptop's job dir only, never over ssh): a local job — start = its
+  `started_at` (spawn), end = `.exit_code`'s mtime (laptop-written), clock `laptop`; a remote job —
+  start = `.started`'s `started_at` (`remote::markers::parse_started`), end = `.exit_code`'s mtime in
+  the laptop copy (the server's, kept by `rsync -a`), clock `server`.
+- **The pure core `decide(&RunEvidence) -> Decision`** (o28 items 2–3): ends floored to whole seconds;
+  an end kept only if `end ≥ start`, only if `|(end − start) − TOTAL RUN TIME| ≤ 3 s` when ORCA's total
+  is known (the stored `wall_time`, else `extract_wall_time` over `read_tail(output.out,
+  RESULT_TAIL_BYTES)`), and for a local job only if `end ≤ completed_at + 1 s`; a rejected end is
+  withheld (NULL) with the start kept. No pair for a local job with no `started_at`, a remote job with
+  no `.started`, a `.started` that does not parse (read capped at 4 KiB), or a start the formatter
+  cannot render.
+- **The one writer `record_run_times_conn(conn, job_id)`** — the only SQL that writes the three
+  columns (`run_times::tests::the_pair_writer_is_the_only_sql_that_writes_the_three_columns`). It acts
+  only on a terminal row (`JobStatus::is_terminal`: no live write), formats epochs with SQLite's
+  `datetime(?, 'unixepoch')` (the one formatter), writes under a savepoint and reads the row back
+  (rule #9: the epochs and the clock asked for, else rolled back). It **never fails its caller**: a
+  read, write or post-condition failure, or a panic (the body runs under `catch_unwind`), leaves the
+  pair unchanged and logs a `run times: job <id>: …` line (`eprintln!`; the crate has no logging
+  facade). It never takes `DbState::lock()`. `record_run_times_checked` returns the `RecordOutcome`
+  (the backfill counts it).
+- **Called from inside the three terminal SQL writers**, after their UPDATE: `finalize_job_conn`, the
+  terminal arm of `update_job_status_conn` (`completed`/`failed`/`cancelled`/`lost`), and
+  `ssh_backend::mark_cancelled_conn` (when a row was written). Every terminal path goes through one of
+  them (the poller's `finalise` and `finalise_evidence`, `finalise_lost`, the local backend's finish,
+  cancel and spawn-failure paths, `reconcile_on_startup`). A coverage test,
+  `every_statement_that_sets_completed_at_is_followed_by_the_pair_writer`, scans the production
+  sources: exactly three SQL literals write `completed_at`, and each is followed by the call in its
+  function (the function bounded by its own closing brace at its own indentation, so a sibling method's
+  call cannot cover a miss). A second scan, `every_terminal_status_write_is_one_of_the_three_writers`,
+  requires every SQL literal whose SET gives `status` a terminal value or a `?N` to sit in one of the
+  three writers, and every INSERT naming `status` to be the job insert (`'draft'`) or a `#[cfg(test)]`
+  fixture — so a terminal write that skips `completed_at` is caught too. Inside a caller's transaction
+  the writer rolls back only its own savepoint: the caller's writes and `COMMIT` stand.
+- **`run_s_conn`**: a stored pair's duration through SQLite's `strftime('%s', …)`, `None` unless both
+  ends are set, and `None` above `RUN_S_SHOWN_MAX` (9,999,999 s) — the MCP tools' `run_s`.
+- **The backfill** (`run_times/backfill.rs`, built like `lineage/backfill.rs`):
+  `backfill_run_times_conn` lists `completed`/`parsed`/`failed`/`cancelled`/`lost` jobs with
+  `run_clock` NULL and writes each through `record_run_times_checked` (the stored `wall_time` is the
+  cross-check) in one transaction, each row under its own `catch_unwind`; it returns counts (`both`,
+  `start_only`, `end_withheld`, `no_pair`, `failed`). `run_times_backfill_on_startup` runs it behind the
+  `run_times_backfill` settings key (set only after a completed run, also with zero rows), the whole
+  pass under `catch_unwind` with a ROLLBACK of an open transaction. `lib.rs` setup calls it after
+  `reconcile_on_startup` and the lineage pass, before `app.manage` (see "Startup sequence"). Residual: an older build ignores the columns, so jobs it finalises keep no
+  pair after a re-upgrade (the marker is already set).
 
 **Completion → parse hook** (`local_backend::parse_results_after_completion`, shared by the live
 finish path and startup reconciliation): once a job is `completed`, read `input.property.txt`,
@@ -454,7 +529,11 @@ revisit when the UI needs error codes.
 open + migrate SQLite → `local_backend::reconcile_on_startup(&conn)` (advance any job left
 `running` by a crash — see `execution-backends.md`) → `lineage::backfill::backfill_on_startup(&conn)`
 (ADR-031 §7: the one-time source pass behind the `lineage_backfill` marker; never fails, one stderr line
-with the counts) → manage `DbState(Mutex<Connection>)` (the
+with the counts) → `run_times::backfill::run_times_backfill_on_startup(&conn)` (ADR-024 o28 item 5: the
+one-time run-times pass behind the `run_times_backfill` marker, from the laptop's own marker copies; after
+reconcile, whose terminal writes record their own pairs; never fails, a panic contained, one stderr line
+with the counts; `run_times::backfill::tests::setup_runs_the_pass_after_reconcile_and_before_manage` pins
+reconcile → pass → manage) → manage `DbState(Mutex<Connection>)` (the
 `Connection` is `Send`, not `Sync`) → the MCP lifecycle (`mcp::server::wiring::app_lifecycle`, over the
 managed `DbState` and the data dir, which `memory_estimate` reads with `/proc/meminfo`; managed as
 `Arc<McpLifecycle>`) and its `mcp-tick` thread, whose first step runs at
@@ -640,8 +719,9 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   per-job cancels run on the blocking pool, each through `commands::jobs::cancel_one_job` — the per-job
   body `cancel_job` runs too. Shapes and rules: `modules/mcp-server.md` "Settings → MCP's commands".
 - **DB helpers** (`pub(crate)`, reused by the backend): `set_job_dir_conn`, `finalize_job_conn`
-  (terminal status + `completed_at` + `error_message`), `set_job_results_conn`, `get_job_conn`,
-  `update_job_status_conn`, `delete_job_conn` (see below).
+  (terminal status + `completed_at` + `error_message`, then `record_run_times_conn`),
+  `set_job_results_conn`, `get_job_conn`, `update_job_status_conn` (its terminal arm also calls
+  `record_run_times_conn`), `delete_job_conn` (see below).
 
 ### Deleting a job (`delete_job`, Phase 4.7.1 / ADR-019 boundary)
 

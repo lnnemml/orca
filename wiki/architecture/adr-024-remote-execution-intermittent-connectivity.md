@@ -1,6 +1,6 @@
 # ADR-024: Remote execution under intermittent connectivity
 
-**Status:** Accepted · 2026-10-02 (Proposed → Accepted after the review + acceptance amendments below) · amended 2026-10-03 (probe; probe review; d′ resolution — ready for implementation; l — unit 5.2 script and classifier shape; m — 5.3 submit rules; n — 5.1 Part B profile and connection test) · amended 2026-10-05 (o — 5.3 transport, sync and monitoring; accepted after DESIGN round 4; o13 — Part A2 amendments, accepted after DESIGN review 2026-10-05; o14 — B1 amendments, accepted after DESIGN review 2026-10-05) · amended 2026-10-06 (o15 — B1 Part B: the in-flight guard's scope, accepted after DESIGN review 2026-10-06; o16 — B2: the remote live log is pushed, accepted after DESIGN review 2026-10-06; o17 — B2 Part A: classifier `Cancelled` terminal, drain while watched, accepted after DESIGN review 2026-10-06; o18 — B2 Part B: exit leaves in-flight ssh/rsync to the OS, accepted after DESIGN review 2026-10-06; o19 — B3: the poller's remote state reaches the view, accepted after DESIGN review 2026-10-06) · amended 2026-10-07 (o20 — B3 Part B: run target remembered app-wide, run target only via Create & Run, Withdraw confirms; accepted after DESIGN review 2026-10-07) · amended 2026-10-17 (o21 — Cancel refuses a live remote job before the guard; accepted after DESIGN review 2026-10-17; o22 — unit 5.4a: remote cancel, the pending cancel and the guard; accepted after DESIGN review 2026-10-17, round 2 PASS WITH FINDINGS applied; o22.11–12 — A2a clarifications, reviewed with A2a's CODE verification 2026-10-17) · amended 2026-10-18 (o22.13 — A2b clarifications; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied; o22.14 — Part B: commands and view; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied) · amended 2026-10-19 (o23 — unit 5.4c: the pending submit; accepted after DESIGN review 2026-10-19, round 2 PASS WITH FINDINGS applied as o23.13) · amended 2026-11-18 (o24 — B4 fixes: a per-host cap on concurrent ssh/rsync, an app-owned keepalive, the wrapper waits for its session; accepted after DESIGN review 2026-11-18, rounds 1–3 PASS WITH FINDINGS applied) · amended 2026-11-18 (o25 — unit 5.4b: `Lost` terminal, the bounded re-enqueue with a server-side counter, the `Indeterminate` count; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o25.14) · amended 2026-11-18 (o26 — unit 5.5: the memory and disk preflight; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o26.13; o26.14 — Part A clarifications) · amended 2026-11-25 (o27 — a run target for the five fan-outs, the source job's target preselected, `%maxcore` fitted to the chosen target by one Rust core shared with MCP; accepted by Anton 2026-11-25 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o27.12; o27.13 — Part A clarifications; o27.14 — Part A verification)
+**Status:** Accepted · 2026-10-02 (Proposed → Accepted after the review + acceptance amendments below) · amended 2026-10-03 (probe; probe review; d′ resolution — ready for implementation; l — unit 5.2 script and classifier shape; m — 5.3 submit rules; n — 5.1 Part B profile and connection test) · amended 2026-10-05 (o — 5.3 transport, sync and monitoring; accepted after DESIGN round 4; o13 — Part A2 amendments, accepted after DESIGN review 2026-10-05; o14 — B1 amendments, accepted after DESIGN review 2026-10-05) · amended 2026-10-06 (o15 — B1 Part B: the in-flight guard's scope, accepted after DESIGN review 2026-10-06; o16 — B2: the remote live log is pushed, accepted after DESIGN review 2026-10-06; o17 — B2 Part A: classifier `Cancelled` terminal, drain while watched, accepted after DESIGN review 2026-10-06; o18 — B2 Part B: exit leaves in-flight ssh/rsync to the OS, accepted after DESIGN review 2026-10-06; o19 — B3: the poller's remote state reaches the view, accepted after DESIGN review 2026-10-06) · amended 2026-10-07 (o20 — B3 Part B: run target remembered app-wide, run target only via Create & Run, Withdraw confirms; accepted after DESIGN review 2026-10-07) · amended 2026-10-17 (o21 — Cancel refuses a live remote job before the guard; accepted after DESIGN review 2026-10-17; o22 — unit 5.4a: remote cancel, the pending cancel and the guard; accepted after DESIGN review 2026-10-17, round 2 PASS WITH FINDINGS applied; o22.11–12 — A2a clarifications, reviewed with A2a's CODE verification 2026-10-17) · amended 2026-10-18 (o22.13 — A2b clarifications; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied; o22.14 — Part B: commands and view; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied) · amended 2026-10-19 (o23 — unit 5.4c: the pending submit; accepted after DESIGN review 2026-10-19, round 2 PASS WITH FINDINGS applied as o23.13) · amended 2026-11-18 (o24 — B4 fixes: a per-host cap on concurrent ssh/rsync, an app-owned keepalive, the wrapper waits for its session; accepted after DESIGN review 2026-11-18, rounds 1–3 PASS WITH FINDINGS applied) · amended 2026-11-18 (o25 — unit 5.4b: `Lost` terminal, the bounded re-enqueue with a server-side counter, the `Indeterminate` count; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o25.14) · amended 2026-11-18 (o26 — unit 5.5: the memory and disk preflight; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o26.13; o26.14 — Part A clarifications) · amended 2026-11-25 (o27 — a run target for the five fan-outs, the source job's target preselected, `%maxcore` fitted to the chosen target by one Rust core shared with MCP; accepted by Anton 2026-11-25 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o27.12; o27.13 — Part A clarifications; o27.14 — Part A verification) · amended 2026-12-11 (o28 — real run times (A10): a run-time pair on one clock, the end from `.exit_code`'s mtime, a laptop-only backfill; accepted by Anton 2026-12-11 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS (7 LOW) applied)
 
 Refines [ADR-003](adr-003-execution-backend.md) (the `ExecutionBackend` trait + job state
 machine) and extends [ADR-023](adr-023-server-agnostic-remote-execution.md) (one `SshBackend`
@@ -287,7 +287,7 @@ has to undo.
 timestamp with a server timestamp**. Durations and event order are always computed from times taken
 on **one** host — server times (`.started`'s `started_at`, file mtimes) are compared only with other
 server times, and laptop times only with laptop times. Rationale (measured): the uni server's clock is
-**not NTP-synchronised** and was **~2 min 52 s ahead** of the laptop on 2026-10-03. Any cross-host
+**not NTP-synchronised** and was **~2 min 52 s ahead** of the laptop on 2026-10-03. *(o28, measured 2026-12-11: 144.4 s ahead, and 126–148 s through November — the offset drifts; [job-timestamps.md](job-timestamps.md).)* Any cross-host
 difference ("stale for N minutes", "started before submit") would be skewed by an unknown, drifting
 offset. The boot-id liveness rule (d) already uses no time at all.
 
@@ -3744,6 +3744,169 @@ findings applied the same day; Anton decided MED-B (a per-child `timeout` plus a
            (`ssh_backend.rs:536-541`).
         4. **Connectivity records every child it created (F4),** including the forward child when the
            backward create fails.
+
+28. **Real run times (A10)** (2026-12-11; post-M5 wave 2, item A10 of the sultone handoff; realises
+    Decision j for the times the app shows). Measured first by a prober on uni
+    ([job-timestamps.md](job-timestamps.md)); forks decided by Anton the same day, after the probe
+    revised the first leans. DESIGN round 1: FAIL (1 HIGH, 7 MED, 9 LOW), applied in this text; round 2: PASS WITH FINDINGS
+    (7 LOW), applied. **Accepted** by Anton 2026-12-11.
+    Anchors are at `aaa8351` (no `src-tauri` change since `00f7526`).
+
+    **Problem.** `jobs.started_at` is set when the app first *sees* a job running —
+    `commands/jobs.rs:676` for a local job, the poller's own SQL at `poller.rs:755` for a remote one — and
+    `completed_at` when the app finalises it (`commands/jobs.rs:646`). For a remote job both are
+    observation times on the laptop's clock. Measured on the real DB: 222 of 603 remote rows have
+    `started_at` NULL (they ended between two polls or while the app was down), and where it is set it
+    lags the real start by up to 2 h 7 min. `.started`'s `started_at` is parsed
+    (`remote/markers.rs:82-119`) but stored nowhere.
+
+    Decided by Anton (2026-12-11):
+    - **A separate run-time pair, one clock per pair.** Schema v28 adds `jobs.run_started_at`,
+      `jobs.run_ended_at` and `jobs.run_clock`. Both times of a pair are taken on the host named by
+      `run_clock`, so their difference is a real duration (Decision j). `created_at`, `started_at` and
+      `completed_at` keep their meaning: laptop-clock times of the app's own events. No server time is
+      ever written into them, and no skew is ever subtracted (the skew drifts: 172 s on 2026-10-03,
+      126–148 s through November, 144.4 s on 2026-12-11; uni is not NTP-synchronised).
+    - **The end is `.exit_code`'s mtime, not a new marker.** Measured: it is within 1 s of `output.out`'s
+      last write on 619 of 619 dirs, and `mtime − started_at` equals ORCA's `TOTAL RUN TIME` within
+      ±1.12 s on 596 jobs. A `.finished` marker would add nothing measurable and would need the wrapper,
+      `MARKERS` and the server LIST changed together. The wrapper is unchanged.
+    - **Old jobs are backfilled from the laptop's own copies.** `.started` and `.exit_code` are already
+      synced down by `MARKERS` (`remote/sync.rs:42`) with `rsync -a` (mtime preserved, 601/601 and
+      597/597 equal to the server's). No ssh.
+
+    The rest are the orchestrator's.
+    1. **Columns (v28).** `run_started_at TEXT NULL`, `run_ended_at TEXT NULL`, `run_clock TEXT NULL`,
+       added by a v28 arm guarded by `column_exists` (as v21+). The CHECK sits on the last added column
+       and names the earlier two (the v20 form):
+       ```
+       CHECK ((run_clock IS NULL AND run_started_at IS NULL AND run_ended_at IS NULL)
+         OR (run_clock IS NOT NULL AND run_clock IN ('laptop','server') AND run_started_at IS NOT NULL
+             AND (run_ended_at IS NULL OR run_ended_at >= run_started_at)))
+       ```
+       So a pair is all-NULL, a start alone, or a start and a later end — never an end without a start.
+       (`run_clock IS NOT NULL` is explicit because SQLite passes a CHECK whose result is NULL, and
+       `NULL IN (…)` is NULL: without it a start with no clock would pass — found and measured in Part A.)
+       Times use the other columns' naive-UTC `YYYY-MM-DD HH:MM:SS` format. **One formatter:** an epoch
+       is floored to whole seconds and formatted by SQLite `datetime(?, 'unixepoch')` (formatting, not a
+       clock conversion). Which server a `server` pair belongs to is the job's stored `remote_host` (the
+       host owns the clock; `backend_id` is a profile and can outlive it). The arm fills nothing.
+    2. **Sources.** All are read from the **laptop's** job dir; nothing is read over ssh.
+       | job | `run_started_at` | `run_ended_at` | `run_clock` |
+       |---|---|---|---|
+       | local | `started_at` as written at spawn (exact: equal to `input.inp`'s mtime on 97/97) | `.exit_code`'s mtime (laptop-written, `local_backend.rs:928`; equal to `completed_at` on 95/95) | `laptop` |
+       | remote | `.started`'s `started_at` (server epoch, `parse_started`) | `.exit_code`'s mtime in the laptop copy (server mtime, preserved by `rsync -a`) | `server` |
+
+       Cases, from the marker rules (`wrapper.sh:25-48`, `:197-216`, `:268-271`):
+       - **Both ends:** a completed or failed job; a remote job cancelled during the wrapper's session
+         wait (the TERM trap publishes `.exit_code`); a local job cancelled while running (the laptop
+         writes `cancelled` to `.exit_code`); a local job that ended while the app was closed and is
+         finalised by `reconcile_on_startup` from its `.exit_code` (`local_backend.rs:826-836`).
+       - **Start only:** a remote job cancelled while ORCA ran (no trap while ORCA runs, nothing
+         published); a remote job cancelled at wrapper step 2 (`.started`, ORCA never ran); a `lost` job;
+         a local job failed by `reconcile_on_startup` with no `.exit_code` (its `completed_at` is the
+         reconcile time, not an end).
+       - **No pair:** a remote job that never wrote `.started` (cancelled while queued, a pre-submit
+         classifier row-4 `Cancelled{started:false}` through `mark_cancelled_conn` from `poller.rs:713`, a terminal
+         write after the evidence strike bound with nothing downloaded); a local job that never started (a
+         spawn failure, `local_backend.rs:488`; cancelled while queued, `:668`); a `.started` that does not parse (never a guess). `mark_cancelled_conn` handles both row-4 forms; the function tells
+         `Cancelled{started:false}` from the evidence `Cancelled{started:true}` by whether the laptop's
+         `.started` exists.
+       - **Re-enqueue and retry cannot rewrite a pair:** a re-enqueue is classifier row 11 (no
+         `.started`); `.started` is published once by `ln -T` and a wrapper that finds one refuses
+         (`wrapper.sh:34-48`, `:268-271`); `retry_remote_submit` applies only to jobs not on the server.
+    3. **Post-conditions (rule #9), in our terms.** Both ends are whole seconds (floored).
+       - An **end** is written only if `end ≥ start`; otherwise the end is NULL, the start is kept, and a
+         `warn!` names the job.
+       - When ORCA's `TOTAL RUN TIME` is known, `|(end − start) − total| ≤ 3 s`; otherwise the end is
+         withheld the same way. Envelope: remote ±1.12 s on fractional mtimes (596 jobs), so ≤ ±2.12 s
+         after flooring; local ±0.95 s on the stored whole-second times (89 jobs,
+         `(completed_at − started_at) − wall_time`, [job-timestamps.md](job-timestamps.md)).
+         `total` is the stored `jobs.wall_time` when set, else `extract_wall_time` over the bounded tail
+         read of `output.out` (`read_tail(RESULT_TAIL_BYTES)`, rule #5). No `TOTAL RUN TIME` (a failed or
+         cancelled ORCA) → no cross-check; the end stands on the mtime evidence alone.
+       - **Local only, same clock:** `run_ended_at ≤ completed_at + 1 s` (measured equal on 95/95).
+       - **Residuals, stated:** `.exit_code` is published after the wrapper's bounded session wait
+         (`wrapper.sh:197-205`, ≤ 16 s), so a job whose MPI ranks linger more than 3 s gets its end
+         withheld — honest-or-absent, not an error. Without `TOTAL RUN TIME`, an mtime shifted by a
+         laptop-side touch or a whole-tree copy is not detectable.
+    4. **When it is written — at the terminal write, never live.** The pair is written by **one
+       function** (`record_run_times_conn(conn, job_id)`, the only SQL that writes the three columns). It
+       reads the row and the laptop job dir, applies items 2–3, and writes `(start, Option<end>, clock)`.
+       A failure to read or verify never fails the caller's status write: the pair stays as it was and a
+       `warn!` names the reason. It is panic-free by construction (no `unwrap`, no slice indexing; every
+       parse returns a `Result`) and its body is also wrapped in `catch_unwind` — a panic means "pair
+       unchanged, `warn!`" — because it parses third-party bytes under the `DbState` mutex. It is **called from inside the terminal SQL writers** —
+       `finalize_job_conn` (`commands/jobs.rs:639`), the terminal arm of `update_job_status_conn`
+       (`:672`, Completed/Failed/Cancelled/Lost) and `mark_cancelled_conn` — so every path that makes a
+       job terminal is covered by construction: `poller::finalise` after its fetch, the evidence path
+       (`finalise_evidence`, `mark_cancelled_conn` for `Cancelled{started:true}`), the local backend's
+       finalisers, `reconcile_on_startup`. A test lists every SQL statement that sets `completed_at` and
+       fails if one is not followed by the call. **No live write:** a running job has no pair (the
+       collect path returns only an `Outcome`, `ssh_backend.rs:1080-1101`, and no snapshot reaches
+       `record_shown`); the classifier, `collect.sh` and the collect API are unchanged.
+    5. **Backfill.** A one-shot startup pass built exactly like ADR-031 L3's (`lineage/backfill.rs`):
+       - it selects jobs in `completed`, `parsed`, `failed`, `cancelled`, `lost` with `run_clock` NULL and
+         writes each through `record_run_times_conn` (the stored `wall_time` is the cross-check, so the
+         pass reads no `output.out` for parsed rows);
+       - the whole pass runs under `catch_unwind` (it reads third-party files), rolling back any open
+         transaction;
+       - the marker `run_times_backfill` is set **after a completed run** (the listing succeeded), also
+         when zero rows needed a write; unreadable or failing rows are counted and left NULL;
+       - it runs in setup **after `reconcile_on_startup`** (`lib.rs:81`) and before `app.manage`, on the
+         setup connection, so no poller runs at the same time.
+       Expected on the real DB (probe): ~601 remote starts (597 with an end), ~97 local starts (95 with an
+       end).
+       **Downgrade (residual):** there is no newer-DB guard and `Job::COLUMNS` is an explicit list, so an
+       older build ignores the columns; jobs it finalises keep no pair after a re-upgrade, because the
+       marker is already set.
+    6. **Reads.**
+       - **UI** (`JobDetailScreen.tsx:793-798`): a terminal job with a pair shows a "Ran" line — start →
+         end and the duration, labelled "server clock" or "this computer's clock"; "end unknown" for a
+         start-only pair. **A running job shows no elapsed time** (now − a server start would break
+         Decision j); its existing "Started" line stays. The existing Created/Started/Completed lines are
+         labelled as the app's own times. The "time" value (`wall_time`, ORCA's `TOTAL RUN TIME`) stays
+         where it is and keeps its label; the Jobs list column (`JobsScreen.tsx:548`) is unchanged.
+       - **MCP** `get_job` gains `run_started_at_utc`, `run_ended_at_utc`, `run_clock` (`"laptop"` |
+         `"server"` | null) and `run_s` (integer seconds, null unless both ends are known); `list_jobs`
+         rows gain `run_s` only. `run_s` is null above 9,999,999 s (a bogus epoch on a job with no `TOTAL RUN
+         TIME` cross-check must not push a page over its cap); 39,906 below is therefore an upper bound. `run_s` follows the rule-#11 unit suffix (`_s`, as `wall_time_s`). It
+         differs from `wall_time_s`: `wall_time_s` is ORCA's own `TOTAL RUN TIME` (absent for a failed
+         ORCA), `run_s` is the wrapper's start-to-exit on one clock.
+       - **The `_utc` convention** (`wiki/modules/mcp-server.md` ~:1401, "`datetime('now')` times are UTC
+         on the laptop's clock and end in `_utc`") is amended: an `_utc` value is UTC; it is on the
+         laptop's clock unless it is a `run_*` time whose `run_clock` is `"server"`.
+       - **Descriptions.** `get_job` gets the sentence "run_started_at_utc / run_ended_at_utc / run_s are
+         the job's real run, both ends on the clock named by run_clock (laptop or server); never subtract
+         them from any other time." `list_jobs` gets "run_s: the real run time in seconds (start to exit on
+         one clock)." The two tools' description cap (900, ADR-031 L5) rises to **1,100 for `get_job` and
+         1,000 for `list_jobs`**; the cap test pins both.
+       - **Page budget.** `,"run_s":<≤7 digits>` is ≤ 16 B, ≤ 640 B per 40-row page. The worst page,
+         recomputed with a 24-character energy (L5 LOW C), is 39,266 + 640 = **39,906 of 40,000** bytes;
+         the worst-row page test includes the field and pins the figure.
+       - **Propagation:** ADR-027 decision 7's `get_job`/`list_jobs` rows get a pointer to o28 (as L5
+         did); `m5-metrics-journal.md`'s "`started_at_utc` is null … until that is fixed" points to the
+         `run_*` fields.
+    7. **Not changed:** the wrapper, `collect.sh`, `MARKERS`, the classifier, the collect API, the status
+       machine, `created_at`/`started_at`/`completed_at`. Decision j's skew figure is updated to the
+       measured history.
+    8. **Checks the implementer must show bite:** the CHECK (an end without a start, an end before the
+       start → refused); the ≥ and the ±3 s post-conditions (a swapped pair; a 10 s mismatch → end NULL,
+       start kept); the local `≤ completed_at + 1 s` bound; the terminal-writer coverage test (remove the
+       call from one writer → red); a remote terminal write with a fixture `.started` hours away from the
+       laptop's now leaves `started_at` unchanged and `completed_at` the laptop's now, not the marker
+       time; the backfill marker (a second run writes nothing; zero rows still sets it; a panic in one row
+       is contained); mtime preservation (a real-rsync fetch test: the local `.exit_code` mtime equals the
+       fixture's server mtime — probe caveat C4); the `run_s` suffix walk; the page and description caps.
+    9. **Carried LOWs folded into the unit:** ADR-031 L5 — (A) a test that the
+       coordinate guard runs before the 80-byte clip for `source_ref`/`source_note` in `list_jobs` (a
+       fixture whose coordinate row straddles byte 80), (B) the "2,014 bytes" figure corrected to 2,007
+       (jobs.rs, mcp-server.md), (C) the worst-row figures with a 24-character energy (item 6); ADR-030
+       U4 — (C) the `move_group` cycle message names the moved group first, and `unchanged` MCP results
+       carry the same identifying fields as `moved`/`renamed`.
+    10. **Not taken (Anton may revisit):** for a remote job with a start and no `.exit_code` (cancelled
+        while ORCA ran, `lost`), `output.out`'s mtime could serve as an end (≤ 1 s from `.exit_code` where
+        both exist). The ADR leaves those ends unknown — honest, and no third source of "end" to explain.
 
 ## Alternatives rejected
 

@@ -34,3 +34,11 @@ export function queueCounts(jobs: readonly Pick<Job, "status">[]): { running: nu
     queued: jobs.filter((j) => j.status === "queued").length,
   };
 }
+
+/**
+ * A state no job leaves on its own: `completed`, `parsed`, `failed`, `cancelled`, `lost` — the Rust
+ * `JobStatus::is_terminal`. `cancelling` is live (o22.5).
+ */
+export function isTerminalStatus(status: JobStatus): boolean {
+  return status === "completed" || status === "parsed" || status === "failed" || status === "cancelled" || status === "lost";
+}

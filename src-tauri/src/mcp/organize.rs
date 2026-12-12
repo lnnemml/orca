@@ -348,8 +348,9 @@ pub struct RenameGroupArgs {
 pub enum RenameGroupResult {
     /// The group as stored after the rename.
     Renamed { group_id: String, name: String, path: String, path_truncated: bool },
-    /// The trimmed name is the stored one: nothing written.
-    Unchanged { group_id: String, name: String },
+    /// The trimmed name is the stored one: nothing written. The same identifying fields as `renamed`
+    /// (ADR-030 U4 carried LOW C).
+    Unchanged { group_id: String, name: String, path: String, path_truncated: bool },
     /// A project (item 2): one `refused` row.
     Refused(Refusal),
 }
@@ -372,7 +373,11 @@ pub fn run_rename_group(conn: &Connection, args: &RenameGroupArgs) -> Result<Ren
         return Ok(RenameGroupResult::Refused(Refusal::of(&reasons)));
     }
     if previous == name {
-        return Ok(RenameGroupResult::Unchanged { group_id: id.to_string(), name });
+        // Nothing to write; dropping the transaction ends it. The answer names the group as `renamed` does.
+        let groups = groups_in(&tx)?;
+        let index = GroupIndex::new(&groups);
+        let (path, path_truncated) = index.path_text(&index.chain(id).map_err(corrupt)?);
+        return within_cap(RenameGroupResult::Unchanged { group_id: id.to_string(), name, path, path_truncated }, RESULT_CAP_BYTES);
     }
 
     rename_group_conn(&tx, id, &name).map_err(ToolError::App)?;
@@ -416,8 +421,9 @@ pub struct MoveGroupArgs {
 pub enum MoveGroupResult {
     /// The group with its new parent and path.
     Moved { group_id: String, parent_id: String, previous_parent_id: String, project_id: String, path: String, path_truncated: bool },
-    /// `new_parent_id` is already its parent: nothing written.
-    Unchanged { group_id: String, parent_id: String },
+    /// `new_parent_id` is already its parent: nothing written. The same identifying fields as `moved`
+    /// (ADR-030 U4 carried LOW C); no `previous_parent_id`, which would repeat `parent_id`.
+    Unchanged { group_id: String, parent_id: String, project_id: String, path: String, path_truncated: bool },
     /// A project, or a move across projects: one `refused` row.
     Refused(Refusal),
 }
@@ -453,11 +459,16 @@ pub fn run_move_group(conn: &Connection, args: &MoveGroupArgs) -> Result<MoveGro
     }
     // The cycle check (the bounded walk up from the new parent): the new parent is the group or lies
     // beneath it.
+    // The moved group is named first (ADR-030 U4 carried LOW C: the agent read the target first).
     if to_chain.contains(&at) {
-        return Err(ToolError::refused(format!("{} is {} or one of its sub-groups: {UNDER_ITSELF}", echo(to), echo(id))));
+        return Err(ToolError::refused(format!("group {} cannot go under {}: {UNDER_ITSELF}", echo(id), echo(to))));
     }
     if previous_parent == to {
-        return Ok(MoveGroupResult::Unchanged { group_id: id.to_string(), parent_id: previous_parent });
+        let (path, path_truncated) = index.path_text(&chain);
+        return within_cap(
+            MoveGroupResult::Unchanged { group_id: id.to_string(), parent_id: previous_parent, project_id: project, path, path_truncated },
+            RESULT_CAP_BYTES,
+        );
     }
 
     move_group_conn(&tx, id, Some(to)).map_err(ToolError::App)?;

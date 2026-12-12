@@ -1121,6 +1121,10 @@ pub(crate) fn collect_readying(runner: &dyn CommandRunner, coords: &RemoteCoordi
 /// this remote job (its recorded job dir) in one of `from` (`queued`, `running` or `cancelling`). It clears a pending cancel (`cancel_requested_at`,
 /// `cancel_sent_at`) and a pending submit (`submit_pending_since`) in the same statement (o22.2,
 /// o23.5: the v21/v22 CHECKs fail a terminal write that keeps them). Returns the rows written (0 or 1).
+/// A written row gets its real run times ([`crate::run_times::record_run_times_conn`], ADR-024 o28
+/// item 4): a `Cancelled{started:false}` has no `.started` in the laptop's dir and gets no pair; the
+/// evidence path's `Cancelled{started:true}` has its fetched `.started` (and `.exit_code`, if the
+/// wrapper's trap published one).
 pub(crate) fn mark_cancelled_conn(
     conn: &rusqlite::Connection,
     job_id: &str,
@@ -1136,6 +1140,9 @@ pub(crate) fn mark_cancelled_conn(
              WHERE id = ?2 AND status = ?3 AND remote_job_dir = ?4",
             params![message, job_id, status.as_str(), coords.job_dir],
         )?;
+    }
+    if written > 0 {
+        crate::run_times::record_run_times_conn(conn, job_id);
     }
     Ok(written)
 }

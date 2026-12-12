@@ -59,7 +59,13 @@ today `local_backend::next_local_queued_job` (behind `try_start_next`) and `reco
 started on the server and whose wrapper is gone without an `.exit_code` ends **`lost`**
 (`JobStatus::Lost`, ADR-024 o25.1): **terminal**, remote only, written only by the poller's evidence
 path (`finalize_job_conn`, which stamps `completed_at` and NULLs the pending columns; so does
-`update_job_status_conn`'s terminal arm). It has no CHECK and no schema version: the status column is
+`update_job_status_conn`'s terminal arm). Every terminal write of a remote row — those two and
+`mark_cancelled_conn` — also records the job's **real run times** from the laptop copy
+(`run_times::record_run_times_conn`, ADR-024 o28): `.started`'s `started_at` and `.exit_code`'s
+preserved mtime, both server-clock, in `run_started_at` / `run_ended_at` with `run_clock = 'server'`.
+A `lost` job, or one cancelled while ORCA ran, has the start alone; one cancelled before `.started`
+(classifier row 4 `Cancelled{started:false}`) has no pair. `started_at` and `completed_at` stay the
+app's own observations on the laptop's clock (Decision j); nothing is written while the job runs. It has no CHECK and no schema version: the status column is
 unconstrained, and the v21/v22 CHECKs already refuse the pending columns on it. Nothing restarts a
 `lost` job automatically; the user starts a new one (restart-from-last-geometry stays Decision e's).
 `submit::remote_job_dir(root, job_id)` builds the dir and checks it with `is_valid_path`; the job id

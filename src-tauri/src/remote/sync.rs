@@ -914,6 +914,46 @@ mod tests {
         }
     }
 
+    /// ADR-024 o28 (probe caveat C4): the backfill and the terminal write read a remote job's end from
+    /// the **laptop copy's** `.exit_code` mtime, so the download must keep the server's mtimes. The real
+    /// rsync runs with the production download's own flags — everything [`download_argv`] puts before
+    /// `-e` (`-a --checksum` and the filter) — and each marker's local mtime equals the fixture's server
+    /// mtime (to the whole second the pair stores, and to the nanosecond where the file system keeps
+    /// it). A second download over an existing copy keeps them too. NEGATIVE CONTROL
+    /// (`ctl:rsync_mtime`): add `--no-times` to `download_argv` → the local mtimes are the copy time → red.
+    #[test]
+    fn the_download_keeps_the_markers_server_mtimes() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let root = scratch("mtime");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        materialise(&src);
+        let server_time = UNIX_EPOCH + Duration::from_secs(1_796_976_000) + Duration::from_millis(870);
+        for marker in [".exit_code", ".started"] {
+            std::fs::File::options().write(true).open(src.join(marker)).unwrap().set_modified(server_time).unwrap();
+        }
+        let argv = download_argv("uni", JOB, dst.to_str().unwrap(), FetchPolicy::SMALL_ONLY).unwrap();
+        let flags: Vec<&String> = argv.iter().take_while(|a| *a != "-e").collect();
+        let whole = |t: std::time::SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        for round in ["first download", "over an existing copy"] {
+            let out = Command::new(RSYNC_PROGRAM)
+                .args(&flags)
+                .arg(format!("{}/", src.display()))
+                .arg(format!("{}/", dst.display()))
+                .output()
+                .expect("rsync must be installed for this gate");
+            assert!(out.status.success(), "rsync failed: {}", String::from_utf8_lossy(&out.stderr));
+            for marker in [".exit_code", ".started"] {
+                let server = std::fs::metadata(src.join(marker)).unwrap().modified().unwrap();
+                let local = std::fs::metadata(dst.join(marker)).unwrap().modified().unwrap();
+                assert_eq!(whole(local), whole(server), "[ctl:rsync_mtime] {round}: {marker} local mtime {local:?}, server {server:?}");
+                assert_eq!(server, server_time);
+            }
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// The local side of the post-condition: the filter-selected subset of a real downloaded dir,
     /// compared with a listing of the source under the same filter, is equal; a corrupted byte
     /// after the transfer is caught.

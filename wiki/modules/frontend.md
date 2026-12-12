@@ -173,7 +173,18 @@ shows the draft as it was left.
   local job's answered cancel keeps it until the terminal `job:status` (o22.14.8). The answer is worded by `cancelNotice` /
   `undoNotice` into the notice banner beside the run (`.banner.warn`; a submit's `%pal` notice stays
   `.banner.ok`). A refusal (the in-flight guard) shows Rust's text in the error banner. The header's
-  `created` / `started` / `finished` times go through `formatLaptopUtc`; the dashboard is open by
+  `app: created / started / finished` line (`data-testid="app-times"`, a tooltip saying these are the
+  app's own events on this computer's clock) goes through `formatLaptopUtc`. Beneath it, **the "Ran"
+  line** (ADR-024 o28 item 6; `data-testid="ran-line"`) shows the job's real run from `ranLine` /
+  `formatRanLine` (`src/jobs/run-times.ts`): `ran <start> → <end> · <duration> · <clock>`, or `ran <start>
+  → end unknown · <clock>` for a start-only pair, the clock labelled "server clock" or "this computer's
+  clock" (`CLOCK_LABELS`). It appears only for a terminal job (`isTerminalStatus`, the Rust
+  `is_terminal`) with a pair and a known clock; a running job shows **no elapsed time** (now − a server
+  start would cross clocks, Decision j) and keeps its `started` value. The duration is computed only from
+  `run_started_at`/`run_ended_at` (both parsed as UTC), never from `Date.now()` or the app's times; the
+  two times are a time-zone display of UTC values (`formatLaptopUtc`), not a clock conversion. The
+  `time` value (`wall_time`, ORCA's `TOTAL RUN TIME`) and the Jobs list column are unchanged. Tests:
+  `src/jobs/run-times.test.ts`, `src/screens/JobDetailScreen.runtimes.test.tsx`; the dashboard is open by
   default while the job is live (`isLiveStatus`: `cancelling` included). **The auto-run** (Create &
   Run, a Claude draft's Run, a refine's child) goes through `autoRunRefusal`, then `submitChild` — one
   submit-and-notices path (ADR-024 o27.4.4); a refusal shows Rust's text, and for a **fan-out child**

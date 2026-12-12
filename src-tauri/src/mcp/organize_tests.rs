@@ -402,6 +402,10 @@ fn a_group_cannot_go_under_itself_or_its_sub_group() {
     for to in ["a", "a1"] {
         let r = run_move_group(&db.conn, &MoveGroupArgs { group_id: "a".into(), new_parent_id: to.into() });
         assert!(matches!(&r, Err(ToolError::Refused(m)) if m.ends_with(UNDER_ITSELF)), "[ctl:cycle] {to}: {r:?}");
+        // ADR-030 U4 carried LOW C: the moved group is named first. NEGATIVE CONTROL
+        // (`ctl:cycle_order`): name the new parent first again → red.
+        let want = format!("group a cannot go under {to}: {UNDER_ITSELF}");
+        assert!(matches!(&r, Err(ToolError::Refused(m)) if *m == want), "[ctl:cycle_order] {to}: {r:?}");
     }
     assert_eq!((parent_of(&db, "a"), rows(&db)), (Some("p".into()), 0));
 }
@@ -524,4 +528,46 @@ fn a_failed_audit_row_rolls_the_change_back() {
         (None, "03 TS".to_string(), Some("a".into())),
         "[ctl:org_row_in_tx] a change committed without its row"
     );
+}
+
+// ----- the unchanged outcomes (ADR-030 U4 carried LOW C) -----
+
+/// An `unchanged` answer carries the same identifying fields as the change it would have been: the
+/// destination of `move_jobs` (its id, path, cut flag and sub-group count, as `moved` gives them), the
+/// group's path of `rename_group` (as `renamed`), the project and path of `move_group` (as `moved`; no
+/// `previous_parent_id`, which would repeat `parent_id`). Still no row. NEGATIVE CONTROLS
+/// (`ctl:unchanged_fields`): serve an empty `path` (or `project_id`) in either `Unchanged` → red.
+#[test]
+fn unchanged_results_name_what_they_left_as_the_changes_do() {
+    let db = TestDb::new("org-unchanged-fields");
+    tree(&db);
+    db.job("j1", "completed", None);
+    db.job("j2", "completed", None);
+    file(&db, "j2", Some("a"));
+    let MoveJobsResult::Moved { destination: moved_to, .. } = run_move_jobs(&db.conn, &moving(&["j1"], Some(Some("a")))).unwrap() else {
+        panic!("a move")
+    };
+    let r = run_move_jobs(&db.conn, &moving(&["j1", "j2"], Some(Some("a")))).unwrap();
+    let MoveJobsResult::Unchanged { destination, unchanged } = r else { panic!("{r:?}") };
+    assert_eq!((destination, unchanged), (moved_to, vec!["j1".to_string(), "j2".to_string()]), "[ctl:unchanged_fields] move_jobs");
+
+    let r = run_rename_group(&db.conn, &RenameGroupArgs { group_id: "a1".into(), name: " 03 TS ".into() }).unwrap();
+    assert_eq!(
+        r,
+        RenameGroupResult::Unchanged { group_id: "a1".into(), name: "03 TS".into(), path: "Сультони › Етап 4 › 03 TS".into(), path_truncated: false },
+        "[ctl:unchanged_fields] rename_group"
+    );
+    let r = run_move_group(&db.conn, &MoveGroupArgs { group_id: "a1".into(), new_parent_id: "a".into() }).unwrap();
+    assert_eq!(
+        r,
+        MoveGroupResult::Unchanged {
+            group_id: "a1".into(),
+            parent_id: "a".into(),
+            project_id: "p".into(),
+            path: "Сультони › Етап 4 › 03 TS".into(),
+            path_truncated: false
+        },
+        "[ctl:unchanged_fields] move_group"
+    );
+    assert_eq!(rows(&db), 1, "only the one move wrote a row");
 }

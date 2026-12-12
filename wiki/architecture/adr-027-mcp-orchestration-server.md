@@ -488,8 +488,8 @@ now exposed.)*
 
 | tool | kind | reuses | notes |
 |---|---|---|---|
-| `list_jobs` | read | `list_jobs_conn` | filters: status, origin, group; paged |
-| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2) |
+| `list_jobs` | read | `list_jobs_conn` | filters: status, origin, group; paged (ADR-024 o28: + `run_s`) |
+| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2; ADR-024 o28: + `run_*` fields — `run_started_at_utc`, `run_ended_at_utc`, `run_clock`, `run_s`) |
 | `get_results` | read | `results::read_job_results` | a bounded summary with units in the field names (rule #11): energy (Eh), `converged`, imaginary-mode count and values (cm⁻¹), thermochemistry, scan profile, NEB summary |
 | `get_geometry` | read | the source readers of (4) | xyz with charge and multiplicity and their source. Refused above 600 atoms, with a pointer to `measure` |
 | `measure` | read | `xtb::distance`/`angle`/`dihedral` | distance, angle or dihedral by 0-based indices on a source. A number for the model to **quote**, not compute. Cross-checked against ASE on fixtures |

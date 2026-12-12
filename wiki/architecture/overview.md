@@ -41,22 +41,34 @@ Division of responsibility, one line each:
 ## Job lifecycle (the central state machine)
 
 ```
-draft ─▶ queued ─▶ uploading ─▶ running ─▶ completed ─▶ syncing ─▶ parsed
-            │           │           │           │
-            │           │           ▼           ▼
-            └───────────┴──▶ failed ◀── cancelled
+draft ─▶ queued ─▶ running ─▶ completed ─▶ parsed
+            │         │  │
+            │         │  └──▶ cancelling ─▶ cancelled        (remote only)
+            ├─────────┴──▶ failed / cancelled
+            └─────────────▶ lost                              (remote only, terminal)
 ```
 
-- `queued` is the sequential-queue waiting state (LocalBackend, Phase 2): submitting moves a
-  draft job here; a single worker slot pulls the oldest queued job when free (concurrency = 1).
+(`JobStatus` in `models/job.rs` is the authority: `draft`, `queued`, `running`, `cancelling`,
+`completed`, `parsed`, `failed`, `cancelled`, `lost`.)
+
+- `queued` is the waiting state: a local job waits for the single local slot (concurrency = 1); a
+  remote job is in its server's `tsp` queue (a remote submit's upload happens while it is `queued`).
   `cancelled` reaches a queued job directly (dropped before it starts) or a running one
   (process group killed).
-- `uploading`/`syncing` are no-ops for LocalBackend (instant transitions).
+- There are no `uploading`/`syncing` states: a remote job's upload happens inside `queued`, and its
+  fetch before the terminal write (ADR-024 o).
+- `cancelling` (remote only, not terminal): a cancel reached the server and some of the job's
+  processes still run; the server's next verdict ends it (ADR-024 o22.5). `lost` (remote only,
+  terminal): the wrapper is gone without an `.exit_code` (o25.1).
 - Completion is detected by **two** signals: `.exit_code` marker file exists AND
   `ORCA TERMINATED NORMALLY` appears in output. Marker without the string = crashed run.
-- **Reconciliation on startup:** for every job in `running`/`uploading`/`syncing`,
-  the responsible backend re-checks reality (markers, file presence) and advances or
-  fails the state. This is what makes the app disconnect-proof and restart-proof.
+- **Reconciliation:** at startup, a local job left `running` is finalised from its markers or failed
+  (`local_backend::reconcile_on_startup`); a remote `queued`/`running`/`cancelling` job is re-checked
+  by the poller from the server's facts. This is what makes the app disconnect-proof and
+  restart-proof.
+- **Times.** `created_at`/`started_at`/`completed_at` are the app's own events on the laptop's clock;
+  a terminal job also gets its real run (`run_started_at`/`run_ended_at` on the clock `run_clock`
+  names — ADR-024 o28, `modules/tauri-core.md` "Run times").
 
 ## Data flow for one calculation
 

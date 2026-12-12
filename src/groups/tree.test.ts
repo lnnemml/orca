@@ -47,6 +47,9 @@ function j(id: string, group_id: string | null): Job {
     source_ref: null,
     source_job_id: null,
     source_note: null,
+    run_started_at: null,
+    run_ended_at: null,
+    run_clock: null,
   };
 }
 

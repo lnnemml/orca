@@ -19,6 +19,7 @@ use crate::execution_backend::{Backend, ExecutionBackend, JobHandle};
 use crate::in_flight::InFlight;
 use crate::lineage::{SourceFrame, SourceStamp};
 use crate::models::job::{Job, JobStatus};
+use crate::run_times::record_run_times_conn;
 
 // --- Connection-level helpers (testable) ------------------------------------
 
@@ -636,6 +637,10 @@ pub(crate) fn set_job_energy_conn(conn: &Connection, id: &str, energy: f64) -> R
 /// (ADR-024 o22.2, o23.5): the v21/v22 CHECKs allow them only on a remote live (or queued) row, so
 /// a terminal write that kept them would fail. Always cleared — a local row never holds them, so
 /// this is a no-op there.
+///
+/// Then the job's real run times (ADR-024 o28 item 4): [`record_run_times_conn`] reads the row and its
+/// laptop job dir and writes the pair, in the caller's connection or transaction. It never fails this
+/// write (a failure leaves the pair unchanged and is logged).
 pub(crate) fn finalize_job_conn(
     conn: &Connection,
     id: &str,
@@ -648,6 +653,7 @@ pub(crate) fn finalize_job_conn(
          WHERE id = ?3",
         params![status.as_str(), error_message, id],
     )?;
+    record_run_times_conn(conn, id);
     Ok(())
 }
 
@@ -668,7 +674,8 @@ pub(crate) fn set_job_parse_error_conn(
 
 /// Transition a job to `status`, stamping the matching timestamp:
 /// `started_at` on entering `running`, `completed_at` on a terminal state (`completed`, `failed`,
-/// `cancelled`, `lost`).
+/// `cancelled`, `lost`) — and on a terminal state the job's real run times too
+/// ([`record_run_times_conn`], ADR-024 o28 item 4; it never fails this write).
 pub(crate) fn update_job_status_conn(conn: &Connection, id: &str, status: &str) -> Result<(), AppError> {
     let status = JobStatus::from_db(status)?;
     let affected = match status {
@@ -678,10 +685,14 @@ pub(crate) fn update_job_status_conn(conn: &Connection, id: &str, status: &str) 
         )?,
         // `lost` is terminal like the others (o25.1): the poller writes it through
         // `finalize_job_conn`, and this arm stamps `completed_at` the same way.
-        JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost => conn.execute(
-            "UPDATE jobs SET status = ?1, completed_at = datetime('now') WHERE id = ?2",
-            params![status.as_str(), id],
-        )?,
+        JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost => {
+            let affected = conn.execute(
+                "UPDATE jobs SET status = ?1, completed_at = datetime('now') WHERE id = ?2",
+                params![status.as_str(), id],
+            )?;
+            record_run_times_conn(conn, id);
+            affected
+        }
         // `parsed` is post-`completed`; completed_at is already stamped, so only
         // the status advances.
         JobStatus::Parsed => conn.execute(
