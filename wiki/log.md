@@ -16984,3 +16984,20 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   shows `ran … → … · <duration> · server clock`, a local one `· this computer's clock`, a cancelled-while-running remote
   job `→ end unknown`, a running job no Ran line; how the two header lines read and wrap.
 - **Next:** verifier CODE → Anton's live gate → commit.
+
+## [2026-12-12] milestone | A10 live gate passed; committed `b219fe2` (schema v28)
+- Anton's live gate (2026-12-12): "Пройдено" — the real DB migrated v27 → v28 at first launch (backup
+  `orcastudio.db.bak-2026-12-11-pre-a10`); the "Ran" line and the `app:` line read as specified.
+- The startup pass on the real DB, read back read-only by the orchestrator: marker `run_times_backfill = completed`;
+  uni 601 pairs (597 with an end), local 97 (95 with an end) — exactly the probe's prediction; no pair has an end
+  before its start; 3 terminal rows without a pair, all `cancelled` (2 remote never started, 1 local cancelled while
+  queued).
+- Verifier CODE: Part A round 1 FAIL (MED: the savepoint inside a caller's transaction had no guard that bit) → fixed;
+  round 2 PASS WITH FINDINGS (1 LOW → fixed in Part B); A+B PASS WITH FINDINGS (2 LOW, 4 INFO) at tree `45c9ac0`;
+  committed with the tree-hash binding.
+- **Notes on the A+B LOWs:** the vitest counts in the Part B entry (151 files / 2148 passed) are the main checkout's;
+  a verifier worktree prints 150 + 1 skipped / 2146 + 2 skipped because it has no manual corpus (the same cause as the
+  W2 LOWs note). ROADMAP ticked in this entry's commit. INFO kept for later: the TS `isTerminalStatus` list is not
+  pinned to Rust `JobStatus::ALL`; the UI duration has no cap while MCP `run_s` nulls above 9,999,999 s.
+- Carried LOWs of U3, U4 and L5 are all closed (`aaa8351`, `b219fe2`).
+- **Next:** A8 (auto-retry of `lost`) — a design first (ADR-024 amendment), then B13, B12, B11.
