@@ -17217,3 +17217,18 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   (1 new), `tests/mcp_relay_bin.rs` 3 passed, doc-tests 0; `cargo check --tests` warning-clean apart from the vendored
   `tao`. `npx tsc --noEmit` clean. `npx vitest run --maxWorkers=2`: **154 files passed, 2164 tests passed** (1 new). Both
   controls restored byte-identical (sha256) and touched.
+
+## [2026-12-13] milestone | A8 live gate passed; committed `ec0fd01` (schema v29)
+- Anton's live gate (2026-12-13): the real DB migrated v28 → v29 at first launch (backup
+  `orcastudio.db.bak-2026-12-12-pre-a8`; read back read-only: `schema_version` 29, uni's `auto_retry_lost` = 1); the
+  "Automatic retry" checkbox is in the uni profile's Edit form, on by default; the audit list and the two pre-v29 `lost`
+  jobs render as before. A real retry is not reachable live (it needs uni to restart under a running job); the path is
+  covered by tests incl. the real-scripts e2e (`prepare` + `submit.sh`).
+- **Noted during the gate (not A8):** uni is unreachable since ~2026-12-12 (Tailscale: `yats-proliant` offline, last seen
+  1 day ago; `ssh uni` times out). Anton's Test connection therefore failed and cleared the profile's verification
+  (the existing rule) — uni is not a run target until a passing test after it is back.
+- Verifier CODE: Part A round 1 FAIL (MED: the savepoint's `ROLLBACK TO` had no guard that bit) → fixed; round 2 PASS;
+  A+B round 1 PASS (3 LOW: a doc block split by the new command, a multi-line title could forge the stored decision's
+  last line, `splitDecision`'s last-line rule unpinned) → fixed; round 2 PASS at tree `a524075`; committed with the
+  tree-hash binding.
+- **Next:** B13 (MCP reconnect after an app restart; ADR-027 "Restarts" amendment), then B12, B11.
