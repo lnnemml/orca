@@ -17338,3 +17338,22 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   `wait_for_jobs` (≤ 600 s) is not "working" until it answers, so the 60 s can expire on a healthy connection.
   Anton chose: in stateless mode always replay the kept `server/discover` first, then the held requests (legacy's
   order). Recorded as ADR-027 B13 item 13 with its test and negative control; item 5 carries a pointer.
+
+## [2026-12-13] milestone | B13 — live gate passed, ROADMAP ticked
+- **Committed** `c1587a8` (tree `8d78f4b`, verifier CODE round 2 PASS; round 1 FAIL — the paused 60 s window was
+  resumed by a request going in flight, not only by the next EOF — fixed with L1 (a malformed reply ends its id's
+  tracking) and L3 (two controls now red at their named assertions)). Also carries the AI-agents survey ingest,
+  by Anton's choice.
+- **Live gate (Anton, 2026-12-13):** a fresh Claude Code session in the research project called `list_jobs`
+  (relay pid started 14:40:03 on the 14:39:06 build), the app was restarted (new app process 14:40:51), and the
+  **same** session's next `list_jobs` (14:41:30) completed in 14 ms through the same relay — the client's MCP log
+  shows one connect and no client-side reconnect.
+- **Not observed at the gate (item 11, still open):** a restart under a long `wait_for_jobs` ("outcome unknown"), a
+  gap longer than 60 s (give-up, the lazy re-launch), whether Claude Code sends `notifications/cancelled`, and L2
+  (an EOF on the start-up connection before any response now retries for 60 s). The relay's stderr lines are not
+  in Claude Code's MCP log, so LOST/RECONNECTED were not seen from the client side.
+- **Carried LOWs (test strength, no code defect):** (1) `a_paused_window_resumes_at_the_next_eof_with_the_time_already_run`
+  cannot tell "time already run" from "a fresh 60 s" (0.6 s run before the pause; both deadlines fall in its
+  158–161 s bounds) — lengthen the pre-pause gap; (2) `ctl:eof_ends` goes red at the `wait_lost` / `wait_stderr`
+  helpers, not its named assertions.
+- **Next:** B12 (SI export, ADR-021 amendment), then B11 (profile table, new ADR + prober + chemistry gate).
