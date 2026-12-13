@@ -489,7 +489,7 @@ now exposed.)*
 | tool | kind | reuses | notes |
 |---|---|---|---|
 | `list_jobs` | read | `list_jobs_conn` | filters: status, origin, group; paged (ADR-024 o28: + `run_s`) |
-| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2; ADR-024 o28: + `run_*` fields — `run_started_at_utc`, `run_ended_at_utc`, `run_clock`, `run_s`) |
+| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2; ADR-024 o28: + `run_*` fields — `run_started_at_utc`, `run_ended_at_utc`, `run_clock`, `run_s`; ADR-024 o29: + `retry_of`, `retried_as`) |
 | `get_results` | read | `results::read_job_results` | a bounded summary with units in the field names (rule #11): energy (Eh), `converged`, imaginary-mode count and values (cm⁻¹), thermochemistry, scan profile, NEB summary |
 | `get_geometry` | read | the source readers of (4) | xyz with charge and multiplicity and their source. Refused above 600 atoms, with a pointer to `measure` |
 | `measure` | read | `xtb::distance`/`angle`/`dihedral` | distance, angle or dihedral by 0-based indices on a source. A number for the model to **quote**, not compute. Cross-checked against ASE on fixtures |
@@ -552,7 +552,10 @@ The repeat is bounded by the cap, and because each call is one client action.
     in M4; carried out with a total since app start by the M4 amendment, item 2).
 - **The audit log** is an `mcp_audit` table. It holds every state-changing call, every refusal and
   every proposal (qualified by the M3 amendment, item 3): time, tool, bounded argument text,
-  disposition, reasons, `job_id` and `grant_id`.
+  disposition, reasons, `job_id` and `grant_id`. *(ADR-024 o29, 2026-12-12: the app also writes its
+  own rows there — `tool` starting `app:`, never an MCP call, no grant, `disposition` NULL — for an
+  automatic retry of a job lost to a server restart, `app:auto_retry`; experiment metrics filter
+  `tool NOT LIKE 'app:%'`.)*
   Read calls are counted per connection in memory, and those counts are lost on restart (qualified by
   the M4 amendment, item 2: which calls count, and a total since app start). The log is
   also **the data of the experiment**: how the agent behaves at a given level of autonomy.

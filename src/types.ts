@@ -315,6 +315,11 @@ export interface Job {
   run_started_at: string | null;
   run_ended_at: string | null;
   run_clock: "laptop" | "server" | null;
+  /** The job this one automatically retries (schema v29, ADR-024 o29), or null. **No FK**: the original
+   *  may be gone — check before linking (`src/jobs/auto-retry.ts`). */
+  retry_of_job_id: string | null;
+  /** True on a row the poller created as an automatic retry (a retry is never retried again). */
+  auto_retry: boolean;
 }
 
 /** Mirrors `src-tauri/src/models/group.rs::Group` (schema v16, Phase 4.7.2, ADR-019).
@@ -450,6 +455,9 @@ export interface ServerProfile {
   disk_avail_bytes: number | null;
   /** v23: when the host facts were read (UTC, laptop clock); null when none was. */
   host_facts_at: string | null;
+  /** v29 (ADR-024 o29): retry once, as a new job, a job lost because the server restarted. Not a
+   *  target field: changing it keeps the verification stamp. */
+  auto_retry_lost: boolean;
   run_target: RunTargetStatus;
 }
 

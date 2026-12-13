@@ -12,10 +12,10 @@ A **server profile** is the runtime configuration of one remote execution target
 data, never as code: adding a server is a settings action, not a build (ADR-023). One `SshBackend`
 (unit 5.3) serves any number of these rows.
 
-## Table: `server_profiles` (schema v19, host facts v23)
+## Table: `server_profiles` (schema v19, host facts v23, retry switch v29)
 
-v18 creates the table, v19 adds `slot_count` and `availability_window`, and v23 adds the three
-host-fact columns (all in `db.rs`, each ALTER guarded by `column_exists`). Every column is a discrete
+v18 creates the table, v19 adds `slot_count` and `availability_window`, v23 adds the three
+host-fact columns and v29 adds `auto_retry_lost` (all in `db.rs`, each ALTER guarded by `column_exists`). Every column is a discrete
 typed column; nothing is stored as a JSON blob.
 
 | Column | Type | Meaning |
@@ -36,6 +36,7 @@ typed column; nothing is stored as a JSON blob.
 | `mem_total_kib` | INTEGER? | v23. `MemTotal` of the server's `/proc/meminfo` at the last full pass, in **KiB** (the file's `kB`, measured to be KiB — [orca/memory.md](../orca/memory.md)). `NULL` when the read failed or the profile was never tested since v23. |
 | `disk_avail_bytes` | INTEGER? | v23. Free bytes on the root's filesystem at the last full pass (`df --output=avail,target -B1 <root>`, df's `Avail`). `NULL` when the read failed. |
 | `host_facts_at` | TEXT? | v23. When the facts were read (UTC, laptop clock); set when at least one of the two was read, else `NULL`. |
+| `auto_retry_lost` | INTEGER | v29 (ADR-024 o29). `NOT NULL DEFAULT 1 CHECK (auto_retry_lost IN (0,1))`: whether a job of this profile lost to a server restart is retried once automatically, as a new job (`poller::retry`). **Not a target field**: changing it keeps the verification stamp. Existing rows read 1. |
 
 `ServerProfile::COLUMNS` and `from_row` (`models/server_profile.rs`) mirror the table one-to-one and
 drive every `SELECT`.
@@ -85,11 +86,12 @@ Each Tauri command locks the shared connection and calls a `*_conn(&Connection, 
 logic is testable without Tauri. Every command returns `Result<T, AppError>`.
 
 - `create_server_profile(name, host, remote_orca_path, remote_scratch_dir, core_mask?,
-  availability_window?)` validates and inserts. `slot_count` takes its default of 1, and the
+  availability_window?, auto_retry_lost?)` validates and inserts (`auto_retry_lost` absent → on). `slot_count` takes its default of 1, and the
   verified_* columns stay `NULL`.
 - `list_server_profiles()` returns all profiles, newest first.
 - `update_server_profile(id, name, host, remote_orca_path, remote_scratch_dir, core_mask?,
-  availability_window?)` validates, then writes in one transaction. If the **value** of any
+  availability_window?, auto_retry_lost?)` validates, then writes in one transaction
+  (`auto_retry_lost` absent → kept; any change of it keeps the stamp, as a rename does). If the **value** of any
   `ProfileTarget` field differs from the stored one, `verified_at` **and** the three verified facts
   are set to `NULL` together (n item 5). A rename, a window edit, or a save that rewrites a field
   with its current value keeps the stamp. `slot_count` is not editable; it is carried over. A change
@@ -276,11 +278,15 @@ check in a fixed order (`orca`, `cores`, `core_mask` only when a mask is set, `k
 ## Settings → Servers (`src/servers/`)
 
 `ServersSection` is a card in the Settings screen.
-- **List:** name, host, ORCA path, root, mask, slots (always 1) and window. The **headline** is the
+- **List:** name, host, ORCA path, root, mask, slots (always 1), window, and " · no automatic retry"
+  when the switch is off. The **headline** is the
   run-target status from Rust: "Run target", or "Not a run target: <Rust's reason>". It never reads
   "verified", because a verified profile without a mask is still not a run target. A second line
   says "Connection test passed <verified_at> UTC" with the recorded facts, or "Not verified".
-- **Add / Edit form:** name, host alias, ORCA path, root, core mask, window. An empty optional field
+- **Add / Edit form:** name, host alias, ORCA path, root, core mask, window, and the **Automatic
+  retry** checkbox (`auto_retry_lost`, on for a new profile) with "Retry once, as a new job, a job lost
+  because the server restarted." — saved with the other fields as `autoRetryLost`; every other field
+  is re-sent as it was, so the stamp is kept (Rust's value compare). An empty optional field
   is sent as `null`. Slots are shown fixed at 1. Rust's validation error is shown inside the form as
   returned, and the form stays open. When editing, a note says that changing a target field clears
   the verification.

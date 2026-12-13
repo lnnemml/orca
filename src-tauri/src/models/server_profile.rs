@@ -71,6 +71,9 @@ pub struct ServerProfile {
     pub disk_avail_bytes: Option<u64>,
     /// When the host facts were read (UTC, laptop clock); set when at least one of them was.
     pub host_facts_at: Option<String>,
+    /// Whether a job of this profile lost to a server restart is retried once automatically (schema
+    /// v29, ADR-024 o29; default on). **Not a target field**: changing it keeps the verification stamp.
+    pub auto_retry_lost: bool,
 }
 
 impl ServerProfile {
@@ -78,7 +81,7 @@ impl ServerProfile {
     /// here is the contract [`ServerProfile::from_row`] relies on.
     pub const COLUMNS: &'static str = "id, name, host, remote_orca_path, remote_scratch_dir, \
          core_mask, orca_version, openmpi_version, core_count, verified_at, created_at, \
-         slot_count, availability_window, mem_total_kib, disk_avail_bytes, host_facts_at";
+         slot_count, availability_window, mem_total_kib, disk_avail_bytes, host_facts_at, auto_retry_lost";
 
     /// Build a [`ServerProfile`] from a row selected in [`ServerProfile::COLUMNS`] order.
     pub fn from_row(row: &Row) -> rusqlite::Result<ServerProfile> {
@@ -99,6 +102,7 @@ impl ServerProfile {
             mem_total_kib: row.get(13)?,
             disk_avail_bytes: row.get(14)?,
             host_facts_at: row.get(15)?,
+            auto_retry_lost: row.get(16)?,
         })
     }
 
@@ -382,6 +386,7 @@ mod tests {
             mem_total_kib: None,
             disk_avail_bytes: None,
             host_facts_at: None,
+            auto_retry_lost: true,
         }
     }
 

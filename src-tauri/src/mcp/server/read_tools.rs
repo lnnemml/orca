@@ -114,6 +114,7 @@ pub(super) const GET_JOB: &str = concat!(
     lineage_meaning!("source_ref is given in full."),
     "run_started_at_utc / run_ended_at_utc / run_s are the job's real run, both ends on the clock named by ",
     "run_clock (laptop or server); never subtract them from any other time. ",
+    "retry_of / retried_as: automatic-retry links, else null. ",
     "Header rebuilt from the parsed input: values outside the display allowlist are not shown, ",
     "geometry only as markers, never the coordinate block. Coordinate-like text is withheld (withheld_fields). ",
     recovery_sentence!()

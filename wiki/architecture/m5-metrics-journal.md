@@ -57,7 +57,7 @@ header grammar, A2 below), and SOLVATOR clusters (no SOLVATOR source, A1/B3).
 
 | outcome | jobs | note |
 |---|---:|---|
-| `lost` | 1 | `9d9f775b…`, uni restarted mid-run; resubmitted by hand (no automatic retry, A8) |
+| `lost` | 1 | `9d9f775b…`, uni restarted mid-run; resubmitted by hand (no automatic retry then; since ADR-024 o29, A8, a job lost to a server restart is retried once automatically as a new job) |
 | `failed` | 1 | an ORCA failure |
 | `cancelled` | 1 | |
 
@@ -85,7 +85,9 @@ The research orchestrator's scripts outside the app:
 - **Compute cost** from `mcp_audit` and the jobs' times. Note that `started_at_utc` is null for jobs
   finished while the app was down, and `completed_at` is the collect time — those are the app's own
   events, not the run. The real run is `get_job`'s `run_started_at_utc` / `run_ended_at_utc` / `run_s`
-  (both ends on the clock `run_clock` names) and `list_jobs`' `run_s` (ADR-024 o28, A10).
+  (both ends on the clock `run_clock` names) and `list_jobs`' `run_s` (ADR-024 o28, A10). Experiment
+  metrics from `mcp_audit` filter `tool NOT LIKE 'app:%'`: since ADR-024 o29 (A8) the app writes its own
+  rows there (`app:auto_retry`, an automatic retry of a lost job — no grant, not an agent's call).
 - **False acceptances** — Anton's to mark at the chemistry gate. Known candidates from the research notes:
   the missed MeO–S bond in the TS C–O/H·K⁺ (found by a script, not by the app), and the wrong-source
   job above.

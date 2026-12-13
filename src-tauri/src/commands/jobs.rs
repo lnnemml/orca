@@ -361,6 +361,12 @@ pub struct ReoptAggregate {
 /// re-weights (reusing `boltzmannWeights`). Element-list post-condition: each child's
 /// `* xyz` composition is compared to the source ensemble job's and a mismatch is
 /// flagged (`element_mismatch`), never silently ranked across.
+///
+/// **A `lost` child that was retried automatically is superseded by its retry** (ADR-024 o29, Fork
+/// B): the retry copies the ensemble linkage, and the lost child is left out here, so every count
+/// (`children`, `freq_requested_count`, `mode_inconsistent`, the TS side's provisional) sees one row
+/// per conformer and waits for the retry instead of counting the conformer failed. A deleted retry
+/// makes the lost child reappear (as failed), which is correct.
 fn read_conformer_reoptimization_conn(
     conn: &Connection,
     source_job_id: &str,
@@ -375,6 +381,7 @@ fn read_conformer_reoptimization_conn(
                 r.final_energy_eh, r.free_energy_g_eh, r.imaginary_count \
          FROM jobs j LEFT JOIN results r ON r.job_id = j.id \
          WHERE j.source_ensemble_job_id = ?1 \
+           AND NOT (j.status = 'lost' AND EXISTS (SELECT 1 FROM jobs rt WHERE rt.retry_of_job_id = j.id)) \
          ORDER BY j.source_conformer_index",
     )?;
     let rows = stmt.query_map(params![source_job_id], |r| {
@@ -426,6 +433,44 @@ fn read_conformer_reoptimization_conn(
         freq_requested_count,
         mode_inconsistent: any_freq && any_no_freq,
     })
+}
+
+/// One partner of an automatic-retry link (ADR-024 o29): the job's id and title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetryPartner {
+    pub id: String,
+    pub title: String,
+}
+
+/// A job's automatic-retry links (ADR-024 o29 items 7–8), each `None` unless its job exists now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetryLinks {
+    /// The job this one automatically retries — `jobs.retry_of_job_id`, **while that job exists** (the
+    /// column has no FK, so a deleted original leaves a stale id that is never linked).
+    pub retry_of: Option<RetryPartner>,
+    /// The automatic retry of this job: the row whose `retry_of_job_id` names it (one probe on the
+    /// `jobs_one_retry` index).
+    pub retried_as: Option<RetryPartner>,
+}
+
+/// The retry links of job `id` ([`RetryLinks`]); [`AppError::NotFound`] for an unknown job. One read
+/// for the job detail (`read_retry_links`) and MCP `get_job` (which serves the ids).
+pub(crate) fn retry_links_conn(conn: &Connection, id: &str) -> Result<RetryLinks, AppError> {
+    let retry_of_id: Option<String> = conn
+        .query_row("SELECT retry_of_job_id FROM jobs WHERE id = ?1", params![id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
+    let partner = |sql: &str, key: &str| -> Result<Option<RetryPartner>, AppError> {
+        Ok(conn
+            .query_row(sql, params![key], |r| Ok(RetryPartner { id: r.get(0)?, title: r.get(1)? }))
+            .optional()?)
+    };
+    let retry_of = match &retry_of_id {
+        None => None,
+        Some(of) => partner("SELECT id, title FROM jobs WHERE id = ?1", of)?,
+    };
+    let retried_as = partner("SELECT id, title FROM jobs WHERE retry_of_job_id = ?1", id)?;
+    Ok(RetryLinks { retry_of, retried_as })
 }
 
 /// All jobs, newest first.
@@ -811,6 +856,14 @@ pub fn create_neb_job(
         &reactant_job_id,
         &product_job_id,
     )
+}
+
+/// A job's automatic-retry links for its detail (ADR-024 o29 item 8): the original it retries and its
+/// retry, each only while that job exists ([`retry_links_conn`]).
+#[tauri::command]
+pub fn read_retry_links(db: State<'_, DbState>, id: String) -> Result<RetryLinks, AppError> {
+    let conn = db.lock()?;
+    retry_links_conn(&conn, &id)
 }
 
 /// Read a GOAT job's DFT re-opt fan-out for the D2b aggregate view: the derived set
@@ -1868,6 +1921,80 @@ mod tests {
         assert_eq!(child.pathway_id.as_deref(), Some("pw1"), "pathway attach preserved");
         assert_eq!(child.group_id.as_deref(), Some("g1"), "group inherited independently");
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ADR-024 o29 item 8: the detail's retry links name each partner (id and title) only while it
+    /// exists — a deleted original or retry is `None`, never its stale id — and an unknown job is
+    /// `NotFound`. NEGATIVE CONTROL (`ctl:links_gone`): read `retry_of` from the stored id without the
+    /// existence probe → the deleted original is still linked → red.
+    #[test]
+    fn retry_links_name_each_partner_while_it_exists() {
+        let (conn, dir) = test_db();
+        let lost = create_job_conn(&conn, "water", "! SP", None, None).unwrap();
+        let retry = create_job_conn(&conn, "water (retry)", "! SP", None, None).unwrap();
+        conn.execute("UPDATE jobs SET status = 'lost' WHERE id = ?1", params![lost.id]).unwrap();
+        conn.execute("UPDATE jobs SET retry_of_job_id = ?1, auto_retry = 1 WHERE id = ?2", params![lost.id, retry.id]).unwrap();
+        let p = |j: &Job| Some(RetryPartner { id: j.id.clone(), title: j.title.clone() });
+        assert_eq!(retry_links_conn(&conn, &lost.id).unwrap(), RetryLinks { retry_of: None, retried_as: p(&retry) });
+        assert_eq!(retry_links_conn(&conn, &retry.id).unwrap(), RetryLinks { retry_of: p(&lost), retried_as: None });
+        delete_job_conn(&conn, &lost.id).unwrap();
+        assert_eq!(
+            retry_links_conn(&conn, &retry.id).unwrap(),
+            RetryLinks { retry_of: None, retried_as: None },
+            "[ctl:links_gone] a deleted original is not linked"
+        );
+        assert!(matches!(retry_links_conn(&conn, "nope"), Err(AppError::NotFound(_))));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ADR-024 o29 Fork B: a `lost` re-opt child that was retried automatically is superseded by its
+    /// retry (which copies the ensemble linkage), so the aggregate holds one row per conformer and the
+    /// retry stands for it; delete the retry and the lost child reappears (as failed, which is
+    /// correct). A `lost` child with no retry stays. NEGATIVE CONTROL (`ctl:reopt_superseded`): drop the
+    /// `AND NOT (j.status = 'lost' AND EXISTS …)` filter → conformer 1 counted twice → red.
+    #[test]
+    fn a_retried_lost_reopt_child_is_superseded_by_its_retry() {
+        let (conn, dir) = test_db();
+        let xyz = "! XTB GOAT\n* xyz 0 1\nC 0 0 0\nC 1 0 0\nH 2 0 0\n*\n";
+        let child_input = "! r2SCAN-3c Opt Freq\n* xyz 0 1\nC 0 0 0\nC 1 0 0\nH 2 0 0\n*\n";
+        let source = create_job_conn(&conn, "goat", xyz, None, None).unwrap();
+        let child0 = create_reopt_job_conn(&conn, "re-opt #0", child_input, &source.id, 0).unwrap();
+        let child1 = create_reopt_job_conn(&conn, "re-opt #1", child_input, &source.id, 1).unwrap();
+        let child2 = create_reopt_job_conn(&conn, "re-opt #2", child_input, &source.id, 2).unwrap();
+        conn.execute("UPDATE jobs SET status = 'lost' WHERE id IN (?1, ?2)", params![child1.id, child2.id]).unwrap();
+        let retry = create_reopt_job_conn(&conn, "re-opt #1 (retry)", child_input, &source.id, 1).unwrap();
+        conn.execute("UPDATE jobs SET retry_of_job_id = ?1, auto_retry = 1, status = 'queued' WHERE id = ?2", params![child1.id, retry.id])
+            .unwrap();
+
+        let rows = |conn: &Connection| -> Vec<(i64, String, String)> {
+            read_conformer_reoptimization_conn(conn, &source.id)
+                .unwrap()
+                .children
+                .into_iter()
+                .map(|c| (c.source_conformer_index, c.job_id, c.status))
+                .collect()
+        };
+        assert_eq!(
+            rows(&conn),
+            vec![
+                (0, child0.id.clone(), "draft".to_string()),
+                (1, retry.id.clone(), "queued".to_string()),
+                (2, child2.id.clone(), "lost".to_string()),
+            ],
+            "[ctl:reopt_superseded] one row per conformer: the retry stands for conformer 1, an unretried lost child stays"
+        );
+        let agg = read_conformer_reoptimization_conn(&conn, &source.id).unwrap();
+        assert_eq!(agg.freq_requested_count, 3, "every count sees one row per conformer");
+
+        // The retry ends (a terminal job can be deleted) and the user deletes it.
+        conn.execute("UPDATE jobs SET status = 'failed' WHERE id = ?1", params![retry.id]).unwrap();
+        delete_job_conn(&conn, &retry.id).unwrap();
+        assert_eq!(
+            rows(&conn).into_iter().map(|(i, id, status)| (i, id == child1.id, status)).collect::<Vec<_>>()[1],
+            (1, true, "lost".to_string()),
+            "a deleted retry makes the lost child reappear"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

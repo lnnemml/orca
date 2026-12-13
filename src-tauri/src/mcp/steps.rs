@@ -11,8 +11,10 @@
 //! are compiled for tests only (`#[cfg(test)]`, where M1b's step tests pin the shared bodies): no
 //! app code can charge or refund a job without its audit row.
 //!
-//! **Who writes `origin = 'mcp'`.** Only [`decide_conn`] (`create_job`'s step A: a PROPOSED or a
-//! charged job) and the test-only `charge_and_insert_conn`. Each inserts through the app's own job
+//! **Who writes `origin = 'mcp'`.** [`decide_conn`] (`create_job`'s step A: a PROPOSED or a charged
+//! job), the test-only `charge_and_insert_conn`, and — a second app writer since ADR-024 o29 — an
+//! automatic retry's copy of its lost original (`poller::retry::create_retry_conn`: `origin` and
+//! `mcp_target` copied, never a grant, `mcp_state` or reasons). Each inserts through the app's own job
 //! insert (`create_job_with_source_conn`; the test-only one through `create_job_conn`), so an MCP job
 //! mints its index map like any job, then stamps the MCP columns in the same transaction.
 //!
@@ -21,11 +23,12 @@
 //! the assembly's re-parse is the check). A source deleted since the resolve keeps the ref with a
 //! NULL `source_job_id` (§5).
 //!
-//! **The stored target** (schema v25; ADR-027 M4c amendment, item 2). The same two writers, and
-//! nothing else, store `jobs.mcp_target` ([`stamp_mcp_target`]): the `target_text` of the very
+//! **The stored target** (schema v25; ADR-027 M4c amendment, item 2). The same two writers store
+//! `jobs.mcp_target` ([`stamp_mcp_target`]): the `target_text` of the very
 //! [`Target`] value the caller fitted `%maxcore` for, in the statement that makes the row Claude's,
 //! inside step A's `BEGIN IMMEDIATE`. A REFUSED call inserts no job and stores nothing; step C's
-//! refund and the reconciliation never touch the column. [`refuse_off_target_conn`] is
+//! refund and the reconciliation never touch the column. An automatic retry copies its original's
+//! value unchanged (ADR-024 o29 item 5), so it runs where Claude assembled the original. [`refuse_off_target_conn`] is
 //! `submit_job`'s guard on it: an MCP draft runs where Claude assembled it, or not at all.
 //!
 //! **The step-B window.** From step A's commit to step C's, the row holds `mcp_state =

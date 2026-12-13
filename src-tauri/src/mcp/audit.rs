@@ -15,6 +15,13 @@
 //! - the organization writes' rows (B7 amendment, items 7 and 8; [`super::organize`]), each in the
 //!   change's transaction: one per moved job (`move_jobs`, F4), one per rename or re-parent, and one
 //!   `refused` row per policy refusal (a project renamed or moved, a move across projects).
+//! - **the app's own rows** (`tool` starting `app:`, never an MCP call; no grant, `disposition`
+//!   NULL): an automatic retry of a job lost to a server restart (ADR-024 o29 item 6,
+//!   `poller::retry`, `tool = 'app:auto_retry'`, `job_id` = the retry) writes a pre-row in the Lost
+//!   transaction that creates it — `[{"row":"auto_retry","message":"retry of <id>: the server restarted
+//!   since the job started"}]` — and an outcome row after its submit in step C's encoding below
+//!   (`state`, then `step_b` with the attempt's outcome and its memory and `%pal` notices). No MCP tool
+//!   reads them; Settings → MCP shows them; experiment metrics filter `tool NOT LIKE 'app:%'`.
 //!
 //! A call that ends before classification (for the M3b tools, before the pre-check or the insert) is
 //! not a disposition and has no row: a busy refusal, "MCP is shutting down", an argument error (an
@@ -22,7 +29,7 @@
 //! preflight.
 //!
 //! **The columns.** `tool` (`create_job`, `cancel_job`, `create_group`, `move_jobs`, `rename_group`,
-//! `move_group`), `args` (the call's bounded argument text, a JSON object;
+//! `move_group`, and the app's `app:auto_retry`), `args` (the call's bounded argument text, a JSON object;
 //! the v24 CHECK caps it at [`MCP_AUDIT_ARGS_MAX_CHARS`] characters), `disposition` (`refused`,
 //! `proposed`, `submitted`, or NULL for an outcome that is not a disposition), `reasons` (a JSON array
 //! of [`McpReason`], at most [`AUDIT_REASONS_MAX`] of them), `job_id`, `grant_id`.

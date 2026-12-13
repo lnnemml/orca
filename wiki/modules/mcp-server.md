@@ -576,7 +576,15 @@ above), PROPOSED or SUBMITTED: a proposed draft runs on that target or not at al
 - `create_group`'s row — inside the transaction that inserts the group;
 - the organization writes' rows (B7 amendment, items 7 and 8) — inside the change's transaction: one
   row per moved job (`move_jobs`, F4), one per rename or re-parent, and one `refused` row for a policy
-  refusal (a project renamed or moved, a move across projects).
+  refusal (a project renamed or moved, a move across projects);
+- **the app's own rows** (`tool` starting `app:`, never an MCP call): an automatic retry of a job lost
+  to a server restart (ADR-024 o29 item 6; `poller::retry`, `tool = 'app:auto_retry'`, no grant,
+  `disposition` NULL, `job_id` = the retry) writes a pre-row in the Lost transaction that creates it —
+  `[{"row":"auto_retry","message":"retry of <id>: the server restarted since the job started"}]`, `args`
+  `{"retry_of","profile_id"}` — and an outcome row after its submit in step C's encoding (`state`, then
+  `step_b`: the attempt's outcome with its memory and `%pal` notices). No MCP tool reads `mcp_audit`;
+  Settings → MCP lists these rows like any other; experiment metrics filter `tool NOT LIKE 'app:%'`
+  (`architecture/m5-metrics-journal.md`).
 
 A call that ends before classification (or, for the M3b tools, before the pre-check or the insert) has
 no row: a busy refusal, "MCP is shutting down", an argument error, an unknown group, job or parent,
@@ -1489,6 +1497,18 @@ start to exit on one clock. The keys are always served. Both descriptions say it
 server); never subtract them from any other time.", `LIST_JOBS` "run_s: the real run time in seconds
 (start to exit on one clock)." (`the_job_descriptions_say_what_the_run_times_are`, `the_job_tools_serve_the_run_times`,
 and the `_s` suffix in `job_tool_numbers_carry_their_units`).
+
+**The automatic-retry links** (ADR-024 o29 item 7). `get_job` serves `retry_of` — the id of the job
+this one automatically retries, while that job exists — and `retried_as` — the id of its automatic
+retry, one probe on the `jobs_one_retry` index — both read by `commands::jobs::retry_links_conn` (the
+job detail's `read_retry_links` reads the same, with titles); each null otherwise, and null for a link whose job is
+gone (`jobs.retry_of_job_id` has no FK). The keys are always served. `GET_JOB` says "retry_of /
+retried_as: automatic-retry links, else null." (57 bytes with its trailing space; the description is
+1,089 bytes under its 1,100 cap, pinned by `get_job_describes_the_retry_links`). `list_jobs` is not
+extended (its page margin is 94 B): a retry is its own row there. `wait_for_jobs` is unchanged — it
+reports the `lost` change, and that job's `get_job` already carries `retried_as` (the retry is created
+in the Lost write's transaction), so an agent never sees a window to resubmit by hand. Tests:
+`get_job_links_a_lost_job_and_its_automatic_retry`, `the_largest_get_job_with_retry_links_fits_under_the_cap`.
 
 **The two target fields** (both job tools; ADR-027 M4c amendment, item 5). `requested_target` is the
 stored `jobs.mcp_target`: where Claude asked the job to run, `local` or a profile id; null for a job

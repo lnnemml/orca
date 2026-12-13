@@ -497,7 +497,8 @@ mod tests {
                  remote_host TEXT, remote_job_dir TEXT, remote_socket TEXT, cancel_requested_at TEXT, cancel_sent_at TEXT,
                  submit_pending_since TEXT, origin TEXT NOT NULL DEFAULT 'user', mcp_reasons TEXT, grant_id TEXT,
                  mcp_state TEXT, mcp_target TEXT, source_ref TEXT, source_job_id TEXT, source_note TEXT,
-                 run_started_at TEXT, run_ended_at TEXT, run_clock TEXT);",
+                 run_started_at TEXT, run_ended_at TEXT, run_clock TEXT, retry_of_job_id TEXT,
+                 auto_retry INTEGER NOT NULL DEFAULT 0);",
         )
         .unwrap();
         let (h, d, s) = coords.map_or((None, None, None), |(h, d, s)| (Some(h), Some(d), Some(s)));

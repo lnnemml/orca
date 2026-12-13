@@ -40,6 +40,8 @@ export function makeJob(over: Partial<Job> = {}): Job {
     run_started_at: null,
     run_ended_at: null,
     run_clock: null,
+    retry_of_job_id: null,
+    auto_retry: false,
     ...over,
   };
 }
@@ -117,6 +119,7 @@ export const FANOUT_PROFILES: ServerProfile[] = [
     mem_total_kib: 65795232,
     disk_avail_bytes: 78360924160,
     host_facts_at: "2026-11-26 09:00:00",
+    auto_retry_lost: true,
     run_target: { is_run_target: true, reason: null },
   },
   {
@@ -136,6 +139,7 @@ export const FANOUT_PROFILES: ServerProfile[] = [
     mem_total_kib: null,
     disk_avail_bytes: null,
     host_facts_at: null,
+    auto_retry_lost: true,
     run_target: { is_run_target: false, reason: "the profile has no core mask" },
   },
 ];

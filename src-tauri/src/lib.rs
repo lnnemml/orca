@@ -159,6 +159,7 @@ pub fn run() {
             commands::jobs::create_optts_job,
             commands::jobs::create_neb_job,
             commands::jobs::read_conformer_reoptimization,
+            commands::jobs::read_retry_links,
             lineage::chain::get_source_chain,
             lineage::chain::list_derived_jobs,
             commands::jobs::list_jobs,

@@ -311,6 +311,9 @@ shows the draft as it was left.
       Refresh meanwhile stays closed) fetches the whole
       text with `mcp_audit_row`, an unclipped row makes no call. Unreadable reasons show as "reasons
       unreadable: `<raw>`". "Load older" pages with `next_before_id`; "Refresh" reloads the newest page.
+      The disposition column (`dispositionLabel`, `src/mcp/audit.ts`) is Rust's word, or for a row
+      with none "app event" when the app wrote it on its own (`tool` starting `app:` — the automatic
+      retry's `app:auto_retry` rows, ADR-024 o29) and "outcome" otherwise.
     - Tests: `src/mcp/McpSection.panels.test.tsx` (under `TZ=Europe/Kyiv`).
   - **M4a's pure logic** (ADR-027 M4 amendment items 2–5):
     `src/mcp/expiry.ts` (the grant's expiry: presets 1 h / 8 h / 24 h / 7 d from an injected "now", a
@@ -1262,7 +1265,8 @@ default. `JobStatus` includes `cancelling` (a remote job whose cancel reached th
 processes still run, ADR-024 o22.5); it is live everywhere: the pure logic (`isLiveStatus`), the
 status chips (`STATUS_CHIPS`), the status bar's active count (`queueCounts`) and the detail's
 dashboard default. It also includes **`lost`** (ADR-024 o25.1: a remote job that started and stopped
-without an exit code; terminal, no automatic restart): live nowhere (`isLiveStatus` false, not counted
+without an exit code; terminal — one lost to a server restart is retried once automatically as a new
+job, ADR-024 o29, shown by the job detail's retry card): live nowhere (`isLiveStatus` false, not counted
 by `queueCounts`), a chip of its own, a failed child for the re-opt comparison (`reopt-aggregate`:
 "job failed (lost on the server)"), no success for the ensemble (`isTerminalSuccessStatus`), and not
 among `ConnectivityPanel`'s terminal states (its children are local, so never `lost`; a comment
@@ -1537,6 +1541,19 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
   whether it has a ref — a refreshed row does not re-read; no polling). A **failed read** shows an error
   banner ("Не вдалося прочитати джерело: …" / "…похідні задачі: …", a reply that is not a list included),
   never an empty chain or list.
+- **The automatic-retry card** (`jobs/AutoRetryCard.tsx`, pure helpers in `jobs/auto-retry.ts`; ADR-024
+  o29 item 8) — mounted by `JobDetailScreen` under the source card, only for a job that can have retry
+  links (`hasRetryLinks`: a `lost` job, or `auto_retry` / `retry_of_job_id` set). A **lost** job shows its
+  **stored decision line verbatim** (`splitDecision` takes the last line of `error_message` when it opens
+  with "Retried automatically as " or "Not retried automatically: " — never re-derived), and the error
+  banner (`data-testid="job-error"`) shows the rest of the message; while its retry exists, "— open
+  <title>" links it (`onOpenJob`); a line that says "Retried" whose retry is gone adds "(the retry was
+  deleted)" instead of a link. An **automatic retry** shows "Automatic retry of <title>", the title a link
+  to the original while it exists, else "a job that no longer exists" with no link (the stored
+  `retry_of_job_id` has no FK and is never linked by itself). Both partners come from one read per job
+  open, `read_retry_links` (`RetryLinks { retry_of, retried_as }`, each `{ id, title }` or null); a failed
+  read, or a reply that is not that object, shows an error line. Tests: `jobs/auto-retry.test.ts`,
+  `jobs/AutoRetryCard.test.tsx`, `screens/JobDetailScreen.autoretry.test.tsx`.
 - **`resolveSourceTarget(options, backendId)`** (`remote.ts`, beside `resolveRunTarget`) — the
   preselect: the source job's `backend_id` while it is among `runTargetOptions` **and** enabled; else
   Local (`null`). A NULL `backend_id` (a local source, a deleted profile) is Local.

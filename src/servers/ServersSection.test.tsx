@@ -218,6 +218,7 @@ describe("ServersSection", () => {
       remoteScratchDir: "/home/anton/.orcastudio",
       coreMask: null,
       availabilityWindow: null,
+      autoRetryLost: true,
     });
   });
 
@@ -243,6 +244,47 @@ describe("ServersSection", () => {
       expect.objectContaining({ id: "p1", host: "uni2", coreMask: "0-3" }),
     );
     expect(row().getByTestId("run-target").textContent).toContain("Not a run target");
+  });
+
+  // ADR-024 o29 item 8: the automatic-retry switch is saved through the profile update with every other
+  // field as it was, and the stored verification is shown unchanged (Rust keeps the stamp for a
+  // non-target change; `the_auto_retry_switch_defaults_on_and_keeps_the_stamp`). NEGATIVE CONTROL
+  // (`ctl:switch_sent`): drop `autoRetryLost` from the saved fields → red.
+  it("the automatic-retry switch saves through the update and keeps the verification shown", async () => {
+    let profiles: ServerProfile[] = [VERIFIED_PROFILE];
+    commands({
+      list_server_profiles: () => profiles,
+      update_server_profile: (args) => {
+        // As Rust does: a non-target change keeps the stamp.
+        profiles = [{ ...VERIFIED_PROFILE, auto_retry_lost: args?.autoRetryLost === true }];
+        return profiles[0];
+      },
+    });
+    render(<ServersSection />);
+    await screen.findByTestId("server-p1");
+    const before = row().getByTestId("verification").textContent;
+    expect(row().queryByText(/no automatic retry/)).toBeNull();
+    fireEvent.click(row().getByRole("button", { name: "Edit" }));
+    const form = within(screen.getByTestId("server-form"));
+    expect(form.getByText("Retry once, as a new job, a job lost because the server restarted.")).toBeTruthy();
+    const box = form.getByTestId("server-autoRetryLost") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    fireEvent.click(form.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByTestId("server-form")).toBeNull());
+    expect(invokeMock).toHaveBeenCalledWith("update_server_profile", {
+      id: "p1",
+      name: "uni",
+      host: "uni",
+      remoteOrcaPath: "/opt/orca/orca",
+      remoteScratchDir: "/home/anton/.orcastudio",
+      coreMask: "0-3",
+      availabilityWindow: null,
+      autoRetryLost: false,
+    });
+    expect(row().getByTestId("verification").textContent).toBe(before);
+    expect(row().getByTestId("run-target").textContent).toContain("Run target");
+    expect(row().getByText(/no automatic retry/)).toBeTruthy();
   });
 
   it("delete asks for confirmation, then deletes", async () => {

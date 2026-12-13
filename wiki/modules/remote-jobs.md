@@ -66,8 +66,10 @@ preserved mtime, both server-clock, in `run_started_at` / `run_ended_at` with `r
 A `lost` job, or one cancelled while ORCA ran, has the start alone; one cancelled before `.started`
 (classifier row 4 `Cancelled{started:false}`) has no pair. `started_at` and `completed_at` stay the
 app's own observations on the laptop's clock (Decision j); nothing is written while the job runs. It has no CHECK and no schema version: the status column is
-unconstrained, and the v21/v22 CHECKs already refuse the pending columns on it. Nothing restarts a
-`lost` job automatically; the user starts a new one (restart-from-last-geometry stays Decision e's).
+unconstrained, and the v21/v22 CHECKs already refuse the pending columns on it. A job lost to a
+**server restart** is retried **once automatically, as a new job** with the same upload set (ADR-024
+o29; the section below); every other `lost` job is the user's to start again, and
+restart-from-last-geometry stays Decision e's.
 `submit::remote_job_dir(root, job_id)` builds the dir and checks it with `is_valid_path`; the job id
 must be one component.
 
@@ -810,6 +812,95 @@ Serialized (serde `tag = "outcome"` / `"reason"`) as `{ "outcome": "cancelling",
 "indeterminate", "why": "…" }`; `src/types.ts` mirrors all five (`lost` with `orphans` and
 `stale_boot`, `indeterminate` with `why`). `Cancelling` and `Lost` are also `JobStatus` values (above).
 
+## One automatic retry of a job lost to a server restart (ADR-024 o29, unit A8)
+
+`poller/retry.rs`. A remote job whose `.started` names a boot that is no longer the server's —
+`Evidence::Lost { stale_boot: true }`: the server restarted since the job started — is retried
+**once**, as a **new job** (new id, new job dir, rule #3) with the **same upload set**, on the same run
+target. The lost row stays `lost`, with its evidence.
+
+- **Where.** Inside `finalise_evidence`'s single transaction, after the `live_row` check and the Lost
+  write (`retry::decide_in_tx`) — both callers: the evidence fetch and the third failed fetch's
+  terminal write. No poller step revisits a terminal row, so the decision is never deferred. Every
+  `lost` write runs it, so a `lost` row never shows without its decision.
+- **The decision is pure**, `should_retry(&Facts) -> Retry { expected } | NoRetry(reason)`, over a
+  snapshot read in that transaction. Refusals, first match wins, each stored as "Not retried
+  automatically: <reason>.": the server did not restart (`stale_boot: false`); the job is itself an
+  automatic retry (`auto_retry = 1`); it was already retried once; you cancelled it (a cancel recorded
+  during the fetch — the same transaction's `cancel_requested_at`); its server profile is gone; the
+  profile's `auto_retry_lost` is off; `run_target` refuses the profile; the job's files are not on this
+  computer (no local dir, or a needed file missing or unreadable); the server profile changed since
+  the job was submitted (Fork A: `align_remote_pal` over the copied input with the profile's current
+  mask, plus the aux files, compared by sha256 **by name only** with the same-named files in the lost
+  job's local dir — `output.out`, markers and `.tsp-out/` are ignored); Claude's grant was revoked
+  (Fork C: an `origin='mcp'` job; an expired grant or a NULL `grant_id` does not stop it). An input
+  whose upload cannot be derived again at all, and a retry row that could not be written (below),
+  have their own reasons. A mask moved to the same CPU count, or an ORCA-path change after
+  re-verification, is not detected (o25.4's limitation too).
+- **The retry row** (`create_retry_conn`): a `draft` through the one job insert
+  (`create_job_with_source_conn` — the index map minted, the lineage stamp copied in the INSERT), title
+  `<title> (retry)`, `input_content`, `scene_json`/`scene_log_json`; then one UPDATE in the same
+  transaction copies `aux_files_json` (a NEB job's `product.xyz`), `backend_id`, `group_id`,
+  `pathway_id`, the ensemble linkage (Fork B), `origin` and `mcp_target`, and sets `retry_of_job_id`
+  and `auto_retry = 1`. `grant_id`, `mcp_state`, `mcp_reasons` stay NULL: the retry charges no grant
+  and is not counted in `max_in_flight`. **Post-condition (rule #9):** the retry's `input_content`
+  and `aux_files_json`, read back, hash equal to the lost row's. The row, its check and the audit
+  pre-row run under a **savepoint**: a failed copy is rolled back alone and becomes the reason ("the
+  retry could not be created (…)"), so the Lost write still commits — rolling the whole transaction
+  back would leave the job live and re-fetch its evidence on every period.
+- **Crash windows.** The decision, the draft and the pre-row commit with the Lost write or not at
+  all: a crash before the commit leaves the job live (the next step decides again); a crash after it
+  leaves a visible `draft` retry the user may run.
+- **The decision line** appended to the lost row's `error_message` (after a newline): "Retried
+  automatically as <title> (the server restarted since the job started)." or "Not retried
+  automatically: <reason>.". It is always **one line** (`decision_line` replaces every line-break
+  character with a space): the job detail reads it as the message's last line, so a title holding a
+  newline can never forge a refusal or hide the line.
+- **The submit** (`Poller::submit_retry`), after the commit, on the step's thread, **after the drain
+  and the lost row's `job:status`** (so that emit never waits for an upload): first the new draft's
+  own `job:status` (`draft`) — the job list re-reads on it, so a draft whose submit is refused or
+  interrupted appears without a reload — then `in_flight.try_acquire`
+  of the retry — held through the attempt, so the next tick cannot label the fresh job "not on the
+  server" mid-upload and a Retry or Cancel cannot race it; a held guard attempts nothing and leaves the
+  draft — then `announcing_change` → `attempt_with_contact` → `ssh_backend::submit_remote_expecting`,
+  MCP step B's shape over the first-submit path: every server gate unchanged. Outcomes are those of any
+  first submit: enqueued; slot busy → **pending** (o23.1 amended: a pending submit also exists after
+  the server answered a submit the poller started for an automatic retry); a transport failure →
+  "not on the server" with the manual Retry; a refusal → its text. Nothing in it fails the lost job's
+  step.
+- **The upload-set post-condition at the persist** (`persist_submit` with `expected`, inside its
+  transaction, before its UPDATE): the retry's derived upload set — as `write_local_dir`/`submit_args`
+  list and hash it — must equal the expected `(name, sha256)` list exactly (`UploadSet::check`). A
+  mismatch (the mask changed between the decision and the submit) drops the transaction — the retry
+  really stays a `draft`, no coordinates, no ssh — and a separate write sets its `error_message`:
+  "Not submitted: the retry's upload set is not the lost job's (missing […], extra […], differing
+  […]); the automatic retry stays a draft.". Known residual: the local dir `<data_dir>/jobs/<retry
+  id>/` that `write_local_dir` wrote before the check stays on disk (no row points at it; a later
+  submit of the draft rewrites it).
+- **Audit** (`tool = 'app:auto_retry'`, no grant, `disposition` NULL, `job_id` = the retry): the
+  pre-row in the creation transaction, `[{"row":"auto_retry","message":"retry of <id>: the server
+  restarted since the job started"}]`, `args` `{"retry_of","profile_id"}`; the outcome row after the
+  submit in step C's encoding, `[{"row":"state",…},{"row":"step_b",…}]`, the step-B message being
+  `mcp::step_b::describe` — the outcome, then the memory notice and the `%pal` notice.
+- **The links** (`commands::jobs::retry_links_conn`, `RetryLinks { retry_of, retried_as }`, each
+  `{ id, title }` only while that job exists): the job detail's `read_retry_links` command and MCP
+  `get_job`'s ids read them; the UI is the job detail's retry card (`modules/frontend.md`).
+- **The re-opt aggregate (Fork B).** `read_conformer_reoptimization_conn` leaves out a `lost` child
+  that has a retry (`AND NOT (j.status = 'lost' AND EXISTS (… r.retry_of_job_id = j.id))`): every count
+  sees one row per conformer, the retry standing for it; a deleted retry makes the lost child reappear.
+- **Not changed:** the classifier, `wrapper.sh`, `submit.sh`, `collect.sh`, row 11's re-enqueue, the
+  manual Retry, `Lost` as a terminal state, local jobs (the local reconcile writes `failed`, never
+  `lost`). Run times: the lost job keeps its start-only pair; the retry gets its own.
+
+Tests: `poller::retry::tests` — the pure decision with every refusal and its stored text (each a
+negative control: drop its check → `Retry` → red), Fork C, the copy list and its post-condition, the
+index past the check, the crash windows, the savepoint (a failure before the retry's insert, and one
+after it whose row must be rolled back — `a_retry_that_fails_after_its_insert_is_rolled_back_to_the_savepoint`), the end-to-end step over a fake server (the
+lost emit before the retry's upload and the guard held, both pinned), pending on a busy slot, the
+switch off, a held guard, the persist's upload-set check;
+`remote::backend_e2e_tests::a_stale_boot_job_is_lost_against_the_real_scripts` runs the retry against
+the real `prepare`/`submit.sh` (enqueued, the same bytes at its own job dir).
+
 ## `Lost`, the re-enqueue and the `Indeterminate` count in the poller (ADR-024 o25, unit 5.4b)
 
 Every classifier verdict now has its action in the poller's ordinary status step
@@ -832,6 +923,8 @@ Every classifier verdict now has its action in the poller's ordinary status step
   3rd writes `lost` with "evidence not downloaded: <why>; it stays on the server". A cancel recorded
   during the fetch (after the step's read) is dropped by the terminal write, which NULLs its columns
   and appends "A pending cancel was dropped: the job had already stopped." (`DROPPED_CANCEL_NOTE`).
+  The `lost` write also decides the **automatic retry** in its transaction and appends the decision
+  line (§ One automatic retry of a job lost to a server restart, above).
 - **Row 1 without `.cancelled`** (o25.8) takes the same evidence path and ends `failed`, saying ORCA
   is unlikely to have run and nothing can be swept.
 - **The second never-start** `Failed { WrapperNeverStarted }` (the claim present, o25.5) is

@@ -39,8 +39,10 @@ pub enum JobStatus {
     Cancelled,
     /// Remote only, **terminal** (ADR-024 Decision d, o25.1): the job started on the server and its
     /// wrapper is gone without an `.exit_code` — the server restarted under it, or the wrapper died
-    /// in the same boot (classifier row 8). Its files are fetched as evidence first; nothing is
-    /// restarted automatically (the user starts a new job). Written only by the poller's finalise
+    /// in the same boot (classifier row 8). Its files are fetched as evidence first. A job lost to a
+    /// **server restart** is retried once automatically, as a new job with the same upload set (ADR-024
+    /// o29, `poller::retry`, decided in the Lost write itself); the lost row stays `lost` as evidence,
+    /// and any other `lost` job is the user's to start again. Written only by the poller's finalise
     /// of a remote row; it is live for no predicate.
     Lost,
 }
@@ -211,7 +213,8 @@ pub struct Job {
     /// job (the v22 CHECK); every write of it emits `job:status`.
     pub submit_pending_since: Option<String>,
     /// Who created the job (schema v24, ADR-027). Every job before v24 is the user's. Only
-    /// `mcp::steps::decide_conn` (`create_job`'s step A) and the test-only `charge_and_insert_conn`
+    /// `mcp::steps::decide_conn` (`create_job`'s step A), the test-only `charge_and_insert_conn` and an
+    /// automatic retry's copy of its lost original (`poller::retry::create_retry_conn`, ADR-024 o29)
     /// write `mcp`.
     pub origin: JobOrigin,
     /// An MCP job's reasons, a JSON array of `mcp::steps::McpReason` (`{row, message}`): why it was
@@ -255,6 +258,14 @@ pub struct Job {
     pub run_started_at: Option<String>,
     pub run_ended_at: Option<String>,
     pub run_clock: Option<String>,
+    /// The job this one automatically retries (schema v29, ADR-024 o29): the id of a remote job lost to
+    /// a server restart, or `None`. **No FK** — the link outlives a deleted original; a reader serves
+    /// null for an id that is gone. At most one row names a given job (the `jobs_one_retry` index).
+    pub retry_of_job_id: Option<String>,
+    /// Whether the poller created this row as an automatic retry (v29). A retry is never retried again
+    /// (o29 F3): the rule reads this flag, not the link, so deleting the original cannot make its retry
+    /// eligible. Written, with the link, only by `poller::retry::create_retry_conn`.
+    pub auto_retry: bool,
 }
 
 impl Job {
@@ -265,7 +276,8 @@ impl Job {
          scene_json, scene_log_json, pathway_id, group_id, backend_id, \
          remote_host, remote_job_dir, remote_socket, cancel_requested_at, cancel_sent_at, \
          submit_pending_since, origin, mcp_reasons, grant_id, mcp_state, mcp_target, \
-         source_ref, source_job_id, source_note, run_started_at, run_ended_at, run_clock";
+         source_ref, source_job_id, source_note, run_started_at, run_ended_at, run_clock, \
+         retry_of_job_id, auto_retry";
 
     /// Whether this job runs on a server. **A job is remote iff its coordinates are non-NULL**
     /// (ADR-024 o item 1) — never decided by `backend_id`, which only names the profile and is
@@ -331,6 +343,8 @@ impl Job {
             run_started_at: row.get(30)?,
             run_ended_at: row.get(31)?,
             run_clock: row.get(32)?,
+            retry_of_job_id: row.get(33)?,
+            auto_retry: row.get(34)?,
         })
     }
 }
@@ -357,7 +371,8 @@ mod tests {
                 cancel_requested_at TEXT, cancel_sent_at TEXT, submit_pending_since TEXT,
                 origin TEXT NOT NULL DEFAULT 'user', mcp_reasons TEXT, grant_id TEXT, mcp_state TEXT,
                 mcp_target TEXT, source_ref TEXT, source_job_id TEXT, source_note TEXT,
-                run_started_at TEXT, run_ended_at TEXT, run_clock TEXT
+                run_started_at TEXT, run_ended_at TEXT, run_clock TEXT,
+                retry_of_job_id TEXT, auto_retry INTEGER NOT NULL DEFAULT 0
             );",
         )
         .unwrap();

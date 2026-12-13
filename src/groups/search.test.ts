@@ -45,6 +45,8 @@ function j(
     run_started_at: null,
     run_ended_at: null,
     run_clock: null,
+    retry_of_job_id: null,
+    auto_retry: false,
   };
 }
 

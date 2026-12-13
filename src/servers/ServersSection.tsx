@@ -20,6 +20,8 @@ interface FormState {
   remoteScratchDir: string;
   coreMask: string;
   availabilityWindow: string;
+  /** The automatic-retry switch (v29, ADR-024 o29). Not a target field: saving it keeps the stamp. */
+  autoRetryLost: boolean;
 }
 
 const EMPTY_FORM: FormState = {
@@ -30,6 +32,7 @@ const EMPTY_FORM: FormState = {
   remoteScratchDir: "",
   coreMask: "",
   availabilityWindow: "",
+  autoRetryLost: true,
 };
 
 function formOf(p: ServerProfile): FormState {
@@ -41,6 +44,7 @@ function formOf(p: ServerProfile): FormState {
     remoteScratchDir: p.remote_scratch_dir,
     coreMask: p.core_mask ?? "",
     availabilityWindow: p.availability_window ?? "",
+    autoRetryLost: p.auto_retry_lost,
   };
 }
 
@@ -97,6 +101,7 @@ export function ServersSection() {
       remoteScratchDir: form.remoteScratchDir,
       coreMask: optional(form.coreMask),
       availabilityWindow: optional(form.availabilityWindow),
+      autoRetryLost: form.autoRetryLost,
     };
     try {
       if (form.id === null) {
@@ -144,7 +149,7 @@ export function ServersSection() {
   };
 
   const field = (
-    key: keyof Omit<FormState, "id">,
+    key: keyof Omit<FormState, "id" | "autoRetryLost">,
     label: string,
     placeholder: string,
     hint?: string,
@@ -247,6 +252,7 @@ export function ServersSection() {
                 {p.remote_orca_path} · root {p.remote_scratch_dir} · mask{" "}
                 {p.core_mask ?? "(none)"} · slots {p.slot_count}
                 {p.availability_window ? ` · window ${p.availability_window} (local time)` : ""}
+                {p.auto_retry_lost ? "" : " · no automatic retry"}
               </div>
               <div
                 data-testid="run-target"
@@ -299,6 +305,23 @@ export function ServersSection() {
               "Availability window (local time, optional)",
               "08:00-22:00",
             )}
+            <div className="field" style={{ marginBottom: 8 }}>
+              <label className="row" style={{ gap: 6, alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  data-testid="server-autoRetryLost"
+                  checked={form.autoRetryLost}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    setForm((f) => (f ? { ...f, autoRetryLost: checked } : f));
+                  }}
+                />
+                Automatic retry
+              </label>
+              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                Retry once, as a new job, a job lost because the server restarted.
+              </div>
+            </div>
             <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 8 }}>
               Slots: 1 (fixed until per-slot masks are measured).
               {form.id !== null

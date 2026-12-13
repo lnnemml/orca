@@ -17001,3 +17001,219 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   pinned to Rust `JobStatus::ALL`; the UI duration has no cap while MCP `run_s` nulls above 9,999,999 s.
 - Carried LOWs of U3, U4 and L5 are all closed (`aaa8351`, `b219fe2`).
 - **Next:** A8 (auto-retry of `lost`) — a design first (ADR-024 amendment), then B13, B12, B11.
+
+## [2026-12-12] decision | A8 forks decided; ADR-024 o29 proposed (one automatic retry of a job lost to a server restart)
+- An explorer mapped A8 at `9b8f1cf`: nothing re-runs a `lost` job, and ADR-024 o25.1 (Anton, 2026-11-18) forbids an
+  automatic restart; the same job id cannot be resubmitted (`.started` is write-once, `submit.sh` refuses a dir holding
+  it); the classifier already tells a lost-to-restart job (`stale_boot: true`, the boot id changed) from a same-boot one
+  (the wrapper itself died); the poller already submits by itself (o23 pending, o25 re-enqueue).
+- **Anton accepted the orchestrator's leans (2026-12-12):** F1 only `stale_boot: true`; F2 a new job with the
+  byte-identical input, the lost one kept as evidence, linked by `retry_of_job_id` (schema v29); F3 at most one
+  automatic retry per original; F4 the poller does it after the evidence fetch, through an existing submit path, with
+  every server gate unchanged; F5 an audit row, `get_job` `retry_of`/`retried_as`, links in both details, a per-profile
+  `auto_retry_lost` switch (default on); F6 the same input only — restart-from-last-geometry stays Decision e's open
+  question. Written as ADR-024 **o29** (Proposed; supersedes o25.1's "no automatic restart" for that one case), going to
+  verifier DESIGN.
+
+## [2026-12-12] decision | ADR-024 o29 — DESIGN round 1 FAIL applied; three forks decided
+- Verifier DESIGN round 1 on o29: **FAIL** (2 HIGH: no poller step ever runs on a `lost` row, so a deferred decision
+  had no reader — the decision now runs inside the Lost transaction; the upload set is `input_content` + `aux_files_json`,
+  not `input.inp` alone — a NEB retry would have lost `product.xyz`; 8 MED: the submit path settled as the first submit
+  (MCP step B's shape, not o23 pending), the retry's own in-flight guard, a Cancel during the evidence fetch, an FK that
+  re-opened F3 on delete, the audit encoding, the `get_job` description cap, the copy list, propagation; 9 LOW) →
+  rewritten.
+- **Anton decided the three forks it raised (2026-12-12, on the orchestrator's leans):** A — no retry when the server
+  profile changed since the job was submitted; B — re-opt children keep the ensemble linkage and the aggregate treats a
+  lost child with `retried_as` as superseded; C — no retry for an MCP job whose grant was revoked (an expired grant or
+  MCP off does not stop it). Going to DESIGN round 2; a second FAIL escalates to Anton.
+
+## [2026-12-12] decision | ADR-024 o29 accepted — one automatic retry of a job lost to a server restart (A8)
+- Verifier DESIGN round 2: **PASS WITH FINDINGS** (2 MED: the upload-set post-condition could not sit "after
+  `persist_submit`" — it now runs inside `persist_submit`'s transaction before its UPDATE, so a mismatch leaves a
+  `draft`; the re-opt seam is the Rust read of a re-opt's children, filtering a lost child that has a retry; 6 LOW:
+  Fork A compares the derived upload by name only, the submit starts after the lost row's emit, the description is
+  1,089 B, an MCP job with no grant is retried, the in-transaction hash check's control must break the copy itself,
+  the three in-ADR markers placed now) → applied. **Accepted by Anton 2026-12-12.**
+
+## [2026-12-12] feat | A8 Part A — one automatic retry of a job lost to a server restart (schema v29)
+- **Context.** ADR-024 o29 accepted (2026-12-12). Implementer Part A (Rust, pure + tested), uncommitted; Part B (UI: the
+  decision line and links in both details, Settings → Servers checkbox, the TS types, `frontend.md`) not started.
+- **Schema v29** (`db.rs`, SCHEMA_VERSION 28 → 29): `jobs.retry_of_job_id TEXT` (no FK), `jobs.auto_retry INTEGER NOT NULL
+  DEFAULT 0 CHECK (auto_retry IN (0,1))`, `CREATE UNIQUE INDEX jobs_one_retry ON jobs(retry_of_job_id) WHERE
+  retry_of_job_id IS NOT NULL`, `server_profiles.auto_retry_lost INTEGER NOT NULL DEFAULT 1 CHECK (…)`. Guarded ALTERs,
+  `IF NOT EXISTS`, fills nothing. `Job` gains `retry_of_job_id`/`auto_retry` (indices 33–34), `ServerProfile`
+  `auto_retry_lost` (16), `ProfileFields` `auto_retry_lost: Option<bool>` (create: default on; update: `None` keeps it;
+  not a target field — the stamp is kept), the two profile commands an optional argument.
+- **The decision** (`poller/retry.rs`): `should_retry(&Facts)` is pure over a snapshot read in `finalise_evidence`'s
+  transaction (`decide_in_tx`), after its `live_row` check and the Lost write, for both callers (the evidence fetch and
+  the third failed fetch). Every `lost` write runs it and appends its line: "Retried automatically as <title> (the
+  server restarted since the job started)." or "Not retried automatically: <reason>.". Fork A compares the derived
+  upload (`align_remote_pal` + aux, sha256) by name only with the lost job's local files; Fork C reads `revoked_at`.
+- **The retry row** (`create_retry_conn`): `create_job_with_source_conn` (title " (retry)", input, scene + log, the lineage
+  stamp) + one UPDATE copying aux, run target, group, pathway, ensemble linkage, `origin`, `mcp_target`, and setting
+  `retry_of_job_id`, `auto_retry = 1`; grant/state/reasons NULL. Post-condition: input and aux, read back, hash equal to
+  the lost row's. Row + check + audit pre-row under a **savepoint**.
+- **The submit** (`Poller::submit_retry`): after the drain and the lost row's emit, `in_flight.try_acquire(retry)` →
+  `announcing_change` → `attempt_with_contact` → `ssh_backend::submit_remote_expecting` (= `persist_submit` with the
+  expected `(name, sha256)` list checked in its transaction before the UPDATE — `UploadSet::check`; a mismatch drops the
+  transaction and a separate write sets the draft's `error_message`) → the audit outcome row (`state`, `step_b` =
+  `mcp::step_b::describe`, the memory and `%pal` notices folded in). `describe` and `sha256_of` became `pub(crate)`.
+- **Re-opt read** (Fork B): `read_conformer_reoptimization_conn` filters a `lost` child that has a retry.
+- **MCP `get_job`**: `retry_of` (the stored id while that job exists), `retried_as` (one probe on the index); the
+  description gains "retry_of / retried_as: automatic-retry links, else null." (57 B); `GET_JOB_LEN` 1,032 → 1,089.
+- **Doc propagation (o29 item 11):** `mcp/steps.rs` (the retry is a second `origin='mcp'` writer; `mcp_target` copied),
+  `mcp/audit.rs` "What gets a row" (the app's `app:auto_retry` rows), `models/job.rs` (`Lost`, `origin` docs),
+  `poller/lost.rs` and `poller.rs` module docs, `ssh_backend.rs` (`makes_pending`/`PendingWrite` include the retry).
+- **Existing tests changed by o29 (behaviour it supersedes):** `poller::lost::tests` — the stale-boot and same-boot
+  messages now end with their decision line (that fixture's local input is not the current derivation, so "the server
+  profile changed since the job was submitted"; same boot "the server did not restart; …"), and the dropped-cancel test
+  asserts the note then "Not retried automatically: you cancelled it." instead of `ends_with(DROPPED_CANCEL_NOTE)`;
+  `remote::backend_e2e_tests::a_stale_boot_job_is_lost_against_the_real_scripts` now also runs the retry against the
+  real `prepare`/`submit.sh` (calls `label, run, rsync, list, prepare, rsync, submit`; the retry `Queued`, message `None`,
+  the same `input.inp`/`product.xyz` bytes at its own job dir); `fresh_db_migrates_to_v28_…` relaxed to `>= 28` (the
+  v27 precedent); the two hand-built `jobs` tables in `models/job.rs` and `execution_backend.rs` gain the two columns.
+- **Controls (each alone, red, then restored byte-identical — sha256 checked — and touched; driver
+  `scratchpad/a8_controls.py`):**
+  - `ctl:no_restart`, `ctl:is_retry`, `ctl:already_retried`, `ctl:cancelled`, `ctl:switched_off`, `ctl:not_run_target`
+    (run_target replaced by the raw mask), `ctl:profile_changed`, `ctl:grant_revoked` (each check removed): `[ctl:<name>]
+    left: Retry { expected: [("input.inp", …), ("product.xyz", …)] } right: NoRetry(<reason>)`.
+  - `ctl:files_missing` (the missing/unreadable arms ignored): `left: NoRetry(ProfileChanged) right:
+    NoRetry(FilesMissing("product.xyz: No such file or directory (os error 2)"))`. (`ProfileGone` has no "drop it →
+    retry" control: without a profile there is no mask to derive, so no retry is constructible.)
+  - `ctl:copy_aux` (aux dropped from the copy UPDATE) and `ctl:copy_hash` (`l.scene_json` copied into aux): `the copy
+    passes its post-condition: Internal("its copy of aux_files_json differs from the lost job's")`.
+  - `ctl:savepoint` (the create error propagated instead of rolled back to the savepoint): the Lost write's test panics
+    at the decision's `unwrap` (the whole transaction lost).
+  - `ctl:retry_guard` (the guard dropped before the attempt): `left: [(Upload, true, false), (Submit, true, false)]`.
+  - `ctl:submit_order` (the submit before the lost row's `job:status`): `left: [(Upload, false, true), (Submit, false,
+    true)]`.
+  - `ctl:strike_submit` (no submit in `evidence_strike`): `[ctl:strike_submit] left: Draft right: Queued`.
+  - `ctl:persist_upload_set` (the check skipped): `[ctl:persist_upload_set] nothing reaches the server: [Prepare, Upload,
+    Submit]`.
+  - `ctl:reopt_superseded` (the filter removed): conformer 1 listed twice (`lost` and `queued`).
+  - `ctl:retried_as` (served `None`): `left: (None, None) right: (None, Some("retry"))`; `ctl:retry_of_gone` (no
+    existence probe): `left: (Some("lost"), None) right: (None, None)`.
+  - `ctl:desc_retry` (the sentence dropped): `[ctl:desc_retry] One job: …`.
+  - `ctl:v29_full_row` (`UPDATE jobs SET title = ''` in the arm): `[ctl:v29_full_row] jobs: no row changed`;
+    `ctl:v29_no_fill` (`UPDATE jobs SET auto_retry = 1 WHERE status = 'lost'`): `left: [("r-lost", None, 1),
+    ("r-running", None, 1)] right: []`; `ctl:v29_guard` (an unguarded ALTER): `duplicate column name: retry_of_job_id`;
+    `ctl:v29_one_retry` (the index not created): `a second retry of one job must fail the unique index: Ok(1)`, and
+    `a_second_retry_of_one_job_is_refused_by_the_index` red too.
+  - `ctl:switch_not_target` (the stamp cleared on a switch change): `[ctl:switch_not_target] switched off: verified_at
+    must survive`.
+- **Counts.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): baseline at `9b8f1cf` + docs lib **1815
+  passed, 0 failed, 38 ignored**; after: lib **1841 passed, 0 failed, 39 ignored** (26 new tests; the new ignored one is
+  the real-copy `real_v28_db_copy_migrates_to_v29_without_touching_any_row`), `tests/mcp_relay_bin.rs` 3 passed,
+  doc-tests 0. `cargo check` and `cargo check --tests` warning-clean apart from the vendored `tao`. `npx tsc --noEmit`
+  clean (no TS change in Part A; vitest not run).
+- **Wiki.** `modules/remote-jobs.md` (new § One automatic retry; "Nothing restarts a `lost` job automatically" replaced),
+  `modules/execution-backends.md` (the evidence fetch), `modules/tauri-core.md` (v29), `modules/mcp-server.md` (the
+  audit's app rows; `get_job`'s links), ADR-027's audit paragraph and tool table (pointers), `m5-metrics-journal.md`
+  (the A8 note; metrics filter `tool NOT LIKE 'app:%'`).
+- **Deviations / interpretations to confirm:** (1) the decision runs on every `lost` write (also `stale_boot: false`),
+  so `NoRestart` is a real stored reason and "never `lost` without its decision" holds; (2) the files check precedes
+  Fork A's comparison (which needs them), otherwise o29's order; (3) two reasons beyond o29's list, both for paths o29
+  does not name — "its upload cannot be prepared again (…)" (a derivation that errors) and "the retry could not be
+  created (…)" (the savepoint rollback, so a failed copy never wedges the job live and re-fetching every period);
+  (4) audit `args` = `{"retry_of","profile_id"}` (o29 names none); (5) the decision line is appended after a newline.
+- **Next:** verifier CODE on Part A → Anton's greenlight → Part B (UI). ROADMAP's A8 marker at the milestone.
+
+## [2026-12-12] fix | A8 Part A — verifier CODE findings (the savepoint's rollback guarded, NotRunTarget text)
+- **Context.** Verifier CODE on Part A (tree `4c3350d`): **FAIL** on one check, a control that did not bite; everything
+  else passed (1841 lib, 21 controls re-proven red, the real-copy v28 → v29 migration on a backup copy). The orchestrator
+  recorded Part A's interpretations as ADR-024 o29.12 (accepted). Uncommitted, implementer.
+- **MED (the FAIL): `ROLLBACK TO auto_retry` was unguarded.** Replacing it by `RELEASE auto_retry` alone left every test
+  green: `a_retry_that_cannot_be_created_leaves_the_lost_write_and_no_trace` fails the retry with a BEFORE INSERT
+  trigger, so no row ever exists to roll back. New test
+  `poller::retry::tests::a_retry_that_fails_after_its_insert_is_rolled_back_to_the_savepoint` (the verifier's, named): a
+  TEMP AFTER INSERT trigger corrupts the new retry's `input_content`, so the post-insert hash check fails with the row
+  already in the table; it asserts the lost row is written with "Not retried automatically: the retry could not be
+  created (internal error: its copy of input_content differs from the lost job's).", no retry row (by link and by
+  title), no audit row. **Control `ctl:savepoint_rollback`** (`ROLLBACK TO auto_retry; RELEASE auto_retry` →
+  `RELEASE auto_retry`): `panicked at src-tauri/src/poller/retry/tests.rs:396:5: [ctl:savepoint_rollback] the inserted
+  retry row is rolled back to the savepoint`.
+- **LOW: the `NotRunTarget` reason** no longer carries the error kind's "backend error: " prefix: `should_retry` takes the
+  `Backend`/`Invalid` message itself ("server profile uni is not a run target: the profile has not passed the connection
+  test"). Control `ctl:not_run_target_prefix` (that arm removed): `left: NoRetry(NotRunTarget("backend error: server
+  profile uni is not a run target: …")) right: NoRetry(NotRunTarget("server profile uni is not a run target: …"))`;
+  `ctl:not_run_target` re-pointed at the new arms and re-proven: `left: Retry { … } right: NoRetry(NotRunTarget(…))`.
+  (The driver now prints a mutation it cannot find instead of skipping it silently.)
+- **LOW: `modules/remote-jobs.md`** — the Lost bullet's "(next section)" now points to § One automatic retry, above.
+- **LOW (known residual, no code):** when the persist's upload-set check refuses, the local dir
+  `<data_dir>/jobs/<retry id>/` that `write_local_dir` wrote before the check stays on disk; no row points at it, and a
+  later submit of the draft rewrites it. Stated in `modules/remote-jobs.md`.
+- **Counts.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): lib **1842 passed, 0 failed, 39 ignored**
+  (1 new), `tests/mcp_relay_bin.rs` 3 passed, doc-tests 0; `cargo check --tests` warning-clean apart from the vendored
+  `tao`. Every restored file sha256-identical to its pre-control copy.
+
+## [2026-12-12] feat | A8 Part B — the decision line, the retry links, the switch
+- **Context.** Part A passed verifier CODE round 2 (PASS) at tree `0a61679`; Anton gave the greenlight for Part B
+  (2026-12-12). Uncommitted, implementer.
+- **TS types** (`src/types.ts`): `Job` gains `retry_of_job_id: string | null` and `auto_retry: boolean` (Rust serialises a
+  `bool`), `ServerProfile` gains `auto_retry_lost: boolean`; the whole-object fixtures gain the fields (`Job` in 15 test files, `ServerProfile` in 3).
+- **The links read** (Rust): `commands::jobs::retry_links_conn` → `RetryLinks { retry_of, retried_as }`, each `RetryPartner
+  { id, title }` only while that job exists (no FK on the stored id, so a deleted original is never linked); the Tauri
+  command `read_retry_links(id) -> Result<RetryLinks, AppError>`; MCP `get_job`'s links now read through it (the ids).
+- **Job detail** (`src/jobs/auto-retry.ts`, `src/jobs/AutoRetryCard.tsx`, mounted under the source card): a lost job shows
+  its stored decision line **verbatim** on its own (`splitDecision`: the last line of `error_message` when it opens with
+  Rust's "Retried automatically as " / "Not retried automatically: "), the error banner the rest; "— open <title>" links
+  the retry while it exists, else "(the retry was deleted)" after a "Retried" line; a retry shows "Automatic retry of
+  <title>", a link while the original exists, else "a job that no longer exists" with no link. One read per job open, only
+  for a job that can have links (`hasRetryLinks`); a failed read or a reply that is not the links object says so.
+- **Settings → Servers**: the "Automatic retry" checkbox with "Retry once, as a new job, a job lost because the server
+  restarted.", saved as `autoRetryLost` through `update_server_profile`/`create_server_profile` with every other field
+  re-sent as it was (Rust keeps the stamp for a non-target change); the list says " · no automatic retry" when off.
+- **Verifier leftovers:** (a) `Poller::submit_retry` emits the new draft's `job:status` (`draft`) first, so a draft whose
+  submit is refused appears without a reload (the end-to-end events are now Lost → Draft → Queued; a persist refusal emits
+  Draft at creation and again for its reason); (b) Settings → MCP: a NULL-disposition row whose `tool` starts `app:` reads
+  "app event", not "outcome" (`dispositionLabel`); (c) `modules/frontend.md`'s "terminal, no automatic restart" now states
+  o29; (d) `wiki/log.md`'s trailing blank line removed.
+- **Controls (each alone, red, restored byte-identical — sha256 — and touched; drivers `scratchpad/a8b_ts_controls.py`,
+  `scratchpad/a8_controls.py`):**
+  - `ctl:decision_line` (`{decision}` not rendered): `AssertionError: expected ' — open water (retry)' to be 'Retried
+    automatically as water (retry…'`.
+  - `ctl:gone_original` (linked from the stored `retry_of_job_id`): `Unable to find an element by:
+    [data-testid="auto-retry-original-gone"]`.
+  - `ctl:switch_sent` (`autoRetryLost` not sent): `expected "vi.fn()" to be called with arguments: [ 'update_server_profile',
+    …(1) ]` (and the create test's deep-equal).
+  - `ctl:audit_app_label` (`row.disposition ?? "outcome"`): `expected 'outcome' to be 'app event'`.
+  - `ctl:banner_split` (the banner back to the whole message): `expected 'Lost: the server restarted while the …' to be 'Lost:
+    the server restarted while the …'` (the decision line twice).
+  - `ctl:draft_emit` (the draft emit removed): `[ctl:draft_emit] … left: [Status("j1", Lost), Status(<retry>, Queued)]`
+    (and the persist-refusal test).
+  - `ctl:links_gone` (a stale id linked when its job is gone): `[ctl:links_gone] a deleted original is not linked left:
+    RetryLinks { retry_of: Some(RetryPartner { id: …, title: … }), retried_as: None }`.
+- **Counts.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): lib **1843 passed, 0 failed, 39 ignored**
+  (1 new), `tests/mcp_relay_bin.rs` 3 passed, doc-tests 0; `cargo check --tests` warning-clean apart from the vendored
+  `tao`. `npx tsc --noEmit` clean. `npx vitest run --maxWorkers=2`: **154 files passed, 2163 tests passed** (A10 baseline
+  151 / 2148; new: `jobs/auto-retry.test.ts` 4, `jobs/AutoRetryCard.test.tsx` 7, `screens/JobDetailScreen.autoretry.test.tsx`
+  2, one in `mcp/audit.test.ts`, one in `servers/ServersSection.test.tsx`; the create test's expected args gain
+  `autoRetryLost: true`).
+- **Wiki.** `modules/frontend.md` (the retry card, the audit label, `lost`), `modules/server-profiles.md` (the column, the
+  commands' optional argument, the checkbox), `modules/remote-jobs.md` (the draft emit, the links read).
+- **Needs Anton's live gate (render):** the retry card's look on a lost and on a retried job, the links, the checkbox in
+  Settings → Servers, "app event" in the MCP audit list.
+- **Next:** verifier CODE on Part B → Anton's live gate → commit; ROADMAP's A8 marker at the milestone.
+
+## [2026-12-12] fix | A8 — verifier CODE findings on A+B (one-line decision, last-line split, command placement)
+- **Context.** Verifier CODE on A8 Part A + Part B (tree `dbe0417`): **PASS with 3 LOW**, fixed before Anton's live gate.
+  Uncommitted, implementer.
+- **LOW-2 (honesty): the decision line is always one line.** A title may hold a newline (MCP `create_job`, `rename_job`),
+  so `"x\nNot retried automatically: y"` would have made the card show a refusal for a retried job, and an ordinary
+  newline would have hidden the line. `poller::retry::decision_line` now replaces every line-break character (LF, CR, VT,
+  FF, NEL, LS, PS) with a space (`one_line`), for the title and a reason alike; the retry row's own title stays the copy it
+  is. Test `the_decision_line_is_one_line_whatever_the_title_holds`. **Control `ctl:one_line`** (the line returned
+  without `one_line`): `[ctl:one_line] left: "Retried automatically as x\nNot retried automatically: y\r\u{2028}z
+  (retry) (the server restarted since the job started)."`.
+- **LOW-3: `splitDecision` takes only the last line.** New case `${LOST}\nline2\n${RETRIED}` → `{ rest:
+  "${LOST}\nline2", decision: RETRIED }`. **Control `ctl:last_line`** (`lastIndexOf` → `indexOf`): `FAIL
+  src/jobs/auto-retry.test.ts > splitDecision > takes only the last line, keeping a multi-line rest whole —
+  AssertionError: expected { …(2) } to deeply equal { …(2) }`.
+- **LOW-1:** `read_retry_links` (with its own `///`) moved above `read_conformer_reoptimization`'s doc block in
+  `commands/jobs.rs`, which it had split.
+- **Nit:** `modules/mcp-server.md` says `get_job`'s links come from `commands::jobs::retry_links_conn`;
+  `modules/remote-jobs.md` states the one-line rule.
+- **Counts.** Full `cargo test` (`CARGO_BUILD_JOBS=2 -j 2 -- --test-threads=2`): lib **1844 passed, 0 failed, 39 ignored**
+  (1 new), `tests/mcp_relay_bin.rs` 3 passed, doc-tests 0; `cargo check --tests` warning-clean apart from the vendored
+  `tao`. `npx tsc --noEmit` clean. `npx vitest run --maxWorkers=2`: **154 files passed, 2164 tests passed** (1 new). Both
+  controls restored byte-identical (sha256) and touched.

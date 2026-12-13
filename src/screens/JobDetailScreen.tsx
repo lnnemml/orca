@@ -30,6 +30,8 @@ import { FanoutRunOn, runsOnText, tauriFanoutDeps, useFanoutTarget, useRemoteRec
 import type { OpenAndRun } from "../jobs/fanout-refine";
 import { unrecordedWarnings } from "../jobs/lineage";
 import { SourceCard } from "../jobs/SourceCard";
+import { AutoRetryCard } from "../jobs/AutoRetryCard";
+import { splitDecision } from "../jobs/auto-retry";
 import { UnrecordedWarnings } from "../jobs/UnrecordedWarnings";
 import { ClaudeBadge, DetailReasons } from "../jobs/ClaudeMarks";
 import { clickCancelFamily, openJobView, tauriBridge, trackRemoteStates, type RemoteStateTracker } from "../jobs/live-wiring";
@@ -696,6 +698,8 @@ export function JobDetailScreen({
     }
   };
   const remote = job ? remoteView(job, remoteHeld.state) : null;
+  // The error banner's text: a lost job's stored decision line moves to the retry card (ADR-024 o29).
+  const errorText = job ? splitDecision(job).rest : null;
   // A local job has no remote panel: its Cancel sits in the toolbar. A remote job's cancel family
   // (Cancel, Retry cancel, Undo cancel) is in the panel.
   const toolbarOffers = job && remote?.kind === "local" ? rowActions(job, remoteHeld.state) : [];
@@ -830,6 +834,10 @@ export function JobDetailScreen({
           per job open; the Unrecorded line here replaces the banner the create used to carry over. */}
       {job ? <SourceCard job={job} onOpenJob={onOpenJob} /> : null}
 
+      {/* The automatic retry of a job lost to a server restart (ADR-024 o29): the stored decision line
+          on its own with a link to the retry, or "Automatic retry of <title>" on the retry. */}
+      {job ? <AutoRetryCard job={job} onOpenJob={onOpenJob} /> : null}
+
       {error ? (
         <div className="banner err" style={{ marginBottom: 10 }}>
           {error}
@@ -839,9 +847,10 @@ export function JobDetailScreen({
       {remote ? <RemotePanel view={remote} busy={remoteBusy} onAction={runRemoteAction} cancelBusy={cancelBusy} onCancelAction={cancelFamily} /> : null}
       {/* A live remote job's error_message is the remote panel's text (the server's facts), not
           an error banner. */}
-      {job?.error_message && remote?.kind !== "live" ? (
-        <div className="banner err" style={{ marginBottom: 10, whiteSpace: "pre-wrap" }}>
-          {job.error_message}
+      {/* A lost job's decision line is the retry card's (above), so the banner holds the rest. */}
+      {job && errorText && remote?.kind !== "live" ? (
+        <div className="banner err" data-testid="job-error" style={{ marginBottom: 10, whiteSpace: "pre-wrap" }}>
+          {errorText}
           {/* Re-parse is offered ONLY for a completed job carrying a parse-failure
               message — the calculation ran fine, only OUR parse of it did not, and a
               parser fix may now succeed. Not shown for a `failed` calculation (nothing to

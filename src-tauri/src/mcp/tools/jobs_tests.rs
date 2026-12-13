@@ -549,3 +549,52 @@ fn the_coordinate_guard_covers_the_lineage_fields_in_list_jobs() {
         assert_eq!((row.source_note.as_deref(), row.withheld_fields.is_empty()), (Some(*shape), true), "shape{i} is served as it is");
     }
 }
+
+/// ADR-024 o29 item 7: `get_job` serves the automatic-retry links — `retried_as` on the lost original
+/// (one probe on `jobs_one_retry`), `retry_of` on the retry — and null for every link whose job is
+/// gone (the stored `retry_of_job_id` has no FK). NEGATIVE CONTROLS: `ctl:retried_as` — serve `None`
+/// for `retried_as` → red; `ctl:retry_of_gone` — serve the stored id without the existence probe →
+/// the deleted original is still named → red.
+#[test]
+fn get_job_links_a_lost_job_and_its_automatic_retry() {
+    let db = TestDb::new("tools-get-job-retry");
+    JobRow { status: "lost", ..JobRow::new("lost") }.insert(&db.conn);
+    JobRow { status: "queued", ..JobRow::new("retry") }.insert(&db.conn);
+    JobRow::new("plain").insert(&db.conn);
+    db.conn.execute("UPDATE jobs SET retry_of_job_id = 'lost', auto_retry = 1 WHERE id = 'retry'", []).unwrap();
+
+    let links = |id: &str| {
+        let v = get_job(&db.conn, id).unwrap();
+        (v.retry_of, v.retried_as)
+    };
+    assert_eq!(links("lost"), (None, Some("retry".to_string())), "[ctl:retried_as]");
+    assert_eq!(links("retry"), (Some("lost".to_string()), None));
+    assert_eq!(links("plain"), (None, None));
+    let json = json_of(&get_job(&db.conn, "plain").unwrap());
+    assert!(json.contains("\"retry_of\":null") && json.contains("\"retried_as\":null"), "both keys always present: {json}");
+
+    db.conn.execute("DELETE FROM jobs WHERE id = 'lost'", []).unwrap();
+    assert_eq!(links("retry"), (None, None), "[ctl:retry_of_gone] the original is gone: null, not its stale id");
+    JobRow { status: "lost", ..JobRow::new("lost2") }.insert(&db.conn);
+    JobRow { status: "queued", ..JobRow::new("retry2") }.insert(&db.conn);
+    db.conn.execute("UPDATE jobs SET retry_of_job_id = 'lost2', auto_retry = 1 WHERE id = 'retry2'", []).unwrap();
+    db.conn.execute("DELETE FROM jobs WHERE id = 'retry2'", []).unwrap();
+    assert_eq!(links("lost2"), (None, None), "the retry is gone: null");
+}
+
+/// The largest `get_job` still fits with both links at their largest (36-character ids). A
+/// measurement, not a guard: the view has about 18 KB of headroom (see the lineage cap test).
+#[test]
+fn the_largest_get_job_with_retry_links_fits_under_the_cap() {
+    let db = TestDb::new("tools-get-job-big-retry");
+    largest_get_job(&db.conn, "big");
+    let (of, as_) = (super::test_support::id36("original"), super::test_support::id36("retry"));
+    JobRow::new(&of).insert(&db.conn);
+    JobRow::new(&as_).insert(&db.conn);
+    db.conn.execute("UPDATE jobs SET retry_of_job_id = ?1, auto_retry = 1 WHERE id = 'big'", [&of]).unwrap();
+    db.conn.execute("UPDATE jobs SET retry_of_job_id = 'big', auto_retry = 1 WHERE id = ?1", [&as_]).unwrap();
+    let view = get_job(&db.conn, "big").expect("the largest get_job is served");
+    assert_eq!((view.retry_of.as_deref(), view.retried_as.as_deref()), (Some(of.as_str()), Some(as_.as_str())));
+    assert_fits(&view, "the largest get_job with both links fits");
+    eprintln!("retry links get_job: {} bytes (cap 40000)", super::test_support::size_of(&view));
+}

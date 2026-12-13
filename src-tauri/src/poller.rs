@@ -36,7 +36,10 @@
 //!    and clears both pending-cancel columns in that one write (o22.12.1, o22.13.5);
 //! 5. a **`Lost`** verdict (row 8) is terminal after a sweep and an evidence fetch ([`lost`],
 //!    o25.2): orphans in this boot are swept by `cancel.sh sweep` first (bounded like row 3's
-//!    sweeps), then the files are fetched as evidence and the row is written `lost`. A row-1
+//!    sweeps), then the files are fetched as evidence and the row is written `lost` — and, in that
+//!    same transaction, the **automatic retry** is decided ([`retry`], o29): a job lost to a server
+//!    restart becomes one new `draft` job with the same upload set, submitted after the lost row's
+//!    emit. A row-1
 //!    `CorruptStarted` without `.cancelled` (o25.8) and a **second never-start** `Failed {
 //!    WrapperNeverStarted }` (o25.5) take the evidence path too and end `failed`;
 //! 6. a **`ReEnqueue`** verdict (row 11, the first never-start) is re-enqueued **once** ([`reenqueue`],
@@ -97,6 +100,7 @@ pub mod pending;
 pub mod plan;
 pub mod reenqueue;
 pub mod remote_state;
+pub(crate) mod retry;
 pub mod run;
 mod sweep;
 

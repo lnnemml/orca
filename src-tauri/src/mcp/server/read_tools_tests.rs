@@ -276,8 +276,20 @@ fn the_job_descriptions_say_what_the_run_times_are() {
     assert!(GET_JOB.len() < description_cap("get_job") && LIST_JOBS.len() < description_cap("list_jobs"), "[ctl:desc_cap]");
 }
 
+/// ADR-024 o29 item 7: `get_job`'s description names the automatic-retry links and their null, word
+/// for word (57 bytes with its trailing space: 1,032 + 57 = 1,089), still under its 1,100 cap.
+/// NEGATIVE CONTROL (`ctl:desc_retry`): drop the sentence → red (the text, and the measured length).
+#[test]
+fn get_job_describes_the_retry_links() {
+    let sentence = "retry_of / retried_as: automatic-retry links, else null. ";
+    assert_eq!(sentence.len(), 57);
+    assert!(GET_JOB.contains(sentence), "[ctl:desc_retry] {GET_JOB}");
+    assert_eq!(GET_JOB.len(), GET_JOB_LEN, "[ctl:desc_retry] the measured length");
+    assert!(GET_JOB.len() < description_cap("get_job"));
+}
+
 /// The measured description lengths, bytes.
-const GET_JOB_LEN: usize = 1_032;
+const GET_JOB_LEN: usize = 1_089;
 const LIST_JOBS_LEN: usize = 933;
 
 /// The sentence of `description` that defines `field` (from `field:` to the first `). ` after it).

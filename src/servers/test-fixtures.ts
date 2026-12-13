@@ -20,6 +20,7 @@ export function makeProfile(over: Partial<ServerProfile> = {}): ServerProfile {
     mem_total_kib: null,
     disk_avail_bytes: null,
     host_facts_at: null,
+    auto_retry_lost: true,
     run_target: {
       is_run_target: false,
       reason: "the profile has not passed the connection test",

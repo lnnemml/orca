@@ -16,7 +16,7 @@ never runs a binary). The runtime mechanics of running ORCA live in
 ## Files
 
 - `lib.rs` — Tauri builder, setup hook, exit handling, invoke-handler registration.
-- `db.rs` — SQLite open + versioned migrations (v1–v28).
+- `db.rs` — SQLite open + versioned migrations (v1–v29).
 - `run_times.rs` (+ `run_times/backfill.rs`) — a job's real run times (ADR-024 o28): the pure core
   `decide`, the one writer of the pair `record_run_times_conn`, `run_s_conn`, and the one-shot backfill
   pass. See "Run times" below.
@@ -399,6 +399,27 @@ survives a restart.
   built by `migrate_to(conn, 27)` whose terminal job has times and a job dir),
   `the_v28_arm_reruns_over_its_own_columns`, and the ignored real-copy test
   `real_v27_db_copy_migrates_to_v28_without_touching_any_row` (`ORCASTUDIO_V27_DB_COPY_FOR_V28`).
+- **v29** — **one automatic retry of a job lost to a server restart** (ADR-024 o29, unit A8). Two
+  `jobs` columns in order: `retry_of_job_id TEXT` — **no FK** (the `mcp_audit.job_id` precedent: the
+  link outlives a deleted original; readers serve null for an id that is gone) — and `auto_retry
+  INTEGER NOT NULL DEFAULT 0 CHECK (auto_retry IN (0,1))`, 1 only on a row the poller created as a
+  retry (the "never a retry of a retry" rule reads it, so deleting an original never makes its retry
+  eligible); the index `jobs_one_retry`, `UNIQUE … ON jobs(retry_of_job_id) WHERE retry_of_job_id IS
+  NOT NULL` (a job is retried at most once, whatever the code above it does); and
+  `server_profiles.auto_retry_lost INTEGER NOT NULL DEFAULT 1 CHECK (auto_retry_lost IN (0,1))`, the
+  per-profile switch — **not** a target field, so changing it keeps the verification stamp. The arm
+  **fills nothing** (existing rows read the defaults: NULL, 0, 1); the two `jobs` columns are written
+  only by `poller::retry::create_retry_conn`, the switch only by the profile commands. Guarded ALTERs on
+  each table and per column, `CREATE UNIQUE INDEX IF NOT EXISTS`; gated on `target >= 29`. `Job` carries
+  `retry_of_job_id: Option<String>` and `auto_retry: bool` after `run_clock` (`COLUMNS`/`from_row`
+  indices 33–34); `ServerProfile` carries `auto_retry_lost: bool` (index 16), `ProfileFields` an
+  `auto_retry_lost: Option<bool>` (`None`: the column default on create, kept on update), and the
+  `create_server_profile`/`update_server_profile` commands an optional `auto_retry_lost` argument.
+  Tests: `fresh_db_migrates_to_v29_with_the_retry_columns`, `migrate_v28_to_v29_keeps_every_row_and_fills_nothing`
+  (every table value by value, on a v28 fixture built by `migrate_to(conn, 28)` holding a `lost` job
+  and a run-time pair), `the_v29_arm_reruns_over_its_own_columns`,
+  `a_job_is_retried_at_most_once_by_the_index`, and the ignored real-copy test
+  `real_v28_db_copy_migrates_to_v29_without_touching_any_row` (`ORCASTUDIO_V28_DB_COPY_FOR_V29`).
 - The queue statuses (`queued`, `cancelled`) and `parsed` needed **no migration** — `status` is TEXT.
 - Migration tests assert preservation across each step (…`migrate_v6_to_v7_adds_homo_lumo_gap`,
   `migrate_v7_to_v8_backfills_energy_from_results`, `migrate_v8_to_v9_adds_manual_tables_and_preserves_data`,

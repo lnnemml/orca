@@ -95,6 +95,10 @@ pub(crate) struct ProfileFields<'a> {
     pub remote_scratch_dir: &'a str,
     pub core_mask: Option<&'a str>,
     pub availability_window: Option<&'a str>,
+    /// The automatic-retry switch (schema v29, ADR-024 o29). `None`: not sent — a create takes the
+    /// column default (on), an update keeps the stored value. Any boolean is valid, so `validate` has
+    /// nothing to check for it; it is **not** a target field, so changing it keeps the stamp.
+    pub auto_retry_lost: Option<bool>,
 }
 
 impl ProfileFields<'_> {
@@ -124,8 +128,8 @@ fn create_server_profile_conn(
     let id = Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO server_profiles
-             (id, name, host, remote_orca_path, remote_scratch_dir, core_mask, availability_window)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (id, name, host, remote_orca_path, remote_scratch_dir, core_mask, availability_window, auto_retry_lost)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             id,
             fields.name,
@@ -133,7 +137,8 @@ fn create_server_profile_conn(
             fields.remote_orca_path,
             fields.remote_scratch_dir,
             fields.core_mask,
-            fields.availability_window
+            fields.availability_window,
+            fields.auto_retry_lost.unwrap_or(true)
         ],
     )?;
     get_profile_conn(conn, &id)
@@ -157,8 +162,9 @@ pub(crate) fn list_server_profiles_conn(conn: &Connection) -> Result<Vec<ServerP
 /// the profile has remote jobs that are not terminal (ADR-024 n 6b): their coordinates name that
 /// host and root. If the **value** of any target field changes, the verification stamp and the facts
 /// it certified are cleared in the same transaction (ADR-024 n item 5); otherwise they are kept.
-/// `slot_count` is not editable (the CHECK pins it to 1), so it is carried over. [`AppError::NotFound`]
-/// if the id is absent. Returns the updated profile.
+/// `slot_count` is not editable (the CHECK pins it to 1), so it is carried over. `auto_retry_lost`
+/// (v29, ADR-024 o29) is not a target field: its change keeps the stamp, and `None` keeps the stored
+/// value. [`AppError::NotFound`] if the id is absent. Returns the updated profile.
 fn update_server_profile_conn(
     conn: &Connection,
     id: &str,
@@ -174,7 +180,7 @@ fn update_server_profile_conn(
     tx.execute(
         "UPDATE server_profiles
          SET name = ?1, host = ?2, remote_orca_path = ?3, remote_scratch_dir = ?4,
-             core_mask = ?5, availability_window = ?6
+             core_mask = ?5, availability_window = ?6, auto_retry_lost = ?8
          WHERE id = ?7",
         params![
             fields.name,
@@ -183,7 +189,8 @@ fn update_server_profile_conn(
             fields.remote_scratch_dir,
             fields.core_mask,
             fields.availability_window,
-            id
+            id,
+            fields.auto_retry_lost.unwrap_or(old.auto_retry_lost)
         ],
     )?;
     if target_changed {
@@ -522,6 +529,7 @@ pub fn create_server_profile(
     remote_scratch_dir: String,
     core_mask: Option<String>,
     availability_window: Option<String>,
+    auto_retry_lost: Option<bool>,
 ) -> Result<ServerProfileView, AppError> {
     let conn = db.lock()?;
     create_server_profile_conn(
@@ -533,6 +541,7 @@ pub fn create_server_profile(
             remote_scratch_dir: &remote_scratch_dir,
             core_mask: core_mask.as_deref(),
             availability_window: availability_window.as_deref(),
+            auto_retry_lost,
         },
     )
     .map(Into::into)
@@ -555,6 +564,7 @@ pub fn update_server_profile(
     remote_scratch_dir: String,
     core_mask: Option<String>,
     availability_window: Option<String>,
+    auto_retry_lost: Option<bool>,
 ) -> Result<ServerProfileView, AppError> {
     let conn = db.lock()?;
     update_server_profile_conn(
@@ -567,6 +577,7 @@ pub fn update_server_profile(
             remote_scratch_dir: &remote_scratch_dir,
             core_mask: core_mask.as_deref(),
             availability_window: availability_window.as_deref(),
+            auto_retry_lost,
         },
     )
     .map(Into::into)
@@ -628,7 +639,7 @@ mod tests {
         remote_scratch_dir: &'a str,
         core_mask: Option<&'a str>,
     ) -> ProfileFields<'a> {
-        ProfileFields { name, host, remote_orca_path, remote_scratch_dir, core_mask, availability_window: None }
+        ProfileFields { name, host, remote_orca_path, remote_scratch_dir, core_mask, availability_window: None, auto_retry_lost: None }
     }
 
     /// The uni profile as created by most tests.
@@ -870,6 +881,31 @@ mod tests {
             AppError::NotFound(_)
         ));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ADR-024 o29 item 1: the automatic-retry switch defaults on, is set by a create or an update, is
+    /// kept by an update that does not send it, and is **not** a target field — switching it either way
+    /// keeps the stamp and the profile a run target. NEGATIVE CONTROL (`ctl:switch_not_target`): add
+    /// `auto_retry_lost` to `ProfileTarget` (or clear the stamp on its change) → red.
+    #[test]
+    fn the_auto_retry_switch_defaults_on_and_keeps_the_stamp() {
+        let (conn, dir) = test_db();
+        let p = create_server_profile_conn(&conn, uni()).unwrap();
+        assert!(p.auto_retry_lost, "a new profile retries a lost job automatically");
+        let off = create_server_profile_conn(&conn, ProfileFields { auto_retry_lost: Some(false), name: "uni off", ..uni() }).unwrap();
+        assert!(!off.auto_retry_lost, "a create may switch it off");
+
+        stamp(&conn, &p);
+        let after = update_server_profile_conn(&conn, &p.id, ProfileFields { auto_retry_lost: Some(false), ..uni() }).unwrap();
+        assert!(!after.auto_retry_lost);
+        assert_stamped(&after, "[ctl:switch_not_target] switched off");
+        let kept = update_server_profile_conn(&conn, &p.id, ProfileFields { name: "renamed", ..uni() }).unwrap();
+        assert!(!kept.auto_retry_lost, "an update that does not send the switch keeps it");
+        let on = update_server_profile_conn(&conn, &p.id, ProfileFields { auto_retry_lost: Some(true), ..uni() }).unwrap();
+        assert!(on.auto_retry_lost);
+        assert_stamped(&on, "[ctl:switch_not_target] switched on again");
+        assert_eq!(usable_count(&conn), 1, "still a run target");
         std::fs::remove_dir_all(&dir).ok();
     }
 

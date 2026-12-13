@@ -15,9 +15,14 @@ export function auditTime(row: AuditRowView): string {
   return formatLaptopUtc(row.at);
 }
 
-/** The disposition column: Rust's word, or "outcome" for a row that records no disposition. */
+/** The prefix of a row the app wrote on its own, never an MCP call (ADR-024 o29: `app:auto_retry`). */
+export const APP_TOOL_PREFIX = "app:";
+
+/** The disposition column: Rust's word; for a row with none, "app event" when the app wrote it
+ *  (`tool` starting `app:` — an automatic retry, ADR-024 o29), else "outcome". */
 export function dispositionLabel(row: AuditRowView): string {
-  return row.disposition ?? "outcome";
+  if (row.disposition !== null) return row.disposition;
+  return row.tool.startsWith(APP_TOOL_PREFIX) ? "app event" : "outcome";
 }
 
 /** The reasons cell: each `row: message`, or "reasons unreadable" with the raw text. */

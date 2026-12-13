@@ -1,6 +1,8 @@
 //! **A `Lost` job** (ADR-024 Decision d, l row 8, o25.1–2): it started on the server and its wrapper
-//! is gone without an `.exit_code`. `Lost` is **terminal** and nothing is restarted automatically
-//! (Anton): the user starts a new job. Before the terminal write: **sweep, then evidence**.
+//! is gone without an `.exit_code`. `Lost` is **terminal**. A job lost to a **server restart** is
+//! retried once automatically, as a new job with the same upload set (ADR-024 o29, [`super::retry`],
+//! decided in the Lost write's transaction); any other `lost` job is the user's to start again.
+//! Before the terminal write: **sweep, then evidence**.
 //!
 //! - **The orphans are swept first** ([`Poller::sweep_lost`]). Row 8's `orphans` — the job-session
 //!   processes still in the job dir — exist only within the boot that wrote `.started` (an OOM, an

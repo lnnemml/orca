@@ -1,6 +1,6 @@
 # ADR-024: Remote execution under intermittent connectivity
 
-**Status:** Accepted · 2026-10-02 (Proposed → Accepted after the review + acceptance amendments below) · amended 2026-10-03 (probe; probe review; d′ resolution — ready for implementation; l — unit 5.2 script and classifier shape; m — 5.3 submit rules; n — 5.1 Part B profile and connection test) · amended 2026-10-05 (o — 5.3 transport, sync and monitoring; accepted after DESIGN round 4; o13 — Part A2 amendments, accepted after DESIGN review 2026-10-05; o14 — B1 amendments, accepted after DESIGN review 2026-10-05) · amended 2026-10-06 (o15 — B1 Part B: the in-flight guard's scope, accepted after DESIGN review 2026-10-06; o16 — B2: the remote live log is pushed, accepted after DESIGN review 2026-10-06; o17 — B2 Part A: classifier `Cancelled` terminal, drain while watched, accepted after DESIGN review 2026-10-06; o18 — B2 Part B: exit leaves in-flight ssh/rsync to the OS, accepted after DESIGN review 2026-10-06; o19 — B3: the poller's remote state reaches the view, accepted after DESIGN review 2026-10-06) · amended 2026-10-07 (o20 — B3 Part B: run target remembered app-wide, run target only via Create & Run, Withdraw confirms; accepted after DESIGN review 2026-10-07) · amended 2026-10-17 (o21 — Cancel refuses a live remote job before the guard; accepted after DESIGN review 2026-10-17; o22 — unit 5.4a: remote cancel, the pending cancel and the guard; accepted after DESIGN review 2026-10-17, round 2 PASS WITH FINDINGS applied; o22.11–12 — A2a clarifications, reviewed with A2a's CODE verification 2026-10-17) · amended 2026-10-18 (o22.13 — A2b clarifications; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied; o22.14 — Part B: commands and view; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied) · amended 2026-10-19 (o23 — unit 5.4c: the pending submit; accepted after DESIGN review 2026-10-19, round 2 PASS WITH FINDINGS applied as o23.13) · amended 2026-11-18 (o24 — B4 fixes: a per-host cap on concurrent ssh/rsync, an app-owned keepalive, the wrapper waits for its session; accepted after DESIGN review 2026-11-18, rounds 1–3 PASS WITH FINDINGS applied) · amended 2026-11-18 (o25 — unit 5.4b: `Lost` terminal, the bounded re-enqueue with a server-side counter, the `Indeterminate` count; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o25.14) · amended 2026-11-18 (o26 — unit 5.5: the memory and disk preflight; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o26.13; o26.14 — Part A clarifications) · amended 2026-11-25 (o27 — a run target for the five fan-outs, the source job's target preselected, `%maxcore` fitted to the chosen target by one Rust core shared with MCP; accepted by Anton 2026-11-25 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o27.12; o27.13 — Part A clarifications; o27.14 — Part A verification) · amended 2026-12-11 (o28 — real run times (A10): a run-time pair on one clock, the end from `.exit_code`'s mtime, a laptop-only backfill; accepted by Anton 2026-12-11 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS (7 LOW) applied)
+**Status:** Accepted · 2026-10-02 (Proposed → Accepted after the review + acceptance amendments below) · amended 2026-10-03 (probe; probe review; d′ resolution — ready for implementation; l — unit 5.2 script and classifier shape; m — 5.3 submit rules; n — 5.1 Part B profile and connection test) · amended 2026-10-05 (o — 5.3 transport, sync and monitoring; accepted after DESIGN round 4; o13 — Part A2 amendments, accepted after DESIGN review 2026-10-05; o14 — B1 amendments, accepted after DESIGN review 2026-10-05) · amended 2026-10-06 (o15 — B1 Part B: the in-flight guard's scope, accepted after DESIGN review 2026-10-06; o16 — B2: the remote live log is pushed, accepted after DESIGN review 2026-10-06; o17 — B2 Part A: classifier `Cancelled` terminal, drain while watched, accepted after DESIGN review 2026-10-06; o18 — B2 Part B: exit leaves in-flight ssh/rsync to the OS, accepted after DESIGN review 2026-10-06; o19 — B3: the poller's remote state reaches the view, accepted after DESIGN review 2026-10-06) · amended 2026-10-07 (o20 — B3 Part B: run target remembered app-wide, run target only via Create & Run, Withdraw confirms; accepted after DESIGN review 2026-10-07) · amended 2026-10-17 (o21 — Cancel refuses a live remote job before the guard; accepted after DESIGN review 2026-10-17; o22 — unit 5.4a: remote cancel, the pending cancel and the guard; accepted after DESIGN review 2026-10-17, round 2 PASS WITH FINDINGS applied; o22.11–12 — A2a clarifications, reviewed with A2a's CODE verification 2026-10-17) · amended 2026-10-18 (o22.13 — A2b clarifications; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied; o22.14 — Part B: commands and view; accepted after DESIGN review 2026-10-18, round 2 PASS WITH FINDINGS applied) · amended 2026-10-19 (o23 — unit 5.4c: the pending submit; accepted after DESIGN review 2026-10-19, round 2 PASS WITH FINDINGS applied as o23.13) · amended 2026-11-18 (o24 — B4 fixes: a per-host cap on concurrent ssh/rsync, an app-owned keepalive, the wrapper waits for its session; accepted after DESIGN review 2026-11-18, rounds 1–3 PASS WITH FINDINGS applied) · amended 2026-11-18 (o25 — unit 5.4b: `Lost` terminal, the bounded re-enqueue with a server-side counter, the `Indeterminate` count; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o25.14) · amended 2026-11-18 (o26 — unit 5.5: the memory and disk preflight; accepted after DESIGN review 2026-11-18: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o26.13; o26.14 — Part A clarifications) · amended 2026-11-25 (o27 — a run target for the five fan-outs, the source job's target preselected, `%maxcore` fitted to the chosen target by one Rust core shared with MCP; accepted by Anton 2026-11-25 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied as o27.12; o27.13 — Part A clarifications; o27.14 — Part A verification) · amended 2026-12-11 (o28 — real run times (A10): a run-time pair on one clock, the end from `.exit_code`'s mtime, a laptop-only backfill; accepted by Anton 2026-12-11 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS (7 LOW) applied) · amended 2026-12-12 (o29 — one automatic retry of a job lost to a server restart (A8), superseding o25.1's "no automatic restart" for that case; accepted by Anton 2026-12-12 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS (2 MED, 6 LOW) applied)
 
 Refines [ADR-003](adr-003-execution-backend.md) (the `ExecutionBackend` trait + job state
 machine) and extends [ADR-023](adr-023-server-agnostic-remote-execution.md) (one `SshBackend`
@@ -132,7 +132,7 @@ then uses:
 
 **`never-started` is NOT folded into `lost`, and is NOT a new terminal state.** Argument: `lost`
 is *terminal* and means "a run began and was interrupted" → its recovery is
-**restart-from-last-geometry** (Decision e), which must select and validate a seed from partial
+**restart-from-last-geometry** (Decision e) *(o29, 2026-12-12: a job lost to a server restart is also retried once automatically with the same input, as a new job)*, which must select and validate a seed from partial
 output. `never-started` means **nothing computed** → there is no seed, no partial data, no
 trust question; the safe and correct action is to simply **re-enqueue the original input** and
 return the job to **`queued`**. Conflating the two would force a clean re-submission through the
@@ -2435,7 +2435,7 @@ findings applied the same day; Anton decided MED-B (a per-child `timeout` plus a
        Every other outcome stays what it is today: a transport failure of the first attempt, a
        refused prepare, install, upload, lock or values, `KillUserProcesses` leave the row "not on
        the server" with the manual Retry submit (o22.8's offer rule). A pending submit exists only
-       after the server **answered** a submit the user started (Create & Run or Retry), so the app
+       after the server **answered** a submit the user started (Create & Run or Retry) *(o29: or one the poller started for an automatic retry)*, so the app
        never writes to a server it has not heard from for this job, and B4's "step 0 before any
        write" holds (no submit is allowed before step 0).
     2. **A free slot submits by itself** (Anton). The pending state exists to submit when the slot
@@ -2908,7 +2908,7 @@ findings applied the same day; Anton decided MED-B (a per-child `timeout` plus a
 
 25. **Unit 5.4b: `Lost`, the bounded re-enqueue, the `Indeterminate` count** (2026-11-18; the
     archaeology is the explorer map of that date). Decided by Anton: 25.1 (`Lost` is terminal, no
-    automatic restart), 25.4's plan binding (check the re-derived input, stop on a mismatch), 25.4's
+    automatic restart — *superseded for a job lost to a server restart by o29*), 25.4's plan binding (check the re-derived input, stop on a mismatch), 25.4's
     bound on repeated refusals (`failed` after 3), 25.7 (ready on a not-installed collect), 25.10's
     two live checks; the rest are the orchestrator's within Decisions d, l and o22.1. DESIGN round 1:
     FAIL (2 HIGH + 8 MED + 13 LOW), all applied in this text. Today the classifier already emits
@@ -2935,7 +2935,7 @@ findings applied the same day; Anton decided MED-B (a per-child `timeout` plus a
          table has no status CHECK; adding one is a table rebuild), the value is written only by the
          poller's finalise for a remote row, and the v21/v22 CHECKs already reject the pending
          columns on it — which `finalize_job_conn` NULLs.
-       - **No automatic restart** in Phase 5: restart-from-last-geometry stays Decision e's open
+       - **No automatic restart** *(superseded for a job lost to a server restart by o29: one automatic retry as a new job)* in Phase 5: restart-from-last-geometry stays Decision e's open
          path; the user starts a new job.
     2. **Before the terminal write: sweep, then evidence.**
        - Row 8's `orphans` are non-empty only with a current `boot_id` (a wrapper that died in the
@@ -3908,6 +3908,184 @@ findings applied the same day; Anton decided MED-B (a per-child `timeout` plus a
         while ORCA ran, `lost`), `output.out`'s mtime could serve as an end (≤ 1 s from `.exit_code` where
         both exist). The ADR leaves those ends unknown — honest, and no third source of "end" to explain.
 
+29. **One automatic retry of a job lost to a server restart (A8)** (2026-12-12; post-M5 wave 2, item A8
+    of the sultone handoff — "a job computing during a server restart or a power cut becomes `lost`;
+    repeat the same input automatically, with an attempt limit"). **Supersedes o25.1's "no automatic
+    restart"** for the one case below; everything else of o25.1 stands (`Lost` is terminal; the user
+    decides what follows any other `lost`). Decision e's restart-from-last-geometry and its Open
+    question (e) are untouched. DESIGN round 1: FAIL (2 HIGH, 8 MED, 9 LOW), applied in this text; three
+    forks it raised decided by Anton the same day; round 2: PASS WITH FINDINGS (2 MED, 6 LOW), applied.
+    **Accepted** by Anton 2026-12-12. Anchors are at `9b8f1cf`.
+
+    **Problem.** On uni a restart or a UPS-length power cut turns every running job `lost`
+    (classifier row 8, `remote/classify.rs:214-220`). In M5 one such job (`9d9f775b…`) was re-run by
+    hand. Nothing in the app re-runs a `lost` job: o25.1 forbids it (`:2938-2939`), the manual Retry
+    takes only a `queued` job the server reports as not on it (`ssh_backend.rs:761-775`), and the same
+    job id cannot be resubmitted — `.started` is write-once (`wrapper.sh:269-273`) and `submit.sh`
+    refuses a dir holding it (`MARKERS`, `:96-97`). Local jobs are out of scope by construction: the
+    local reconcile writes `failed`, never `lost` (`local_backend.rs:799-843`).
+
+    Decided by Anton (2026-12-12), on the orchestrator's leans:
+    - **F1 — only a job lost after a server restart.** A retry is considered only for
+      `Evidence::Lost { stale_boot: true }` (`poller/evidence.rs:56`, `:78-79`): `.started` names a boot
+      that is no longer the server's (Decision d's boot rule) — **the server restarted since the job
+      started**. (That is all `stale_boot` proves: with the laptop offline overnight, a wrapper that died
+      in the same boot followed by a later reboot reads the same; F3 bounds the cost.) A same-boot `lost`
+      (the wrapper itself died — a SIGKILL, an OOM kill of the wrapper; ORCA's own crash with a live
+      wrapper is `failed`, row 6) stays terminal with no retry.
+    - **F2 — a new job, the lost one kept as evidence.** The retry is a **new job** (new id, new job dir,
+      rule #3) with the **same upload set** — `input_content` and `aux_files_json` copied byte for byte —
+      on the same run target. The lost job stays `lost`, with its evidence.
+    - **F3 — at most one automatic retry per original**, never a retry of a retry.
+    - **F4 — the poller does it, through the first-submit path** (item 4), every server gate unchanged,
+      only if the profile is still a run target.
+    - **F5 — visible and switchable:** audit rows, `get_job` `retry_of`/`retried_as`, links in both
+      details, a per-profile `auto_retry_lost` switch (default on).
+    - **F6 — the same input only.** No restart from the last geometry.
+    - **Fork A (round 1) — the profile changed since the lost job was submitted** (the derived `%pal`
+      would differ): **no retry**, reason "the server profile changed since the job was submitted". The
+      upload set stays identical (as F2, and o25.4's check-and-stop).
+    - **Fork B (round 1) — re-opt children:** the ensemble linkage
+      (`source_ensemble_job_id`/`source_conformer_index`) is **copied**, and the re-opt aggregate treats a
+      `lost` child that has `retried_as` as **superseded** by its retry (it waits for the retry instead of
+      counting the conformer as failed).
+    - **Fork C (round 1) — an `origin='mcp'` job whose grant is revoked:** **no retry** (reason "Claude's
+      grant was revoked"): a revoke is an explicit stop. An expired grant or MCP switched off does not
+      stop the retry — it repeats work already authorised and charges no grant. An `origin='mcp'` job with
+      `grant_id` NULL (a PROPOSED draft Anton ran himself) is retried: there is no grant to revoke.
+
+    The rest are the orchestrator's.
+    1. **Schema v29.**
+       - `jobs.retry_of_job_id TEXT NULL` — **no FK** (like `mcp_audit.job_id`: the link outlives a
+         deleted original; `get_job` returns null for an id that is gone) — and `jobs.auto_retry INTEGER
+         NOT NULL DEFAULT 0 CHECK (auto_retry IN (0,1))`, 1 on a row the poller created as a retry. F3
+         reads `auto_retry`, so deleting an original can never make its retry eligible again.
+       - `CREATE UNIQUE INDEX jobs_one_retry ON jobs(retry_of_job_id) WHERE retry_of_job_id IS NOT NULL`
+         (a job is retried at most once).
+       - `server_profiles.auto_retry_lost INTEGER NOT NULL DEFAULT 1 CHECK (auto_retry_lost IN (0,1))` —
+         **not** a target field: changing it keeps the verification stamp
+         (`update_server_profile_conn`, `server_profiles.rs:162-195`). Touchpoints: `ProfileFields`,
+         `validate`, `from_row`, the TS type, Settings → Servers.
+       - Guarded arms; nothing filled.
+    2. **The decision is pure:** `should_retry(lost_row, evidence, profile, grant) -> Retry | NoRetry(reason)`.
+       NoRetry, each with a stored reason, when: the evidence is not `stale_boot: true`; the job has
+       `auto_retry = 1`; a retry of it exists; `cancel_requested_at` is set ("you cancelled it" — a Cancel
+       recorded during the evidence fetch is folded into the Lost write as `DROPPED_CANCEL_NOTE`,
+       `evidence.rs:155-160`); the profile is gone (`backend_id` NULL), has `auto_retry_lost = 0`, or
+       `run_target()` (`ssh_backend.rs:403-415`: slot count, host, core mask — the same check
+       `persist_submit` makes) refuses it; the profile's mask differs from the one the lost job was
+       submitted with (Fork A: "changed" means **the derived upload differs** — `align_remote_pal`
+       (`ssh_backend.rs:343`) over the copied `input_content` with the profile's current mask, compared by
+       sha256 **by name only** with the same-named files in the lost job's local dir (`input.inp` and the
+       aux names; the dir also holds `output.out`, markers and `.tsp-out/`, which are ignored). `input.inp`
+       is re-checked by the evidence LIST (`artifacts.rs:35`); aux files are the copies written at submit.
+       A mask moved to the same CPU count, or an ORCA-path change after re-verification, is not detected —
+       o25.4's limitation too, the submit-time mask is stored nowhere); the lost job's `job_dir` is NULL or
+       a needed local file is missing or unreadable ("the job's files are not on this computer"); an `origin='mcp'` job's grant is revoked (Fork C). This also covers the third failed
+       evidence fetch (`evidence.rs:249-250`): the verdict came from the collect, so it is decided the
+       same way.
+    3. **Where: inside the Lost transaction (no new scan of terminal rows).** No poller step ever runs on
+       a `lost` row (the candidates SQL lists only live statuses, `poller/plan.rs:125-130`; o25.1 pins it),
+       so the decision cannot be deferred. In `write_evidence`'s `Evidence::Lost { stale_boot: true }`
+       arm (`evidence.rs:234`), `finalise_evidence`'s single locked transaction, after its `live_row`
+       check and the Lost write:
+       - runs `should_retry` on the same snapshot;
+       - on Retry, INSERTs the retry as a `draft` through `create_job_with_source_conn`'s single stamped
+         INSERT, extended with `retry_of_job_id`, `auto_retry = 1` and the copy list (item 5);
+       - writes the audit pre-row (item 6);
+       - appends the decision to the lost row's `error_message`: "Retried automatically as <title> (the
+         server restarted since the job started)." or "Not retried automatically: <reason>.".
+       Then commits. A crash after the commit leaves a visible `draft` retry (honest, the user may run it);
+       a crash before it leaves the job live, and the next step decides again. `get_job` on the lost job
+       never shows `lost` without its decision.
+    4. **The submit: the first-submit path, as MCP step B does it** (`mcp/step_b.rs::remote_step_b`,
+       `:108-130`). The o23 pending path cannot submit a job that was never prepared (it needs
+       coordinates and `submit_pending_since`, `poller.rs:517-518`, `ssh_backend.rs:740-758`). After the
+       commit, on the same step thread, **after the drain and the lost job's `job:status` emit** in both
+       callers of `write_evidence` (`fetch_evidence`, `evidence.rs:188-191`; `evidence_strike`'s terminal
+       branch, `:250-257`) — so the lost row's emit never waits for an upload:
+       1. `in_flight.try_acquire(<retry id>)` — held from before `persist_submit` until the attempt
+          ends, so the next tick cannot label the fresh retry "not on the server" mid-upload, and a user's
+          Retry or Cancel cannot race the poller's writes;
+       2. `announcing_change`, `attempt_with_contact`;
+       3. `submit_remote(db, runner, sink, data_dir, <retry id>, profile_id)` (`ssh_backend.rs:388-399`:
+          `persist_submit` then `upload_and_submit`) — every server gate unchanged (prepare/install,
+          `submit.sh` lock, markers, slot check, claim).
+       The `Poller` already holds everything `submit_remote` needs (`poller.rs:389-407`); no `AppHandle`.
+       Outcomes are those of any first submit: enqueued → an ordinary queued job; slot busy → pending
+       (o23; **o23.1's "a pending submit exists only after the server answered a submit the user
+       started" is amended: or one the poller started for an automatic retry**); a transport failure →
+       queued "not on the server" with the manual Retry; a refusal → its text with Retry; Unknown → as
+       o14. On exit the attempt relies on o18 (an interrupted persist or upload lands in the existing
+       "not on the server" / "submit interrupted" labels).
+    5. **The copy list.** Copied: `input_content`, `aux_files_json` (a NEB job's `product.xyz` travels
+       there, `local_backend.rs:514-524`, `ssh_backend.rs:463`), `scene_json`/`scene_log_json`, the run
+       target (`backend_id`), `group_id`, `pathway_id`, the lineage (`source_ref`/`source_job_id`/
+       `source_note`; `SourceStamp::columns` accepts a Recorded stamp with a NULL id, `lineage.rs:262-273`),
+       the ensemble linkage (Fork B), `origin` and `mcp_target` (`refuse_off_target_conn` refuses an MCP
+       draft with a NULL `mcp_target`); the title with " (retry)". **Not** copied (NULL): `grant_id`,
+       `mcp_state`, `mcp_reasons` — the retry charges no grant and is not counted in `max_in_flight`
+       (`grant.rs:229-236`). Charge and multiplicity ride inside `input_content`; they are not columns.
+       `mcp/steps.rs:14-17`'s "`origin='mcp'` is written only by `decide_conn`" gains the retry as a
+       second writer.
+       **Post-condition (rule #9):** the retry's `input_content` and `aux_files_json` hash equal to the
+       lost row's (in the transaction; it checks what the same INSERT copied, so its negative control must
+       break the copy itself, e.g. insert from another column); and **inside `persist_submit`'s
+       transaction, before its UPDATE** (a `pub(crate)` variant taking the expected `(name, sha256)`
+       list), the retry's derived upload set (as `write_local_dir`/`submit_args` compute it) must equal
+       the same-named files in the lost job's local dir. A mismatch rolls the transaction back — the
+       retry really stays a `draft` — and a separate write records why (this is how Fork A is enforced if
+       the mask changed between the decision and the derive).
+    6. **Audit.** Two rows, `tool = 'app:auto_retry'`, no grant, `job_id` = the retry:
+       - a **pre-row** in the creation transaction, `disposition` NULL,
+         `reasons = [{"row":"auto_retry","message":"retry of <id>: the server restarted since the job started"}]`;
+       - an **outcome row** after the submit, in step C's encoding
+         (`[{"row":"state",…},{"row":"step_b","message":<describe(attempt)>}]`, `audit.rs:31-37`,
+         `step_b.rs:133-138`), with the o26 memory notice and the `%pal` notice folded into the message
+         (the poller has no caller to return them to).
+       `disposition` (the MCP classifier's vocabulary) is never set on these rows. No MCP tool reads
+       `mcp_audit`; Anton's Settings → MCP audit list shows them. Experiment metrics filter
+       `tool NOT LIKE 'app:%'` (`m5-metrics-journal.md`).
+    7. **MCP.** `get_job` gains `retry_of` and `retried_as` (ids or null; `retried_as` is one probe on
+       `jobs_one_retry`). Its description gains "retry_of / retried_as: automatic-retry links, else null."
+       (57 B with its trailing space: 1,032 + 57 = 1,089 < 1,100; the cap unchanged, the pinned `GET_JOB_LEN` moves 1,032 → 1,089). `list_jobs` is not extended (the o28 page
+       margin is 94 B); the retry is its own row there. `wait_for_jobs` is unchanged — it reports the
+       `lost` change, whose `get_job` already carries `retried_as` (item 3), so an agent never sees a
+       window to resubmit by hand. "Cancel Claude's jobs" takes a snapshot and can miss a retry created
+       just after it (negligible; the retry is visible and cancellable).
+    8. **UI.** The lost job's detail shows the stored decision line with a link to the retry; the retry's
+       detail: "Automatic retry of <title>" with a link. Settings → Servers: the `auto_retry_lost` checkbox
+       with one explanatory line. The re-opt aggregate (Fork B): the superseded child is filtered **in the Rust read** of a
+       re-opt's children (`commands/jobs.rs:374-378`), `AND NOT (j.status = 'lost' AND EXISTS (SELECT 1
+       FROM jobs r WHERE r.retry_of_job_id = j.id))`, so every count (`children`,
+       `freq_requested_count`, `mode_inconsistent`, `provisional`) sees one row per conformer; a deleted
+       retry makes the lost child reappear as failed, which is correct. (`reopt-aggregate.ts:74-75`'s text
+       is optional.)
+    9. **Run times (o28):** the lost job keeps its start-only pair; the retry gets its own. No interaction.
+    10. **Not changed:** the classifier, `wrapper.sh`, `submit.sh`, `collect.sh`, row 11's re-enqueue, the
+        manual Retry, `Lost` as a terminal state, local jobs.
+    11. **Propagation (rides with the unit):** `wiki/modules/remote-jobs.md` ("Nothing restarts a `lost`
+        job automatically"), `wiki/modules/frontend.md` ("terminal, no automatic restart"), (inside this ADR,
+        placed at acceptance: the o25 header, Decision d, o23.1); ADR-027's audit paragraph
+        (~:553) and `mcp/audit.rs`'s "What gets a row" (app rows); `mcp/steps.rs:14` (a second `origin`
+        writer); `models/job.rs:43` and `poller/lost.rs:2-3` doc comments; `m5-metrics-journal.md` ("no
+        automatic retry, A8"); ROADMAP's A8 marker.
+    12. **Part A clarifications** (2026-12-12, from the implementer's report; orchestrator, within o29's
+        intent). **They win over 29.1–29.11 where they differ.**
+        1. **The decision runs on every `lost` write**, not only in the `stale_boot: true` arm: a same-boot
+           `lost` stores "Not retried automatically: the server did not restart; the job's wrapper died in the
+           same boot." — so item 2's first NoRetry reason is a real, tested refusal and item 3's "never `lost`
+           without its decision" holds for every `lost`.
+        2. **"The job's files are not on this computer" is checked before Fork A's comparison** (the comparison
+           needs the files); otherwise item 2's order.
+        3. **Two more refusal reasons**, for cases item 2 does not name: "its upload cannot be prepared again
+           (…)" when re-deriving the upload errors, and "the retry could not be created (…)" when the INSERT or
+           its in-transaction hash check fails. That failure rolls back **to a savepoint** inside the Lost
+           transaction, so the Lost write and its decision line still commit (a whole-transaction rollback
+           would leave the job live, re-fetching its evidence every step).
+        4. **Audit `args`** = `{"retry_of": <id>, "profile_id": <id>}`; the decision line is appended to
+           `error_message` after a newline.
+
 ## Alternatives rejected
 
 - **Queue on the laptop.** The laptop is offline 22:00–08:00, so a laptop-side queue would idle
@@ -3936,7 +4114,7 @@ findings applied the same day; Anton decided MED-B (a per-child `timeout` plus a
   listed only `uploading → running → syncing`): `lost` is required to represent "interrupted, no
   `.exit_code`". (The `uploading`/`syncing` transient states from the ROADMAP are orthogonal and
   still apply to the rsync phases.) **o22.5** adds the transient **`Cancelling`** (remote only, unit 5.4a);
-  **o25.1** adds the terminal **`Lost`** (remote only, unit 5.4b): no automatic restart, no schema
+  **o25.1** adds the terminal **`Lost`** (remote only, unit 5.4b): no automatic restart (o29: except one retry, as a new job, of a job lost to a server restart), no schema
   version, live for no predicate.
 - **Domain rule #4.** Rule #4 today reads as a **global** "default concurrency = 1". This ADR
   makes concurrency a **per-backend/profile** setting (Local = 1; each server profile carries its

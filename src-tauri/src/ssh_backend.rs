@@ -393,8 +393,60 @@ pub fn submit_remote(
     job_id: &str,
     profile_id: &str,
 ) -> Result<SubmitAttempt, AppError> {
-    let plan = persist_submit(db, data_dir, job_id, profile_id)?;
+    let plan = persist_submit(db, data_dir, job_id, profile_id, None)?;
     upload_and_submit(db, runner, sink, &plan)
+}
+
+/// [`submit_remote`] for an automatic retry (ADR-024 o29 item 5): `expected` is the upload set the
+/// retry must carry — `(name, sha256)` of the same-named files in the lost job's local dir. Checked
+/// inside the persist transaction, before its write ([`UploadSet::check`]): a retry whose derived
+/// upload differs (the profile's mask changed since the decision, or the copy is wrong) stays a
+/// `draft`, its `error_message` says why, and nothing reaches the server.
+pub(crate) fn submit_remote_expecting(
+    db: &DbState,
+    runner: &dyn CommandRunner,
+    sink: &dyn PollerSink,
+    data_dir: &Path,
+    job_id: &str,
+    profile_id: &str,
+    expected: &[(String, String)],
+) -> Result<SubmitAttempt, AppError> {
+    let plan = persist_submit(db, data_dir, job_id, profile_id, Some(expected))?;
+    upload_and_submit(db, runner, sink, &plan)
+}
+
+/// The upload-set post-condition of an automatic retry's persist step (ADR-024 o29 item 5, rule #9).
+pub(crate) struct UploadSet;
+
+impl UploadSet {
+    /// `files` — what the persist step will upload, as `submit_args` listed and hashed the local dir —
+    /// must be exactly `expected`, name for name and sha256 for sha256. `Err` says how they differ.
+    pub(crate) fn check(files: &[crate::remote::sync::FileDigest], expected: &[(String, String)]) -> Result<(), String> {
+        let derived: std::collections::BTreeMap<&str, Option<&str>> = files
+            .iter()
+            .map(|f| {
+                let sha = match &f.digest {
+                    Digest::Sha256(hex) => Some(hex.as_str()),
+                    Digest::Symlink(_) => None,
+                };
+                (f.name.as_str(), sha)
+            })
+            .collect();
+        let wanted: std::collections::BTreeMap<&str, &str> = expected.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
+        let missing: Vec<&str> = wanted.keys().filter(|n| !derived.contains_key(*n)).copied().collect();
+        let extra: Vec<&str> = derived.keys().filter(|n| !wanted.contains_key(*n)).copied().collect();
+        let differing: Vec<&str> =
+            wanted.iter().filter(|(n, h)| derived.get(*n).is_some_and(|got| *got != Some(**h))).map(|(n, _)| *n).collect();
+        if missing.is_empty() && extra.is_empty() && differing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "the retry's upload set is not the lost job's (missing [{}], extra [{}], differing [{}])",
+            missing.join(" "),
+            extra.join(" "),
+            differing.join(" ")
+        ))
+    }
 }
 
 /// The run-target gate (n item 2): `verified_at` gates new submits and retries only (n 6a). Also the
@@ -416,7 +468,17 @@ pub(crate) fn run_target(profile: &ServerProfile) -> Result<&str, AppError> {
 /// Steps 1–2: the checks that need no ssh, then the coordinates persisted with `queued` in one
 /// transaction (o 3.1). Holds the database lock throughout, so the profile read, the run-target
 /// check and the write are one atomic step: an edit cannot slip between them.
-fn persist_submit(db: &DbState, data_dir: &Path, job_id: &str, profile_id: &str) -> Result<SubmitPlan, AppError> {
+///
+/// `expected` (an automatic retry's, ADR-024 o29 item 5): the upload set is checked against it
+/// inside the transaction, before the write. A mismatch drops the transaction — the row stays a
+/// `draft` with no coordinates — and a **separate** write puts why into its `error_message`.
+fn persist_submit(
+    db: &DbState,
+    data_dir: &Path,
+    job_id: &str,
+    profile_id: &str,
+    expected: Option<&[(String, String)]>,
+) -> Result<SubmitPlan, AppError> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction()?;
     let job = get_job_conn(&tx, job_id)?;
@@ -437,6 +499,17 @@ fn persist_submit(db: &DbState, data_dir: &Path, job_id: &str, profile_id: &str)
     let (local_dir, pal) = write_local_dir(&tx, data_dir, &job, mask)?;
     let (args, upload_bytes) = submit_args(&root, job_id, &coords, mask, &profile.remote_orca_path, &local_dir)?;
     let local = local_dir.to_str().ok_or_else(|| AppError::Internal(format!("local job dir {local_dir:?} is not UTF-8")))?;
+    if let Some(expected) = expected {
+        if let Err(why) = UploadSet::check(&args.files, expected) {
+            drop(tx);
+            let message = format!("Not submitted: {why}; the automatic retry stays a draft.");
+            conn.execute(
+                "UPDATE jobs SET error_message = ?1 WHERE id = ?2 AND status = 'draft' AND remote_host IS NULL",
+                params![message, job_id],
+            )?;
+            return Err(AppError::Conflict(format!("job {job_id}: {why}")));
+        }
+    }
 
     let updated = tx.execute(
         "UPDATE jobs SET status = 'queued', backend_id = ?1, remote_host = ?2, remote_job_dir = ?3, \
@@ -531,8 +604,9 @@ fn memory_inputs(db: &DbState, plan: &SubmitPlan) -> Result<(Result<crate::memor
     Ok((estimate(&job.input_content, RankRule::Remote { core_mask: &plan.args.core_mask }), others))
 }
 
-/// Whether a submit the user started becomes **pending** (ADR-024 o23.1): only when the slot check
-/// answered that it blocks it — slot busy or slot check error. Every other outcome is what it was.
+/// Whether a submit the user started — or one the poller started for an automatic retry (o29, amending
+/// o23.1) — becomes **pending** (ADR-024 o23.1): only when the slot check answered that it blocks it —
+/// slot busy or slot check error. Every other outcome is what it was.
 pub(crate) fn makes_pending(outcome: &SubmitOutcome) -> bool {
     matches!(
         outcome,
@@ -552,9 +626,9 @@ pub(crate) enum PendingWrite {
 }
 
 impl PendingWrite {
-    /// A submit the user started (Create & Run, Retry submit): a slot refusal makes it pending; an
-    /// enqueue clears it; anything else leaves it as it is (NULL — a retry is refused on a pending
-    /// row, o23.8).
+    /// A submit the user started (Create & Run, Retry submit) or an automatic retry's first submit
+    /// (o29 item 4, the same path): a slot refusal makes it pending; an enqueue clears it; anything
+    /// else leaves it as it is (NULL — a retry is refused on a pending row, o23.8).
     pub(crate) fn after_user_attempt(outcome: &SubmitOutcome) -> PendingWrite {
         if makes_pending(outcome) {
             PendingWrite::Set
@@ -932,7 +1006,7 @@ pub(crate) fn reenqueue_plan(
 }
 
 /// Lowercase hex sha256 of `bytes` — the digest `upload_expected` lists for a file.
-fn sha256_of(bytes: &[u8]) -> String {
+pub(crate) fn sha256_of(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

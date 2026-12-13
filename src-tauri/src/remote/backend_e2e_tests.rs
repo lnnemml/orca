@@ -900,6 +900,8 @@ fn a_changed_core_count_fails_a_dropped_job_at_once_against_the_real_scripts() {
 
 /// o25.10 (simulation): a `.started` from another boot (the restart) — the real collector skips
 /// `/proc`, the classifier says `Lost { stale_boot }`, the evidence comes down and the row is `lost`.
+/// Then the automatic retry (ADR-024 o29) against the real scripts: one new job through the first
+/// submit path — prepare, upload, `submit.sh` — at its own job dir, with the lost job's upload set.
 #[test]
 fn a_stale_boot_job_is_lost_against_the_real_scripts() {
     let _serial = serial();
@@ -918,11 +920,27 @@ fn a_stale_boot_job_is_lost_against_the_real_scripts() {
         step,
         StatusStep::Finalised { outcome: Outcome::Lost { orphans: vec![], stale_boot: true }, status: JobStatus::Lost, drain_error: None }
     );
-    assert_eq!(*runner.calls.borrow(), ["label", "run", "rsync", "list"]);
+    assert_eq!(*runner.calls.borrow(), ["label", "run", "rsync", "list", "prepare", "rsync", "submit"], "the evidence, then the retry's submit");
     let job = laptop.job("e2eL1");
     assert_eq!(job.status, JobStatus::Lost);
-    assert!(job.error_message.unwrap().starts_with("Lost: the server restarted while the job ran"));
+    let message = job.error_message.unwrap();
+    assert!(message.starts_with("Lost: the server restarted while the job ran"), "{message}");
     assert_eq!(fs::read_to_string(laptop.data_dir.join("jobs").join("e2eL1").join("output.out")).unwrap(), "SCF ITERATIONS\npartial\n");
+
+    let retry_id: String = laptop
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT id FROM jobs WHERE retry_of_job_id = 'e2eL1' AND auto_retry = 1", [], |r| r.get(0))
+        .unwrap();
+    let retry = laptop.job(&retry_id);
+    assert!(message.ends_with(&format!("\nRetried automatically as {} (the server restarted since the job started).", retry.title)), "{message}");
+    eprintln!("the retry after the real submit.sh: status {:?}, message {:?}", retry.status, retry.error_message);
+    assert_eq!(retry.status, JobStatus::Queued);
+    assert_eq!(retry.remote_job_dir.as_deref(), Some(Lab::str(&remote_job(&lab, &retry_id))), "its own job dir");
+    for name in ["input.inp", "product.xyz"] {
+        assert_eq!(fs::read(remote_job(&lab, &retry_id).join(name)).unwrap(), fs::read(remote.join(name)).unwrap(), "{name}: the same upload");
+    }
 }
 
 /// o25.10 (simulation): a same-boot job whose wrapper is not ours any more (its `.started` names a

@@ -16,7 +16,11 @@
 //!    (its live-row re-check); the 5.4b kinds through [`finalise_evidence`], which also says so when a
 //!    cancel recorded during the fetch is dropped by the write (o25.2). All NULL the pending-cancel
 //!    columns (o22.2);
-//! 4. the live view is **drained** from the local copy, then `job:status`.
+//! 4. the live view is **drained** from the local copy, then `job:status`;
+//! 5. a `Lost` write has also decided the **automatic retry** in its transaction (ADR-024 o29,
+//!    [`super::retry`]): a planned retry is submitted now, after the lost row's emit, so that emit
+//!    never waits for an upload. The third failed fetch's write does the same (its verdict came from
+//!    the collect).
 //!
 //! **`detect_completion` decides nothing and nothing is parsed**: the files are for the log and file
 //! views, and a copy that holds `.exit_code` 0 still ends `cancelled` (rule #6: the evidence path
@@ -35,6 +39,7 @@ use std::path::PathBuf;
 use rusqlite::params;
 
 use super::plan::MAX_FETCH_STRIKES;
+use super::retry::{self, PlannedRetry};
 use super::{finalise, live_row, Poller, StatusStep, Written, LIVE};
 use crate::commands::jobs::finalize_job_conn;
 use crate::commands::settings::DbState;
@@ -146,12 +151,24 @@ impl Evidence {
 /// written only if the row is still this live remote job; a cancel recorded since the step's read
 /// (the job had already stopped) is noted in the message — [`DROPPED_CANCEL_NOTE`] — and its columns
 /// are NULLed by `finalize_job_conn` with the pending submit's. `None` when the row changed.
-fn finalise_evidence(db: &DbState, job_id: &str, coords: &RemoteCoordinates, status: JobStatus, message: &str) -> Result<Option<JobStatus>, AppError> {
+///
+/// A **`Lost`** write also decides the automatic retry in this same transaction (ADR-024 o29 item 3,
+/// [`retry::decide_in_tx`]) — on the row as this transaction read it, with the cancel it read — and
+/// commits the decision line, and a retry's draft with its audit pre-row, with the Lost write or not
+/// at all. The planned retry is returned for the submit after the commit.
+fn finalise_evidence(
+    db: &DbState,
+    job_id: &str,
+    coords: &RemoteCoordinates,
+    evidence: &Evidence,
+    status: JobStatus,
+    message: &str,
+) -> Result<Option<(JobStatus, Option<PlannedRetry>)>, AppError> {
     let conn = db.lock()?;
     let tx = conn.unchecked_transaction()?;
-    if live_row(&tx, job_id, coords)?.is_none() {
+    let Some(before) = live_row(&tx, job_id, coords)? else {
         return Ok(None);
-    }
+    };
     let requested: Option<String> =
         tx.query_row("SELECT cancel_requested_at FROM jobs WHERE id = ?1", params![job_id], |row| row.get(0))?;
     let message = match requested {
@@ -159,8 +176,12 @@ fn finalise_evidence(db: &DbState, job_id: &str, coords: &RemoteCoordinates, sta
         None => message.to_string(),
     };
     finalize_job_conn(&tx, job_id, status, Some(&message))?;
+    let planned = match evidence {
+        Evidence::Lost { .. } => retry::decide_in_tx(&tx, &before, evidence, requested.is_some())?,
+        Evidence::Cancelled | Evidence::CorruptStarted { .. } | Evidence::NeverStarted => None,
+    };
     tx.commit()?;
-    Ok(Some(status))
+    Ok(Some((status, planned)))
 }
 
 impl Poller<'_> {
@@ -182,13 +203,17 @@ impl Poller<'_> {
             Err(reason) => return self.evidence_strike(job, coords, &evidence, outcome, reason),
         };
 
-        let Some(status) = self.write_evidence(job, coords, &evidence, None)? else {
+        let Some((status, planned)) = self.write_evidence(job, coords, &evidence, None)? else {
             return Ok(StatusStep::RowChanged);
         };
         self.memory.forget(&job.id);
         let drain_error = self.drain(&job.id, &local_dir.join("output.out")).err().map(|e| e.to_string());
         self.live.drop_state(&job.id);
         self.sink.status(&job.id, status);
+        // The automatic retry's submit, after the lost row's emit (ADR-024 o29 item 4).
+        if let Some(planned) = &planned {
+            self.submit_retry(planned);
+        }
         Ok(match status {
             JobStatus::Cancelled => {
                 // `Cancelled` carries no drain error; the row is final either way, so say it here.
@@ -211,27 +236,29 @@ impl Poller<'_> {
     }
 
     /// The terminal write of an evidence verdict, guarded on the row still being this live remote
-    /// job: the status written, or `None` when the row changed.
+    /// job: the status written — with a `Lost`'s planned automatic retry (o29) — or `None` when the
+    /// row changed.
     fn write_evidence(
         &self,
         job: &Job,
         coords: &RemoteCoordinates,
         evidence: &Evidence,
         not_downloaded: Option<&str>,
-    ) -> Result<Option<JobStatus>, AppError> {
+    ) -> Result<Option<(JobStatus, Option<PlannedRetry>)>, AppError> {
         let message = evidence.message(not_downloaded);
         match evidence {
-            Evidence::Cancelled => {
-                Ok(self.cancel_row(&job.id, coords, &LIVE, &message)?.then_some(JobStatus::Cancelled))
-            }
+            Evidence::Cancelled => Ok(self
+                .cancel_row(&job.id, coords, &LIVE, &message)?
+                .then_some((JobStatus::Cancelled, None))),
             Evidence::CorruptStarted { cancelled: true, .. } => {
                 let note = self.ended_first_note(&job.id);
-                finalise(self.db, &job.id, coords, JobStatus::Failed, Some(&message), None, None, note)
+                Ok(finalise(self.db, &job.id, coords, JobStatus::Failed, Some(&message), None, None, note)?
+                    .map(|status| (status, None)))
             }
             Evidence::CorruptStarted { cancelled: false, .. } | Evidence::NeverStarted => {
-                finalise_evidence(self.db, &job.id, coords, JobStatus::Failed, &message)
+                finalise_evidence(self.db, &job.id, coords, evidence, JobStatus::Failed, &message)
             }
-            Evidence::Lost { .. } => finalise_evidence(self.db, &job.id, coords, JobStatus::Lost, &message),
+            Evidence::Lost { .. } => finalise_evidence(self.db, &job.id, coords, evidence, JobStatus::Lost, &message),
         }
     }
 
@@ -250,11 +277,16 @@ impl Poller<'_> {
             let written = self.write_evidence(job, coords, evidence, Some(&reason))?;
             // Forgotten even when the row changed: an evidence job never reaches `FetchStopped`.
             self.memory.forget(&job.id);
-            let Some(status) = written else {
+            let Some((status, planned)) = written else {
                 return Ok(StatusStep::RowChanged);
             };
             self.live.drop_state(&job.id);
             self.sink.status(&job.id, status);
+            // The verdict came from the collect, so the retry is decided and submitted the same way
+            // (ADR-024 o29 items 2 and 4), after the lost row's emit.
+            if let Some(planned) = &planned {
+                self.submit_retry(planned);
+            }
             return Ok(match status {
                 JobStatus::Cancelled => StatusStep::Cancelled,
                 status @ (JobStatus::Failed

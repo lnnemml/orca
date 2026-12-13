@@ -51,9 +51,14 @@ fn a_stale_boot_lost_is_fetched_as_evidence_and_written_lost() {
     let j = job(&r);
     assert_eq!(j.status, JobStatus::Lost);
     assert!(j.completed_at.is_some(), "a terminal write stamps completed_at");
+    // The automatic retry's decision (ADR-024 o29 item 3) ends the text: this fixture's local input is
+    // not the derivation the submit would upload now, so it is not retried (`poller::retry::tests`).
     assert_eq!(
         j.error_message.as_deref(),
-        Some("Lost: the server restarted while the job ran; its files were downloaded as evidence.")
+        Some(
+            "Lost: the server restarted while the job ran; its files were downloaded as evidence.\nNot retried automatically: \
+             the server profile changed since the job was submitted."
+        )
     );
     assert_eq!(pending_cancel(&r), (None, None));
     assert_eq!(j.submit_pending_since, None);
@@ -133,9 +138,13 @@ fn same_boot_orphans_are_swept_before_the_job_is_written_lost() {
     assert_eq!(fake.calls(), [Label, Collect, Prepare, Sweep, Collect, Download, List], "ready, sweep, re-classify, then evidence");
     let j = job(&r);
     assert_eq!(j.status, JobStatus::Lost);
+    // A same-boot `lost` is never retried, and says so (ADR-024 o29 items 2–3).
     assert_eq!(
         j.error_message.as_deref(),
-        Some("Lost: the job's wrapper died without an exit code; its files were downloaded as evidence.")
+        Some(
+            "Lost: the job's wrapper died without an exit code; its files were downloaded as evidence.\nNot retried \
+             automatically: the server did not restart; the job's wrapper died in the same boot."
+        )
     );
 }
 
@@ -269,7 +278,10 @@ fn a_cancel_recorded_while_the_job_is_written_lost_is_dropped_with_a_note() {
     });
     assert!(matches!(r.poller(&fake).status_step(ID).unwrap(), StatusStep::Finalised { status: JobStatus::Lost, .. }));
     let message = job(&r).error_message.unwrap();
-    assert!(message.ends_with(DROPPED_CANCEL_NOTE), "{message}");
+    // The note ends the Lost text; the automatic retry's decision follows it (ADR-024 o29: a cancel
+    // recorded during the fetch is "you cancelled it").
+    assert!(message.contains(&format!("evidence. {DROPPED_CANCEL_NOTE}\n")), "{message}");
+    assert!(message.ends_with("\nNot retried automatically: you cancelled it."), "{message}");
     assert_eq!(pending_cancel(&r), (None, None), "its columns are NULLed by that write");
 }
 

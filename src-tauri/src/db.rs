@@ -206,12 +206,27 @@ use crate::error::AppError;
 ///   migration. Guarded ALTERs (column_exists, on `jobs.id` and per column). Existing rows: all three
 ///   NULL.
 ///
+/// - v29: one automatic retry of a job lost to a server restart (ADR-024 o29, unit A8). Two `jobs`
+///   columns, one index and one `server_profiles` column: `jobs.retry_of_job_id TEXT` — **no FK**
+///   (the `mcp_audit.job_id` precedent: the link outlives a deleted original, and `get_job` serves
+///   null for an id that is gone); `jobs.auto_retry INTEGER NOT NULL DEFAULT 0 CHECK (auto_retry IN
+///   (0,1))`, 1 only on a row the poller created as a retry — the "never a retry of a retry" rule
+///   reads it, so deleting an original can never make its retry eligible again;
+///   `jobs_one_retry`, a UNIQUE partial index on `retry_of_job_id` (`WHERE retry_of_job_id IS NOT
+///   NULL`): a job is retried at most once, whatever the code above it does; and
+///   `server_profiles.auto_retry_lost INTEGER NOT NULL DEFAULT 1 CHECK (auto_retry_lost IN (0,1))`, the
+///   per-profile switch (default on). It is **not** a target field: changing it keeps the
+///   verification stamp. Written only by `poller::retry::create_retry_conn` (the two `jobs` columns,
+///   in the Lost transaction) and the profile commands (the switch). Guarded ALTERs (column_exists, on
+///   the table and per column) and `IF NOT EXISTS`. Existing rows: `retry_of_job_id` NULL,
+///   `auto_retry` 0, `auto_retry_lost` 1 — the column defaults; the arm fills nothing.
+///
 /// Unit 5.4b takes **no** schema version (ADR-024 o25.3): the re-enqueue counter is the server's
 /// `.reenqueue-1` claim, and the terminal `lost` status needs no CHECK (the status column has none)
 /// — `finalize_job_conn` writes it and NULLs the pending columns as for any terminal state.
 ///
 /// [`Job::is_remote`]: crate::models::job::Job::is_remote
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 /// The longest `mcp_audit.args` the database accepts, in characters (the v24 CHECK). The writer
 /// (`mcp::audit`) builds a bounded text below it, and cuts and marks anything over it.
@@ -236,9 +251,9 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
 }
 
 /// [`migrate`] stopping at `target`, which must lie in `23..=SCHEMA_VERSION`: every arm up to v23
-/// runs, and each later arm (v24, v25, v26, v27, v28) only when `target` reaches its version. The app
-/// always migrates to [`SCHEMA_VERSION`]; a lower target exists so a test can build a real v23 (or
-/// v24, v25, v26, v27) database that the later arms have **never** touched — a fixture built by migrating to the
+/// runs, and each later arm (v24, v25, v26, v27, v28, v29) only when `target` reaches its version. The
+/// app always migrates to [`SCHEMA_VERSION`]; a lower target exists so a test can build a real v23 (or
+/// v24, v25, v26, v27, v28) database that the later arms have **never** touched — a fixture built by migrating to the
 /// current version and then dropping the later objects would already carry any damage those arms
 /// did to existing rows (the M1b verifier's MED-1).
 fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
@@ -794,6 +809,38 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
             }
         }
         version = 28;
+    }
+
+    // --- v28 -> v29: one automatic retry of a job lost to a server restart (ADR-024 o29, unit A8).
+    // Two `jobs` columns — the link (no FK: it outlives a deleted original) and the retry's own flag
+    // (NOT NULL DEFAULT 0, so every existing row takes 0) — then the unique partial index that keeps
+    // a job retried at most once, then the profile's switch (NOT NULL DEFAULT 1: every existing profile
+    // keeps automatic retry on). Guarded on each table and per column, the index `IF NOT EXISTS`, so a
+    // re-run is a no-op. It fills nothing: a retry row is written only by the poller's Lost
+    // transaction (`poller::retry::create_retry_conn`). ---
+    if version < 29 && target >= 29 {
+        if column_exists(conn, "jobs", "id")? {
+            let columns = [
+                ("retry_of_job_id", "TEXT"),
+                ("auto_retry", "INTEGER NOT NULL DEFAULT 0 CHECK (auto_retry IN (0, 1))"),
+            ];
+            for (col, def) in columns {
+                if !column_exists(conn, "jobs", col)? {
+                    conn.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {col} {def};"))?;
+                }
+            }
+            conn.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_retry ON jobs(retry_of_job_id) \
+                     WHERE retry_of_job_id IS NOT NULL;",
+            )?;
+        }
+        if column_exists(conn, "server_profiles", "id")? && !column_exists(conn, "server_profiles", "auto_retry_lost")? {
+            conn.execute_batch(
+                "ALTER TABLE server_profiles ADD COLUMN auto_retry_lost INTEGER NOT NULL DEFAULT 1 \
+                     CHECK (auto_retry_lost IN (0, 1));",
+            )?;
+        }
+        version = 29;
     }
 
     // Persist the resulting version so subsequent runs skip completed steps.
@@ -3013,10 +3060,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orcastudio-v28-fresh-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let conn = init_db(&dir).unwrap();
-        assert_eq!(SCHEMA_VERSION, 28);
-        assert_eq!(current_version(&conn).unwrap(), 28);
+        assert!(SCHEMA_VERSION >= 28);
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
         let cols = column_names(&conn, "jobs");
-        assert_eq!(&cols[cols.len() - 4..], ["source_note", "run_started_at", "run_ended_at", "run_clock"]);
+        let at = cols.iter().position(|c| c == "source_note").unwrap();
+        assert_eq!(&cols[at..at + 4], ["source_note", "run_started_at", "run_ended_at", "run_clock"]);
         conn.execute("INSERT INTO jobs (id, title, input_content) VALUES ('n', 't', '! SP')", []).unwrap();
         assert_eq!(job_run_times(&conn), vec![("n".into(), None, None, None)]);
         let table: String = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'", [], |r| r.get(0)).unwrap();
@@ -3097,6 +3145,173 @@ mod tests {
         let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(fk_violations, 0);
         eprintln!("v27 -> v28: {} tables unchanged; {jobs} jobs, all three run-time columns NULL; integrity {integrity}; 0 FK violations", before.len());
+    }
+
+    // --- v29: one automatic retry of a lost job (ADR-024 o29, unit A8) ------------------------------
+
+    /// A real v28 database the v29 arm has **never** run on (MED-1, as for v24–v28):
+    /// [`v27_db_with_terminal_jobs`] migrated by `migrate_to(.., 28)`, with a run-time pair stored and a
+    /// remote `lost` job — the row a migration that backfilled retry links by SQL would touch.
+    fn v28_db_with_a_lost_job() -> Connection {
+        let conn = v27_db_with_terminal_jobs();
+        migrate_to(&conn, 28).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 28);
+        assert!(!column_exists(&conn, "jobs", "retry_of_job_id").unwrap(), "the v29 arm never ran");
+        assert!(!column_exists(&conn, "server_profiles", "auto_retry_lost").unwrap(), "the v29 arm never ran");
+        conn.execute_batch(
+            "UPDATE jobs SET run_started_at = '2026-12-11 08:00:00', run_clock = 'laptop' WHERE id = 'full';
+             UPDATE jobs SET status = 'lost', completed_at = '2026-12-11 09:00:00', \
+                 error_message = 'Lost: the server restarted while the job ran' \
+                 WHERE remote_host IS NOT NULL AND status = 'running';",
+        )
+        .unwrap();
+        let lost: i64 = conn.query_row("SELECT COUNT(*) FROM jobs WHERE status = 'lost'", [], |r| r.get(0)).unwrap();
+        assert!(lost >= 1, "the fixture holds a lost job");
+        conn
+    }
+
+    /// The retry columns of every job and the switch of every profile, by id.
+    fn retry_columns(conn: &Connection) -> (Vec<(String, Option<String>, i64)>, Vec<(String, i64)>) {
+        let mut stmt = conn.prepare("SELECT id, retry_of_job_id, auto_retry FROM jobs ORDER BY id").unwrap();
+        let jobs = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+        let mut stmt = conn.prepare("SELECT id, auto_retry_lost FROM server_profiles ORDER BY id").unwrap();
+        let profiles = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        (jobs, profiles)
+    }
+
+    /// v29 on a fresh database: the two `jobs` columns in order after `run_clock`, the profile switch
+    /// last, their defaults on a new row (NULL, 0, 1), both CHECKs, and the unique partial index.
+    #[test]
+    fn fresh_db_migrates_to_v29_with_the_retry_columns() {
+        let dir = std::env::temp_dir().join(format!("orcastudio-v29-fresh-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let conn = init_db(&dir).unwrap();
+        assert_eq!(SCHEMA_VERSION, 29);
+        assert_eq!(current_version(&conn).unwrap(), 29);
+        let cols = column_names(&conn, "jobs");
+        assert_eq!(&cols[cols.len() - 3..], ["run_clock", "retry_of_job_id", "auto_retry"]);
+        assert_eq!(column_names(&conn, "server_profiles").last().map(String::as_str), Some("auto_retry_lost"));
+        conn.execute("INSERT INTO jobs (id, title, input_content) VALUES ('n', 't', '! SP')", []).unwrap();
+        conn.execute(
+            "INSERT INTO server_profiles (id, name, host, remote_orca_path, remote_scratch_dir) VALUES ('p', 'p', 'uni', '/opt/orca/orca', '/s')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(retry_columns(&conn), (vec![("n".into(), None, 0)], vec![("p".into(), 1)]));
+        assert!(conn.execute("UPDATE jobs SET auto_retry = 2 WHERE id = 'n'", []).is_err(), "auto_retry is 0 or 1");
+        assert!(conn.execute("UPDATE jobs SET auto_retry = NULL WHERE id = 'n'", []).is_err(), "auto_retry is NOT NULL");
+        assert!(conn.execute("UPDATE server_profiles SET auto_retry_lost = 2", []).is_err(), "auto_retry_lost is 0 or 1");
+        let index: String = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_one_retry'", [], |r| r.get(0))
+            .unwrap();
+        assert!(index.contains("UNIQUE") && index.contains("WHERE retry_of_job_id IS NOT NULL"), "{index}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rule #9 on the v29 migration (o29 item 1: "nothing filled"): every table of a real v28 database
+    /// keeps every row and every value, column for column — the lost job and the stored run-time pair
+    /// among them — and every job and profile reads the new columns' defaults only.
+    /// NEGATIVE CONTROLS: an `UPDATE jobs SET title = ''` in the v29 arm → `ctl:v29_full_row` red; a SQL
+    /// fill (`UPDATE jobs SET auto_retry = 1 WHERE status = 'lost'`) in the arm → `ctl:v29_no_fill` red.
+    #[test]
+    fn migrate_v28_to_v29_keeps_every_row_and_fills_nothing() {
+        let conn = v28_db_with_a_lost_job();
+        let before = snapshot_tables(&conn, "");
+        migrate(&conn).expect("v28 -> v29");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "[ctl:v29_full_row] {table}: no row changed");
+        }
+        let (jobs, profiles) = retry_columns(&conn);
+        assert!(!jobs.is_empty() && !profiles.is_empty());
+        let filled: Vec<_> = jobs.iter().filter(|(_, of, flag)| of.is_some() || *flag != 0).collect();
+        assert_eq!(filled, Vec::<&(String, Option<String>, i64)>::new(), "[ctl:v29_no_fill] no job is a retry");
+        assert!(profiles.iter().all(|(_, on)| *on == 1), "[ctl:v29_no_fill] every profile keeps the default: {profiles:?}");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        migrate(&conn).expect("v29 -> v29 no-op");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    /// NEGATIVE CONTROL for the guarded ALTERs (`ctl:v29_guard`): re-running the v29 arm over a database
+    /// that already has its columns and index (the version set back to 28) is a no-op, not a
+    /// "duplicate column" error, and keeps stored values. Make an ALTER unguarded → red.
+    #[test]
+    fn the_v29_arm_reruns_over_its_own_columns() {
+        let conn = v28_db_with_a_lost_job();
+        migrate(&conn).expect("v28 -> v29");
+        conn.execute_batch(
+            "UPDATE jobs SET retry_of_job_id = 'full', auto_retry = 1 WHERE id = 'm-queued';
+             UPDATE server_profiles SET auto_retry_lost = 0;
+             UPDATE settings SET value = '28' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        let rerun = migrate(&conn);
+        assert!(rerun.is_ok(), "[ctl:v29_guard] the v29 arm again, over its own columns: {rerun:?}");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        let (jobs, profiles) = retry_columns(&conn);
+        assert!(jobs.contains(&("m-queued".into(), Some("full".into()), 1)), "the re-run keeps a stored link: {jobs:?}");
+        assert!(profiles.iter().all(|(_, on)| *on == 0), "the re-run keeps a stored switch: {profiles:?}");
+    }
+
+    /// o29 item 1 (F3): `jobs_one_retry` refuses a second row naming the same original, whatever the
+    /// code above it does, and admits any number of rows naming none. NEGATIVE CONTROL
+    /// (`ctl:v29_one_retry`): drop the `CREATE UNIQUE INDEX` from the v29 arm → the second insert passes
+    /// → red.
+    #[test]
+    fn a_job_is_retried_at_most_once_by_the_index() {
+        let conn = v28_db_with_a_lost_job();
+        migrate(&conn).unwrap();
+        let insert = |id: &str, of: Option<&str>| {
+            conn.execute(
+                "INSERT INTO jobs (id, title, input_content, retry_of_job_id, auto_retry) VALUES (?1, 't', '! SP', ?2, ?3)",
+                rusqlite::params![id, of, i64::from(of.is_some())],
+            )
+        };
+        insert("r1", Some("full")).expect("the first retry of `full`");
+        let second = insert("r2", Some("full"));
+        match second {
+            Err(rusqlite::Error::SqliteFailure(e, _)) => assert_eq!(e.extended_code, 2067, "[ctl:v29_one_retry] {e:?}"),
+            other => panic!("[ctl:v29_one_retry] a second retry of one job must fail the unique index: {other:?}"),
+        }
+        insert("n1", None).expect("no link");
+        insert("n2", None).expect("no link, twice: the index is partial");
+        insert("r3", Some("gone")).expect("no FK: a link may name a job that is gone");
+    }
+
+    /// The v29 migration on a copy of a real v28 database (rule #9). Every table keeps every row and every
+    /// value, column for column; every job reads `retry_of_job_id` NULL and `auto_retry` 0, every profile
+    /// `auto_retry_lost` 1; the integrity and FK checks pass. Run by hand on a scratch copy — this test
+    /// migrates the file it is given:
+    /// `ORCASTUDIO_V28_DB_COPY_FOR_V29=/scratch/orcastudio.db cargo test real_v28_db_copy_migrates_to_v29 -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs ORCASTUDIO_V28_DB_COPY_FOR_V29 = a scratch copy of a real v28 orcastudio.db"]
+    fn real_v28_db_copy_migrates_to_v29_without_touching_any_row() {
+        let Ok(path) = std::env::var("ORCASTUDIO_V28_DB_COPY_FOR_V29") else {
+            panic!("set ORCASTUDIO_V28_DB_COPY_FOR_V29 to a scratch copy of a v28 database");
+        };
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 28, "the copy must be a v28 database");
+        let before = snapshot_tables(&conn, "");
+        migrate(&conn).expect("v28 -> v29 on the real copy");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "{table}: no row changed");
+            eprintln!("{table}: {} rows, {} columns unchanged", rows.len(), cols.len());
+        }
+        let (jobs, filled): (i64, i64) = conn
+            .query_row("SELECT COUNT(*), COUNT(retry_of_job_id) + SUM(auto_retry) FROM jobs", [], |r| {
+                Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0)))
+            })
+            .unwrap();
+        assert_eq!(filled, 0, "the arm fills nothing");
+        let off: i64 = conn.query_row("SELECT COUNT(*) FROM server_profiles WHERE auto_retry_lost <> 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(off, 0, "every profile keeps the default");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk_violations, 0);
+        eprintln!("v28 -> v29: {} tables unchanged; {jobs} jobs, no retry link; integrity {integrity}; 0 FK violations", before.len());
     }
 
     /// The v27 migration on a copy of a real v26 database (rule #9). Every table keeps every row and

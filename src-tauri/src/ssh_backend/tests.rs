@@ -1051,3 +1051,22 @@ fn the_poller_sent_submits_carry_no_memory_check() {
         assert!(source.contains("submit_call"), "{name} sends through submit_call");
     }
 }
+
+/// ADR-024 o29 item 5: the upload-set check passes exactly the expected list and names every
+/// difference — a missing file, an extra one, other bytes, and a symlink where a file was expected.
+#[test]
+fn the_upload_set_check_names_every_difference() {
+    use crate::remote::sync::FileDigest;
+    let file = |name: &str, sha: &str| FileDigest { name: name.into(), digest: Digest::Sha256(sha.into()) };
+    let expected = vec![("input.inp".to_string(), "aa".to_string()), ("product.xyz".to_string(), "bb".to_string())];
+    assert_eq!(UploadSet::check(&[file("input.inp", "aa"), file("product.xyz", "bb")], &expected), Ok(()));
+    assert_eq!(
+        UploadSet::check(&[file("input.inp", "ab"), file("extra.xyz", "cc")], &expected),
+        Err("the retry's upload set is not the lost job's (missing [product.xyz], extra [extra.xyz], differing [input.inp])".into())
+    );
+    let link = FileDigest { name: "product.xyz".into(), digest: Digest::Symlink("x".into()) };
+    assert_eq!(
+        UploadSet::check(&[file("input.inp", "aa"), link], &expected),
+        Err("the retry's upload set is not the lost job's (missing [], extra [], differing [product.xyz])".into())
+    );
+}

@@ -808,7 +808,13 @@ started on the server after one re-enqueue … see .tsp-out"). The fetching flag
 (its count acted on), row 1 with `.cancelled` through `finalise`, the 5.4b kinds through
 `finalise_evidence` (one transaction, the live-row re-check; a cancel recorded meanwhile is dropped
 by the write with "A pending cancel was dropped: the job had already stopped.") — then the drain and
-`job:status` (the order of the fetch above) → `Cancelled` or `Finalised` (status `failed` or `lost`). **`detect_completion` decides nothing and nothing is
+`job:status` (the order of the fetch above) → `Cancelled` or `Finalised` (status `failed` or `lost`).
+A **`lost`** write also decides the **automatic retry** in that same transaction (ADR-024 o29,
+`poller/retry.rs`; `remote-jobs.md` § One automatic retry): a job lost to a server restart becomes one
+new `draft` with the same upload set, and the decision line ends the lost row's text; a planned retry
+is submitted **after** the drain and the lost row's `job:status`, on the step's thread, under the
+retry's own in-flight guard, through the first-submit path (`submit_remote_expecting`). The third
+failed fetch's terminal write does the same. **`detect_completion` decides nothing and nothing is
 parsed**: a copy holding `.exit_code` 0 still ends `cancelled` (rule #6: the evidence path never
 claims completion). The guarantee is the LIST check's moment, no more (a process the sweep could not
 kill may write afterwards). A failed evidence fetch counts a strike with its own text →

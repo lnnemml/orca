@@ -131,7 +131,7 @@ pub fn remote_step_b(
 }
 
 /// A remote attempt in words: its outcome first, then the memory notice and the `%pal` notice.
-fn describe(attempt: &SubmitAttempt, profile_id: &str) -> String {
+pub(crate) fn describe(attempt: &SubmitAttempt, profile_id: &str) -> String {
     let mut parts = vec![attempt.outcome.failure().unwrap_or_else(|| format!("enqueued on server profile {profile_id}"))];
     parts.extend(attempt.memory_notice.clone());
     parts.extend(attempt.pal.notice());

@@ -29,6 +29,7 @@ use serde::Serialize;
 
 use super::{clip, echo, page_limit, result_text, within_cap, ToolError, RESULT_CAP_BYTES};
 use crate::commands::jobs::get_job_conn;
+use crate::error::AppError;
 use crate::mcp::assemble::read_coordinate_block;
 use crate::mcp::charge_mult::locate_charge_mult;
 use super::header_view::{coordinate_row, reconstruct, Field};
@@ -317,6 +318,12 @@ pub struct JobView {
     pub source_ref: Option<String>,
     /// See [`JobSummary::source_note`].
     pub source_note: Option<String>,
+    /// The job this one automatically retries (ADR-024 o29): its id while that job exists, else `None`
+    /// (not a retry, or the original was deleted — the stored link has no FK).
+    pub retry_of: Option<String>,
+    /// The automatic retry of this job (o29): its id, or `None` (not retried, or the retry was
+    /// deleted). One probe on the `jobs_one_retry` index.
+    pub retried_as: Option<String>,
     /// Fields replaced by [`WITHHELD`] because they held a coordinate-like row (rule #9).
     pub withheld_fields: Vec<String>,
 }
@@ -446,6 +453,7 @@ pub fn get_job(conn: &Connection, id: &str) -> Result<JobView, ToolError> {
     let remote_host = guard.opt("remote_host", job.remote_host, Field::Text);
     let (source_ref, source_note) = lineage_fields(&mut guard, job.source_ref, job.source_note, (SOURCE_REF_VIEW_BYTES, SOURCE_NOTE_VIEW_BYTES));
     let run_s = run_s_conn(conn, job.run_started_at.as_deref(), job.run_ended_at.as_deref()).map_err(ToolError::App)?;
+    let (retry_of, retried_as) = retry_links_conn(conn, &job.id).map_err(ToolError::App)?;
     let view = JobView {
         id: job.id,
         title,
@@ -479,7 +487,16 @@ pub fn get_job(conn: &Connection, id: &str) -> Result<JobView, ToolError> {
         mcp_state: job.mcp_state,
         source_ref,
         source_note,
+        retry_of,
+        retried_as,
         withheld_fields: guard.withheld,
     };
     within_cap(tripwire(view)?, RESULT_CAP_BYTES)
+}
+
+/// `get_job`'s automatic-retry links (ADR-024 o29 item 7): the ids of
+/// [`crate::commands::jobs::retry_links_conn`] — each null unless its job exists now.
+fn retry_links_conn(conn: &Connection, id: &str) -> Result<(Option<String>, Option<String>), AppError> {
+    let links = crate::commands::jobs::retry_links_conn(conn, id)?;
+    Ok((links.retry_of.map(|p| p.id), links.retried_as.map(|p| p.id)))
 }

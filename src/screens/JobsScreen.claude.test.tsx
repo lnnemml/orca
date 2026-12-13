@@ -70,6 +70,8 @@ function job(over: Partial<Job> = {}): Job {
     run_started_at: null,
     run_ended_at: null,
     run_clock: null,
+    retry_of_job_id: null,
+    auto_retry: false,
     ...over,
   };
 }
@@ -97,6 +99,7 @@ function profile(over: Partial<ServerProfile> = {}): ServerProfile {
     mem_total_kib: 100_000_000,
     disk_avail_bytes: 1_000_000_000,
     host_facts_at: "2026-11-20 10:00:00",
+    auto_retry_lost: true,
     run_target: { is_run_target: true, reason: null },
     ...over,
   };

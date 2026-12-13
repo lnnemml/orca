@@ -35,6 +35,15 @@ describe("an audit row's cells", () => {
     expect(dispositionLabel({ ...ROW, disposition: "refused" })).toBe("refused");
   });
 
+  // ADR-024 o29 item 6: the app's own rows (`app:auto_retry`) record no disposition and are not an
+  // MCP call's outcome. NEGATIVE CONTROL (`ctl:audit_app_label`): `dispositionLabel` back to
+  // `row.disposition ?? "outcome"` → red.
+  it("labels a row the app wrote on its own as an app event", () => {
+    expect(dispositionLabel({ ...ROW, tool: "app:auto_retry" })).toBe("app event");
+    expect(dispositionLabel({ ...ROW, tool: "cancel_job" })).toBe("outcome");
+    expect(dispositionLabel({ ...ROW, tool: "app:auto_retry", disposition: "refused" })).toBe("refused");
+  });
+
   it("lists the reasons, and shows unreadable ones as such with their raw text", () => {
     expect(reasonsText(ROW.reasons)).toBe("R1: no grant; P2: unknown key");
     expect(firstReasonText(ROW.reasons)).toBe("R1: no grant (+1)");
