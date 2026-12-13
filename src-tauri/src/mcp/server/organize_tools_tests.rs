@@ -48,6 +48,8 @@ fn the_organization_writes_are_listed_with_their_schemas() {
     }
     // `move_jobs`' text is the amendment's, word for word (item 11): longer than the others.
     assert!(MOVE_JOBS_DESCRIPTION.len() < 800 && RENAME_GROUP_DESCRIPTION.len() < 700 && MOVE_GROUP_DESCRIPTION.len() < 700);
+    // ADR-027 B13 amendment, item 8: the second-tightest, 789 of `< 800`, with the 55-byte sentence.
+    assert_eq!(MOVE_JOBS_DESCRIPTION.len(), 789, "the measured length of move_jobs' description");
 
     let schema = |name: &str| tool(name)["inputSchema"].clone();
     let moving = schema("move_jobs");

@@ -25,7 +25,9 @@
 //! - [`gate`] is the admission gate over `TaskTracker` generations.
 //! - [`lifecycle`] owns every transition under one mutex, the status, and the exit flow.
 //! - [`tick`] is the 30 s tick driver.
-//! - [`relay`] is the stdio ↔ socket byte relay.
+//! - [`relay`] is the `orcastudio --mcp` relay: stdio ↔ socket, framing-aware, reconnecting after a
+//!   lost socket without re-sending anything it wrote (B13); [`relay_wire`] is what it reads in a
+//!   line and the answers it writes itself.
 //! - [`wiring`] is the app's side: the managed `DbSource`, the tick thread, the exit request and its
 //!   backstop, and the relay's entry point.
 
@@ -43,6 +45,7 @@ pub mod paths;
 pub mod read_tools;
 pub mod reads;
 pub mod relay;
+pub mod relay_wire;
 pub mod service;
 pub mod socket;
 pub mod tick;
@@ -70,6 +73,8 @@ mod read_tools_tests;
 mod reads_tests;
 #[cfg(test)]
 mod relay_tests;
+#[cfg(test)]
+mod relay_wire_tests;
 #[cfg(test)]
 mod server_tests;
 #[cfg(test)]

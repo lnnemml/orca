@@ -17232,3 +17232,109 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   last line, `splitDecision`'s last-line rule unpinned) → fixed; round 2 PASS at tree `a524075`; committed with the
   tree-hash binding.
 - **Next:** B13 (MCP reconnect after an app restart; ADR-027 "Restarts" amendment), then B12, B11.
+
+## [2026-12-13] probe | MCP relay reconnect: a stateless client, and a notification-first connection closes
+- A prober at `278ae4d` against the running app (read calls only): the full record is the new page
+  `architecture/mcp-relay-reconnect-probe.md`. Load-bearing: Claude Code 2.1.318 does **not** send `initialize` to our
+  server — it sends `server/discover` and then a full `_meta` on every request (legacy `initialize` +
+  `notifications/initialized` only as a fallback); framing is newline-delimited JSON; our server accepts a second
+  `initialize` and a bare stateless reconnect, but closes a connection whose **first** message is a notification; a
+  missing socket gives `ENOENT`, a stale one `ECONNREFUSED`; a `create_job` survives a hang-up (its outcome is unknown
+  to the dropped client). Not observed: a real `tools/call` from the client and its behaviour when the relay exits
+  mid-session (the CLI was not logged in).
+
+## [2026-12-13] decision | B13 direction: the relay reconnects (lean a); ADR-027 B13 amendment proposed
+- Anton chose the orchestrator's lean (a) over "document a new session". The probe refined it without a new fork: the
+  relay replays `initialize` only if the client sent one (legacy mode), forwards held requests directly in stateless
+  mode, never sends a notification first, answers in-flight requests with an "outcome unknown" error, and gives up
+  after 60 s as today. Written as the ADR-027 **B13 amendment** (Proposed), going to verifier DESIGN.
+
+## [2026-12-13] decision | ADR-027 B13 — DESIGN round 1 FAIL applied
+- Verifier DESIGN round 1 on the B13 amendment: **FAIL** (1 HIGH: a write error declaring the loss could synthesize an
+  error for a request whose real response was still in the socket buffer — two responses for one id; now only the read
+  side declares a loss, with a bounded drain, and four invariants are stated; 6 MED: held vs in-flight never defined (a
+  failed write could be re-sent), "working connection" undefined (accept-then-close could loop forever), a cancel of a
+  held request ignored, "outcome unknown" used for requests never sent, the longer recovery sentence broke five
+  description caps, and M0's measured client behaviour was called undetermined; 9 LOW) → rewritten. The cap choice is
+  the orchestrator's lean (a 55-byte sentence per tool, the full guidance in `INSTRUCTIONS`), put to Anton with the
+  acceptance. Going to DESIGN round 2; a second FAIL escalates to Anton.
+
+## [2026-12-13] ingest | Survey: AI agents in computational chemistry (Dec 2026)
+- Deep-research session (four web researchers + a report writer) on AI agents and human–AI collaboration in
+  computational chemistry, ingested as [ai-agents-survey-2026-12.md](architecture/ai-agents-survey-2026-12.md)
+  (Ukrainian original, English preamble; claims tagged verified / snippet-only / unverified, most numbers
+  author-reported from 2026 preprints). Candidates for the standing register listed under *To verify* in
+  `ai-landscape.md`.
+- Main readings: the field is moving from free agents to typed runtimes with the LLM at bounded decision points
+  (OrcaStudio's camp); exercise vs research success differs sharply (85–100% vs 25–55%; Gráfico pass@3 0.99 vs
+  pass^3 0.54); no published agent reports a unit-error post-condition (rule #11) or structured geometric control
+  (ADR-007); no autonomy framework ties levels to verification evidence. Where OrcaStudio is behind: no measured
+  agent reliability, Validator not built, no automated TS chain.
+- Input for later, not decisions: a verdict field separate from Completed, a TS checklist as the first ADR-028
+  Validator rules (first a prober run: does ORCA 6.1.1 run Freq after NEB-TS?), pass^k in the M5 journal, an
+  evidence-gated autonomy ADR. The survey's P1 "exactly one live job before resubmit" is already met by A8
+  (`stale_boot` only). Side thread from the same conversation: a 24/7 station (VPS or the compute server) is a
+  far plan, worth it once autonomy reaches self-planned next steps; no ADR yet.
+
+## [2026-12-13] decision | ADR-027 B13 accepted — the relay reconnects after an app restart
+- Verifier DESIGN round 2: **PASS WITH FINDINGS** (1 MED: an idle stateless session could never make a reconnected
+  connection "working" and would give up after 60 s — the relay now replays the client's kept `server/discover` with its
+  own id when nothing is held; 3 LOW: the tool-error bytes match rmcp's `BUSY` per protocol version, the 5 s drain's
+  bound stated with the measured host fact, `move_jobs` named as the second-tightest description cap) → applied.
+- **Accepted by Anton 2026-12-13**, with the orchestrator's cap choice: a 55-byte recovery sentence in every tool
+  description, the full guidance in `INSTRUCTIONS` and the relay's error text; no cap raised.
+
+## [2026-12-13] feat | B13 — the relay reconnects after an app restart
+- **What.** `orcastudio --mcp` (`mcp/server/relay.rs`, new `relay_wire.rs`) is now framing-aware and keeps the client's
+  session across a lost socket, per the ADR-027 B13 amendment: one event loop owns all state and is the only writer to
+  the socket and stdout (reader threads per stream feed it lines); loss declared only by the read side, a write error
+  shuts the write half and drains ≤ 5 s; in-flight requests answered "outcome unknown" after the socket is closed;
+  4 requests held in the gap (a fifth "not sent"), notifications dropped except a cancel of a held request, `-32700` /
+  `-32600` answered locally; reconnect every 500 ms; the kept handshake replayed **first, held requests or not**
+  (legacy `initialize` + `notifications/initialized`; stateless `server/discover` — item 13, decided by Anton after
+  the first report), each with `relay-replay-<n>` and its reply swallowed, the held requests only after it; 60 s
+  from the first loss without a working connection → give up, "not sent" for held, `NOT_RUNNING`, exit 1 (`RelayEnd::GaveUp`
+  replaces `ServerClosed`). The lost-call tool error is built with rmcp's own `CallToolResult::error` and
+  `strip_result_type_for_legacy_peer` / `fill_missing_cache_hints`. `RECOVERY_SENTENCE` → "After an app restart, the
+  connection resumes by itself." (55 B); `INSTRUCTIONS` carries the full guidance; `m3b_tools.rs`' `CONNECTION_CLOSED`
+  comment reworded. No schema change, no UI (no Part B needed).
+- **Why.** Sultone handoff item B13: an app restart cost a new client session (`CONNECTION_CLOSED`).
+- **Tests.** `relay_tests.rs` (22, `relay_with` over an injected connector of `UnixStream::pair`s and a test clock;
+  replaced, not deleted: `socket_eof_ends_the_relay_while_stdin_is_still_open` → `socket_eof_starts_a_reconnect_*`, the
+  "exactly the server's bytes" test → `stdout_carries_the_servers_lines_byte_for_byte_*`), `relay_wire_tests.rs` (7),
+  `server_tests::the_relays_tool_error_has_the_shape_of_the_real_busy_reply_in_both_modes`, `tests/mcp_relay_bin.rs`
+  (7: 2 unchanged, the old exit-1-on-close test replaced, + rebind, the two drain endings, the host facts, partial line).
+  Cap pins: `get_job` 1,095, `list_jobs` 939, `move_jobs` 789, `create_job` 651, `wait_for_jobs` 527, `cancel_job` 521.
+- **Counts (as printed).** `cargo test -j 2 -- --test-threads=2`: lib **1872 passed, 0 failed, 39 ignored**;
+  `mcp_relay_bin` **7 passed**; `cargo check --all-targets` warning-clean (vendored `tao`'s 3 aside).
+- **Negative controls** (script `controls.py`, each red, then restored byte-identical and touched; 22 controls, 27 runs):
+  `ctl:i1` answer in-flight at the write error → "I1: id 1 answered 2 times" (module) and `"real"` vs the synthesized text
+  (binary); `ctl:i2` re-hold in-flight on loss → "the next server read [1, 2, 3]"; `ctl:i3` forward a notification before
+  any request → "the first line on the new connection: …notifications/cancelled…"; `ctl:i4`/`ctl:splitter` a line per
+  chunk → "I4: not a whole JSON line on stdout"; `ctl:working` reset on accept → no give-up (`None` vs `Some(GaveUp)`);
+  `ctl:idle_discover` no discover replay → "[ctl:idle_discover] an idle reconnected session gave up" (left `Some(GaveUp)`);
+  `ctl:discover_first` (item 13) held requests forwarded without the replay → "[ctl:discover_first] gave up while the
+  wait ran" (left `Some(GaveUp)`); `ctl:pause_until_eof` (verifier V2) a request in flight resumes the paused window →
+  "[ctl:pause_until_eof] gave up on a healthy connection" (left `Some(GaveUp)`); `ctl:malformed_reply` (L1) a reply with neither `result` nor `error` read as `Other` → "[ctl:malformed_reply]" left
+  `Other`, right `Response { key: "2", ok: false, … }`, and the relay test answers id 1 twice; `ctl:failed_replay` flush held requests on a replay error → "[ctl:failed_replay] a held
+  request reached a refusing server": left `["relay-replay-1", 1, 2]`, right `["relay-replay-1"]`; `ctl:cancel_held` → "[1, 2]" vs "[2]"; `ctl:texts` swapped → both
+  give-up tests red; `ctl:busy_shape`/`ctl:result_type` always `resultType` → legacy mismatch with the real `BUSY`;
+  `ctl:cap_lengths` the old 49-B sentence → 645≠651, (521, 515)≠(527, 521), get_job length; `ctl:eof_ends` end on socket
+  EOF → module + both binary reconnect tests red; `ctl:swallow`; `ctl:legacy_order` → `[initialize, tools/call, ping,
+  notifications/initialized]`; `ctl:drain_bound` → nothing answered at 6 s; `ctl:partial` → `"cut"` forwarded (module and
+  binary); `ctl:eof_gap` → no end; `ctl:local_parse` → no `-32700`; `ctl:id_exact` → `"1" == "1"`.
+- **Reading.** "The clock stops … restarts only on the next EOF": once paused on an idle reconnect, the window stays
+  paused — a request sent later does not resume it (verifier CODE round 1 MED, fixed: test
+  `a_paused_window_stays_paused_while_a_later_request_is_in_flight`) — and resumes at the next EOF with the time it had
+  already run, since it "resets only on a working connection" (test `a_paused_window_resumes_at_the_next_eof_with_the_time_already_run`).
+  A malformed server reply for a tracked id (both or neither of `result` / `error`) is forwarded and ends the id's
+  tracking (round 1 L1; test `a_malformed_reply_for_a_tracked_id_ends_its_tracking`). (The held-long-wait gap the first report raised is closed by item 13: the replay goes
+  first; tests `a_held_long_wait_after_a_stateless_reconnect_does_not_give_up`,
+  `a_failed_replay_sends_none_of_the_held_requests_on_that_connection`.)
+- **Next.** Verifier CODE; then the live gate (B13 item 11's open questions) with a real app restart under Claude Code.
+
+## [2026-12-13] decision | ADR-027 B13 — stateless reconnect replays `server/discover` first (item 13)
+- Fork raised by the B13 implementer: with item 5 as written, a reconnect whose only held request is a long
+  `wait_for_jobs` (≤ 600 s) is not "working" until it answers, so the 60 s can expire on a healthy connection.
+  Anton chose: in stateless mode always replay the kept `server/discover` first, then the held requests (legacy's
+  order). Recorded as ADR-027 B13 item 13 with its test and negative control; item 5 carries a pointer.

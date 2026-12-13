@@ -1,6 +1,6 @@
 # ADR-027: The MCP orchestration server — T3, Stage 1
 
-**Status:** Accepted · 2026-11-19 (forks decided by Anton 2026-11-19; accepted by Anton the same day) · amended 2026-11-25 (ADR-024 o27: the shared `%maxcore` core `fitted_maxcore_for`, P < 300 → 300)
+**Status:** Accepted · 2026-11-19 (forks decided by Anton 2026-11-19; accepted by Anton the same day) · amended 2026-11-25 (ADR-024 o27: the shared `%maxcore` core `fitted_maxcore_for`, P < 300 → 300) · amended 2026-12-13 (B13 — the relay reconnects after an app restart; accepted by Anton 2026-12-13 after DESIGN review: round 1 FAIL applied, round 2 PASS WITH FINDINGS applied)
 - DESIGN round 1: FAIL (4 HIGH + 12 MED + LOW). All findings applied.
 - Four follow-up forks were decided by Anton the same day: the SMILES and molecule sources, the
   cancel scope, TightOpt, and data leaving the machine.
@@ -207,14 +207,17 @@ localhost HTTP server as a connector (sourced, above).
 never opens a window. It is a **dumb byte relay**: stdin → socket, socket → stdout. It holds no
 logic, so no guard lives in it. If it cannot connect, it writes one line to stderr ("OrcaStudio is
 not running, or its MCP server is off") and exits non-zero.
+*B13 note (2026-12-13):* the relay is now framing-aware and keeps the client's session across a lost
+socket — it reconnects for up to 60 s, never re-sends a byte it wrote and still holds no guard; the
+start-up connect still fails fast (exit 2). See the B13 amendment.
 
 **Lifecycle.**
 
 | event | effect |
 |---|---|
 | the client session ends | the relay sees stdin EOF and closes the socket. The server sets that connection's `closed` flag. A waiting or reading handler sees the flag on its next tick and ends; handlers are not cancelled (M0 amendment, items 6 and 10) |
-| the app exits, or MCP is turned off | the listener and every connection close: the server sets each connection's `closed` flag and cancels its service (M0 amendment, item 10). Switching off keeps the `flock`. A `create_job` already past its charge step finishes its order of operations (decision 5): its task runs on, the tracker refuses new ones (the gate: M2 amendment, item 4), and a clean exit waits for them before releasing the lock ("Exit" above). The relay sees socket EOF, exits, and the client shows the server as disconnected |
-| the app restarts | the dependable recovery is a new client session (measured, M0 amendment, item 3). Jobs, grants and the audit log live in SQLite and survive. Only the per-connection read counters are lost (and, by the M4 amendment, item 2, the read total since app start) |
+| the app exits, or MCP is turned off | the listener and every connection close: the server sets each connection's `closed` flag and cancels its service (M0 amendment, item 10). Switching off keeps the `flock`. A `create_job` already past its charge step finishes its order of operations (decision 5): its task runs on, the tracker refuses new ones (the gate: M2 amendment, item 4), and a clean exit waits for them before releasing the lock ("Exit" above). The relay sees socket EOF, exits, and the client shows the server as disconnected. *B13 note:* the relay now reconnects and keeps the session; it answers what was in flight "outcome unknown" and exits 1 only after 60 s without a working connection (B13 amendment, items 3–6) |
+| the app restarts | the dependable recovery is a new client session (measured, M0 amendment, item 3). *B13 note:* the relay reconnects by itself; a new client session is the fallback when the tools stay unavailable (B13 amendment, item 8). Jobs, grants and the audit log live in SQLite and survive. Only the per-connection read counters are lost (and, by the M4 amendment, item 2, the read total since app start) |
 
 ### (3) Three dispositions, chosen by a pure Rust classifier
 
@@ -767,6 +770,10 @@ measurement qualifies a decision, the rule below governs.
      research workflow and the tool descriptions say so. Jobs, grants and the audit log are
      unaffected.
    - **Open:** a manual `/mcp` reconnect, and the client's retry schedule beyond 44 s.
+   - *B13 note (2026-12-13):* the relay now reconnects by itself after an app restart (the B13
+     amendment); the tool descriptions say "After an app restart, the connection resumes by itself.",
+     and a new client session stays the fallback, named in the instructions, when the tools stay
+     unavailable.
 4. **The lock (decision 2).** `flock` is exclusive, and it is released when the holder is killed —
    **unless a child process inherited the fd**. Measured: a forked child kept the lock after its
    parent was `kill -9`ed. So the lock file is opened `O_CLOEXEC`, and nothing in the app forks
@@ -2492,3 +2499,147 @@ the decision-4 and read-tool text above changes when each one lands.
      the note to 500. The module page, "The read tools", has the numbers.
    - `create_job` stamps `source_ref` in step A. It writes `source_job_id` only if the source job still
      exists in step A's transaction.
+
+## Amendment (2026-12-13) — B13: the relay reconnects after an app restart
+
+Post-M5 wave 2, item B13 of the sultone handoff ("after an app restart the client gets `CONNECTION_CLOSED` and needs a new
+session"). Measured first: [mcp-relay-reconnect-probe.md](mcp-relay-reconnect-probe.md); the client's behaviour when the
+relay exits was measured in M0 ([mcp-transport-probe.md](mcp-transport-probe.md) §5). Direction decided by Anton
+2026-12-13 (lean a: the relay reconnects by itself). DESIGN round 1: FAIL (1 HIGH, 6 MED, 9 LOW), applied in this text; round 2:
+PASS WITH FINDINGS (1 MED: an idle stateless reconnect could never become "working"; 3 LOW), applied.
+**Accepted** by Anton 2026-12-13, with item 8's cap choice (a 55-byte sentence per tool, the full guidance in `INSTRUCTIONS`). Anchors at `278ae4d`.
+
+**What changes.** Decision 2 calls the relay "a **dumb byte relay** … If it cannot connect, it … exits non-zero"; the
+lifecycle table says the client sees the server as disconnected when the app exits; the M0 amendment (item 3) makes "a new
+client session" the dependable recovery. Today `relay()` (`mcp/server/relay.rs:61-104`) makes one `connect`, runs two
+byte pumps, and exits 1 on socket EOF (`RelayEnd`, `:25-46`). From this amendment the relay is **framing-aware and keeps
+the client's session across a lost socket**. It still holds **no guard**: no tool logic, no permission, nothing about
+jobs, and it **never re-sends a byte it has written** — every check stays on the server.
+
+**Invariants.** (I1) **At most one response per client id, ever.** (I2) **A request is either held (not one byte of it
+written to any socket) or in flight (its write started); an in-flight request is never sent again.** (I3) **The first
+line on a new connection is always a request.** (I4) **stdout has one writer and receives whole lines only.**
+
+1. **Framing.** Both directions are newline-delimited JSON-RPC (measured). The relay splits on `\n` and parses each line
+   only to read `id` (kept as the exact JSON value — `1` and `"1"` differ), `method`, and whether it is a request (`id` +
+   `method`), a notification (`method`, no `id`) or a response. Each connection has its own line buffer: a partial
+   trailing line from a dying connection is discarded with a stderr note and never forwarded. A server line that does
+   not parse, or a response whose id is not tracked (null, unknown), is forwarded as is.
+2. **What it remembers.**
+   - **In-flight requests** on the current connection: id → method. A request joins the set **before** its write starts
+     (I2) and leaves it when its response is forwarded. One the server never answers stays in flight until the next
+     loss (bounded by the client's own concurrency).
+   - **The handshake mode.** Legacy mode starts when an `initialize` forwarded on a live connection gets a success reply:
+     the relay keeps that exact `initialize` line and whether `notifications/initialized` was forwarded after it.
+     Otherwise it is in stateless mode — the measured case for Claude Code 2.1.318 (`server/discover`, then `_meta` on
+     every request) — and keeps the client's last forwarded `server/discover` line (a read-only request), so an idle
+     reconnect has a request to send (item 5). `server/discover` followed by `initialize` (the client's fallback) is
+     legacy mode. A held `initialize` is forwarded as an ordinary held request, not replayed as well (a second
+     `initialize` is accepted — measured).
+3. **When a connection is lost.** Only the **read side** declares the loss: EOF or a read error. A write error only
+   shuts the write half; the relay keeps reading **until EOF, at most 5 s**, and forwards every complete response it
+   reads (removing it from the in-flight set). Client requests arriving during this drain are held, not written. If the
+   5 s bound fires before EOF, the relay closes the socket and drops its buffer **before** writing any error, so nothing
+   read later can break I1. (Host fact, measured 2026-12-13 on this laptop with a socketpair and SIGPIPE ignored: after
+   `EPIPE` on write, `shutdown(SHUT_WR)` succeeds and everything the peer wrote stays readable, ending in EOF — or in
+   `ECONNRESET` if the peer closed with our bytes unread; the item-10 binary test re-measures both endings.) Then, for each request still in flight, it writes one error with that id
+   (I1):
+   - for a `tools/call`, a **tool error result** (`isError: true`, built as `BUSY` is, `service.rs:241-242`), so the model
+     reads it; for any other method, a JSON-RPC error, code `-32000`. The tool result carries `"resultType":"complete"`
+     when the request's protocol version (its `_meta.protocolVersion`, or the version agreed at `initialize` in legacy
+     mode) is `2026-07-28` or later, and omits it otherwise — byte-for-byte what rmcp does for `BUSY`
+     (`handler/server.rs:308-323` in rmcp 3.11.0); a test compares the synthesized line with the real `BUSY` reply in
+     both modes, ignoring id and text;
+   - the text: "OrcaStudio's MCP connection was lost (the app restarted or MCP was switched off). The outcome of this call
+     is unknown: check with list_jobs / get_job before repeating it." — a `create_job` runs as a detached task and may
+     have completed (code fact, `create_job_task.rs:13-16`, not run), so it never says "failed".
+4. **The gap.** The relay reconnects: it retries `connect` every 500 ms on `ENOENT`, `ECONNREFUSED` (both measured) and
+   any other error. **A connection counts as working only once it has delivered a response** (in legacy mode, the replay
+   reply). A connection that reaches EOF before any response — `admit()` refusing on the peer check, the slot table or
+   the registry (`listener.rs:138-153`), or a dying instance — is a failed attempt, not a reset. The **60 s** run from the
+   first loss and reset only on a working connection (the realistic gap is one failed lifecycle step, ≈ 30 s, plus
+   start-up; `tauri dev` recompiles are unbounded).
+   - **Client requests** in the gap are **held** in order, at most **4** (the server's per-connection permit count,
+     `REQUESTS_PER_CONNECTION`; more would only earn "busy, retry"); a fifth is answered at once with the "not sent"
+     error (item 6).
+   - **Client notifications** are dropped (I3: a notification first closes the connection — measured), except a
+     `notifications/cancelled` whose `requestId` names a **held** request: that request is removed from the hold and gets
+     no response (the client has given up on it). A cancel for anything else is dropped.
+   - An unparseable or batch client line in the gap is answered locally with `-32700` / `-32600` (id null), never sent
+     first on a new connection.
+5. **On reconnect.**
+   - **Legacy mode:** the relay sends the kept `initialize` line with its **own id**, `"relay-replay-<n>"` (`n` a counter
+     for the relay process's life; a string id — accepted, measured), and waits up to 10 s for that id's reply, which it
+     **swallows**. Then `notifications/initialized` if it had been forwarded before. Only then the held requests. A
+     replay that errors or times out **closes that connection** (no late reply can land) and counts as a failed attempt.
+     Client lines during the replay wait are held / dropped as in the gap.
+   - **Stateless mode** *(order clarified by item 13: the kept `server/discover` is replayed first even when requests
+     are held)*: the held requests are forwarded in order (each carries its own `_meta`; a bare reconnect
+     suffices — measured). **If none is held** (the common case: the app restarts while the session is idle), the relay
+     sends the kept `server/discover` line with its own id `"relay-replay-<n>"` and swallows the reply (measured answered
+     in 23 ms) — that reply makes the connection working, and a timeout (10 s) or error closes it and counts as a failed
+     attempt, as for the replayed `initialize`. If no `server/discover` was ever kept (a client that never sent one and
+     is not in legacy mode), the 60 s clock **stops** while connected and idle and restarts only on the next EOF.
+     A notification arriving before the first request is dropped (I3).
+   - A held request becomes in flight when its write starts (I2). **A held `create_job` sent after a reconnect is a new
+     call, made once**: the new server runs every check on it (grant, classifier, gate, permit). If MCP was off, it runs
+     after switch-on under the grant then in force.
+6. **Giving up.** If the 60 s pass without a working connection, every held request gets the **"not sent"** error —
+   "Not sent: OrcaStudio's MCP connection is down (the app is restarting or MCP is switched off). Nothing was done; try
+   again later." (tool error result for `tools/call`, `-32000` otherwise) — the relay writes one stderr line
+   ("OrcaStudio is not running, or its MCP server is off") and exits 1, as today. What the client then does is M0's
+   measured behaviour (§5): it re-launches the relay lazily on the next call; if the app is still down, it does not retry
+   for at least 44 s.
+7. **Unchanged:** stdin EOF still closes the socket and exits 0 (also during the gap); the first `connect` at start-up
+   still fails fast with exit 2 (`NOT_RUNNING`) — the reconnect covers only a socket that was up and then lost; the
+   server, its tools, the socket's modes, the peer check and the lock are untouched. A reconnected client gets **fresh
+   per-connection state** (read counts, permits — code fact, `service.rs:99-125`, not run); after a restart the M4 read
+   total since app start is lost as before (after a switch-off/on it survives).
+8. **The texts.** The per-tool `RECOVERY_SENTENCE` (`service.rs:47-59`), concatenated into every tool description, becomes
+   **"After an app restart, the connection resumes by itself."** (55 B against today's 49, recounted from source by the DESIGN
+   review: `get_job` 1,089 → 1,095 of `< 1,100` and `move_jobs` 783 → 789 of `< 800` — the two tightest; `list_jobs`
+   939 / 1,000, `create_job` 651, `wait_for_jobs` 527, `cancel_job` 521 of 700; the cap tests pin the new lengths). The full guidance — "a call that was
+   running then returns 'outcome unknown': check with list_jobs or get_job before repeating it; if the tools stay
+   unavailable, start a new session" — goes into `INSTRUCTIONS` (`service.rs:62`) and is already in the relay's error
+   text. `m3b_tools.rs:76`'s `CONNECTION_CLOSED` text ("Nobody receives it") is reworded: during a switch-off's drain a
+   client the relay keeps alive may receive it.
+9. **stderr.** One line on a loss, one on a working reconnect, one on giving up, at most one per dropped notification;
+   no line per connect attempt.
+10. **Tests.** Module tests in `relay.rs` with an **injected connector and clock** (the 60 s and the 5 s drain without
+    waiting), plus binary tests in `tests/mcp_relay_bin.rs` against a scripted Unix-socket server; each counts lines per
+    id and checks order, each with a negative control:
+    - a stateless session survives a server close + rebind, the next request answered;
+    - legacy mode: replayed `initialize` with a relay id, its reply swallowed, then `notifications/initialized`, then
+      the held requests, in that order;
+    - a response already in the socket buffer when a write fails is forwarded once and not synthesized; every id gets
+      exactly one response (I1);
+    - a partial server line at EOF never reaches stdout;
+    - a request whose write failed is never re-sent; the server sees it at most once (I2);
+    - accept-then-close every time → give-up at 60 s (time injected), no reset;
+    - a notification in the gap is never the first line on a new connection (I3); a cancel of a held request removes it;
+    - 4 held + a fifth refused "not sent"; the give-up answers held requests "not sent", in-flight ones "outcome unknown";
+    - stdin EOF in the gap exits 0; an unparseable client line in the gap gets `-32700` locally;
+    - stateless and idle: server close + rebind, no client request for > 60 s (time injected) → still connected, no exit
+      (control: no `server/discover` replay → gives up → red);
+    - the synthesized tool error equals the real `BUSY` reply's shape in stateless and legacy mode.
+    Replaced, not deleted: `relay_tests::socket_eof_ends_the_relay_while_stdin_is_still_open` (now: socket EOF starts a
+    reconnect) and the "stdout carries exactly the server's bytes" invariant (`relay.rs:8-9`, `relay_tests.rs:~82`; now:
+    the server's lines plus the relay's own errors, whole lines).
+11. **Open questions (to the live gate).** Does Claude Code show the model a `-32000` JSON-RPC error's text (moot for
+    `tools/call`, which gets a tool result)? Does it send `notifications/cancelled` on its own timeout, and does a
+    respawned stateless client send `server/discover` again? What does it do with a response to a request it cancelled
+    (the relay sends none — item 4)?
+12. **Propagation (rides with the unit):** decision 2's relay paragraph and lifecycle table and the M0 amendment item 3
+    get a B13 note; `wiki/modules/mcp-server.md` (the relay); `wiki/index.md`'s ADR-027 summary ("a new client session
+    after an app restart"); the research workflow note `~/Documents/research/sultones/` (Anton's, outside the repo — the
+    orchestrator tells the research session, it is not edited here).
+13. **Clarification (2026-12-13, Anton — raised by the implementer).** In stateless mode the relay **always** replays the
+    kept `server/discover` first on a new connection — held requests or not — and forwards the held requests only after
+    its reply, the same order as legacy's replayed `initialize`. Why: under item 5 as first written, a reconnect whose
+    only held request is a long `wait_for_jobs` (up to 600 s) would not count as working until that call answered, so
+    the 60 s could expire on a healthy connection and the call be answered "outcome unknown". The discover reply (23 ms,
+    measured) makes the connection working at once. A replay that errors or times out (10 s) still closes the connection
+    and counts as a failed attempt; the held requests stay held (none was written — I2). With no kept `server/discover`,
+    item 5's rule is unchanged. Test: a reconnect with one held long `wait_for_jobs` and no server reply for > 60 s
+    (time injected) → no give-up, the call later answered once (control: forward held requests before the replay → gives
+    up → red).

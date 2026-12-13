@@ -9,7 +9,8 @@ use serde_json::json;
 
 use super::lifecycle::{Hooks, LifecycleEnv, McpLifecycle};
 use super::listener::{own_uid, PeerUid};
-use super::service::{ConnState, McpService, BUSY, RECOVERY_SENTENCE};
+use super::relay_wire::tool_error_line;
+use super::service::{ConnState, McpService, BUSY, INSTRUCTIONS, RECOVERY_SENTENCE};
 use super::test_support::{eventually, lifecycle, no_write_seams, tool_text, Client, Scratch};
 use super::{CONNECTIONS, REQUESTS_PER_CONNECTION};
 use crate::commands::mcp::create_grant_core;
@@ -136,6 +137,11 @@ fn every_tool_description_and_the_instructions_carry_the_recovery_sentence() {
     let mut c = s.client();
     let init = c.initialize(1);
     assert!(init["instructions"].as_str().unwrap().contains(RECOVERY_SENTENCE));
+    // B13 amendment, item 8: the sentence (55 bytes) and, in the instructions, the full guidance.
+    assert_eq!((RECOVERY_SENTENCE, RECOVERY_SENTENCE.len()), ("After an app restart, the connection resumes by itself.", 55));
+    for says in [" returns \"outcome unknown\"", "check with list_jobs or get_job before repeating it", "start a new client session"] {
+        assert!(INSTRUCTIONS.contains(says), "the instructions say `{says}`: {INSTRUCTIONS}");
+    }
 
     c.request(2, "tools/list", json!({}));
     let tools = c.response(2).unwrap()["result"]["tools"].as_array().unwrap().clone();
@@ -179,6 +185,64 @@ fn a_fifth_concurrent_request_is_refused_busy_at_once() {
         assert!(!is_error, "{text}");
     }
     assert!(eventually(SOON, || conn.in_flight() == 0), "every permit returned");
+}
+
+/// The server's real `BUSY` reply on one connection, as a value: four `get_grant` calls hold the
+/// permits while the test holds `DbState`, and a fifth is refused. `meta` is each request's `_meta`
+/// (stateless) or `None` after `initialize` (legacy); returns the reply and the version the
+/// relay would apply (the request's own, or the one `initialize` agreed).
+fn real_busy_reply(tag: &str, meta: Option<serde_json::Value>) -> (serde_json::Value, Option<String>) {
+    let s = serving(tag);
+    let mut c = s.client();
+    let version = match &meta {
+        None => c.initialize(1)["protocolVersion"].as_str().map(str::to_string),
+        Some(meta) => meta["io.modelcontextprotocol/protocolVersion"].as_str().map(str::to_string),
+    };
+    let params = || {
+        let mut p = json!({ "name": "get_grant", "arguments": {} });
+        if let Some(meta) = &meta {
+            p["_meta"] = meta.clone();
+        }
+        p
+    };
+    let conn = s.live_connection();
+    let held = s.db.lock().unwrap();
+    for id in 10..10 + REQUESTS_PER_CONNECTION as u64 {
+        c.request(id, "tools/call", params());
+    }
+    assert!(eventually(SOON, || conn.in_flight() == REQUESTS_PER_CONNECTION), "four permits taken");
+    c.set_read_timeout(Duration::from_secs(2));
+    c.request(99, "tools/call", params());
+    let busy = c.response(99).expect("the fifth request refused at once");
+    drop(held);
+    assert_eq!(tool_text(&busy), (BUSY.to_string(), true), "{busy}");
+    (busy, version)
+}
+
+/// The shape alone: the id and the text blanked.
+fn shape(mut reply: serde_json::Value) -> serde_json::Value {
+    reply["id"] = json!(null);
+    reply["result"]["content"][0]["text"] = json!("");
+    reply
+}
+
+/// B13 amendment item 3: the tool error the relay writes for a lost `tools/call` has the shape of
+/// the server's own `BUSY` reply — `resultType` for a 2026-07-28 stateless request, none after a
+/// legacy `initialize` — ignoring the id and the text. NEGATIVE CONTROL (`ctl:busy_shape`):
+/// `relay_wire::carries_result_type` always true (or always false) → one of the two modes is red.
+#[test]
+fn the_relays_tool_error_has_the_shape_of_the_real_busy_reply_in_both_modes() {
+    let stateless_meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "b13", "version": "0" }
+    });
+    for (tag, meta) in [("busy-shape-stateless", Some(stateless_meta)), ("busy-shape-legacy", None)] {
+        let (busy, version) = real_busy_reply(tag, meta);
+        let ours: serde_json::Value =
+            serde_json::from_slice(&tool_error_line(&json!("any"), "any text", version.as_deref())).unwrap();
+        assert_eq!(shape(ours), shape(busy.clone()), "[ctl:busy_shape] {tag} (version {version:?}): the real reply is {busy}");
+    }
 }
 
 /// Control (M0 amendment item 9 / M2 amendment item 1): a connection slot freed while a permit is

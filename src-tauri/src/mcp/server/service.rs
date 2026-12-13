@@ -16,7 +16,8 @@
 //! - **Unknown methods** such as `server/discover` get a JSON-RPC error and the connection stays
 //!   open: `rmcp` does this itself (re-measured here: `server_tests::an_unknown_method_*`).
 //! - **The recovery sentence** ([`RECOVERY_SENTENCE`]) is in the server's instructions and in every
-//!   tool description, from one constant.
+//!   tool description, from one constant; the instructions add the full guidance (B13 amendment,
+//!   item 8).
 //! - **The tools** are `get_grant` (here), the fourteen read tools ([`super::read_tools`]),
 //!   `create_job` ([`super::create_job_tool`]), `cancel_job`, `create_group` and `wait_for_jobs`
 //!   ([`super::m3b_tools`]) and `move_jobs`, `rename_group` and `move_group`
@@ -44,12 +45,13 @@ use super::{DbSource, REQUESTS_PER_CONNECTION};
 use crate::commands::mcp::current_grant_for_mcp_conn;
 use crate::mcp::tools::{clip, ECHO_MAX_BYTES, REFUSAL_MAX_BYTES};
 
-/// The recovery after an app restart (M0 amendment, item 3), measured: the client does not
-/// dependably reconnect on its own. A macro so `concat!` can put the same literal into the
-/// instructions and every tool description; [`RECOVERY_SENTENCE`] is its one value.
+/// The recovery after an app restart (B13 amendment, item 8): the relay reconnects by itself and
+/// keeps the client's session (`super::relay`). A macro so `concat!` can put the same literal into
+/// the instructions and every tool description; [`RECOVERY_SENTENCE`] is its one value. The full
+/// guidance is in [`INSTRUCTIONS`] and in the relay's own error text.
 macro_rules! recovery_sentence {
     () => {
-        "After an app restart, start a new client session."
+        "After an app restart, the connection resumes by itself."
     };
 }
 
@@ -66,7 +68,9 @@ pub const INSTRUCTIONS: &str = concat!(
     "and wait_for_jobs. ",
     "Jobs, grants and the audit log live in OrcaStudio's database and ",
     "survive a restart of the app or of this session. ",
-    recovery_sentence!()
+    recovery_sentence!(),
+    " A call that was running when the connection dropped then returns \"outcome unknown\": check with ",
+    "list_jobs or get_job before repeating it. If the tools stay unavailable, start a new client session."
 );
 
 /// The tools whose handler takes its own request permit (to move it into a tracked task):

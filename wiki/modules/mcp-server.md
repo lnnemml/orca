@@ -103,9 +103,10 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `server/lifecycle.rs` | `McpLifecycle` (`tick_step`, `set_enabled`, `status`, `on_exit_requested`, `gate`, `is_exiting`), the pure `decide` and `pass_through`; `LifecycleEnv` (`production(db, host, write_seams)`, `production_at(db, paths, host, write_seams)`; its `host` reaches every connection's service, and with `db` and `write_seams` it makes the one `CreateJobEnv`), `Hooks`, `Observed`, `Action`, `Why`, `McpStatus` (with `reads`), `ExitDecision`, `Executor` (`BlockingPool`), `ExitSteps`, `StopHandle`; `with_busy_timeout`, `RECONCILE_BUSY_TIMEOUT` (250 ms) |
 | `server/wiring.rs` | the app's side: `ManagedDb` (the `DbSource` over the managed `DbState`), `wired_lifecycle(db, paths, host, write_seams)`, `app_lifecycle(app, data_dir)`, `start_ticks`; the write tools' app seams `app_write_seams(app)`: `AppSubmitWorld` (`SubmitWorld`), `AppEmit` (`StatusEmit`: `job:status` and `groups:changed`, `GROUPS_CHANGED`), `AppSmiles` (`SmilesTo3d`), `APP_NOT_READY`; `cancel_job`'s world `AppCancelWorld` (`CancelWorld`: `poller_is_managed`, then `with_poller` + `commands::jobs::dispatch_cancel`), `CANCEL_NOT_READY`; `exit_requested`, `handle_exit_request`, the pure `prevents_exit`, `guarded_steps`, `backstop`/`run_backstop`/`backstop_steps` → `Backstop` (`Hung`/`Died`/`StillAlive`), `hard_end` (`libc::_exit(1)`), `BackstopTimings`, `EXIT_FLOW_DEADLINE` (60 s), `EXIT_GRACE` (10 s), `BACKSTOP_STEPS_DEADLINE` (20 s); `is_relay_invocation`, `relay_main` |
 | `server/tick.rs` | `run_ticks(lifecycle, interval)`, `Interval`, `Every`, `TICK = 30 s` |
-| `server/relay.rs` | `relay(stdin, stdout, stderr, socket_path) -> RelayEnd` (`From<RelayEnd> for ExitCode`), `NOT_RUNNING` |
+| `server/relay.rs` | `relay(stdin, stdout, stderr, socket_path) -> RelayEnd` over `relay_with(stdin, stdout, stderr, connector, clock)`; `Connector` (`SocketPath`), `Clock` (`SystemClock`); `RelayEnd` (`ClientClosed` 0, `GaveUp` 1, `NotRunning` 2, `Failed` 1; `From<RelayEnd> for ExitCode`); `NOT_RUNNING`, `OUTCOME_UNKNOWN`, `NOT_SENT`, `LOST`, `RECONNECTED`, `RETRY_EVERY` (500 ms), `GIVE_UP_AFTER` (60 s), `DRAIN_AT_MOST` (5 s), `REPLAY_TIMEOUT` (10 s), `HELD_AT_MOST` (= `REQUESTS_PER_CONNECTION`), `REPLAY_ID_PREFIX` |
+| `server/relay_wire.rs` | the relay's pure view of a line: `LineSplitter`, `read_client` → `ClientLine` (`Request(Request)` / `Notification { method, cancels }` / `Response` / `Invalid(code)`), `read_server` → `ServerLine`, `id_key`; the lines it writes itself: `tool_error_line(id, text, protocol_version)`, `rpc_error_line`, `answer(request, text, legacy_version)`, `invalid_line`, `with_id`, `carries_result_type`; the method and code constants. Tests in `server/relay_wire_tests.rs` |
 | `server/*_tests.rs`, `server/test_support.rs` | one test file per submodule plus `server_tests.rs` (the server end to end over a real socket), `read_tools_tests.rs` (the read tools end to end, over a recording `DbSource`) and `create_job_tool_tests.rs` (`create_job` end to end); `test_support` has the scratch dir and DB, a counting environment, `no_write_seams()` (seams for a test that does not exercise a write tool) and a raw NDJSON MCP client (`call`, `call_and_wait`) |
-| `../../tests/mcp_relay_bin.rs` | the built `orcastudio --mcp` run as a real process (an integration test) |
+| `../../tests/mcp_relay_bin.rs` | the built `orcastudio --mcp` run as a real process (an integration test): the start-up exit 2, a refused path, relaying and staying after a server close, a stateless session surviving an unlink and rebind, the drain's two endings (EOF / `ECONNRESET`) with the host facts they rest on, a partial line at EOF |
 
 ## The classifier's input and output
 
@@ -1209,9 +1210,14 @@ permit (`ConnState::drain`), is folded into the ledger's total, and only then re
 - **Unknown methods.** `rmcp` answers them itself and keeps the connection: `server/discover` before
   `initialize` without the 2026-07-28 `_meta` gets −32602, with it a `DiscoverResult`; an unknown
   method after `initialize` gets −32601 ("M2a facts" 3).
-- **The recovery sentence.** `RECOVERY_SENTENCE` ("After an app restart, start a new client
-  session.") is one `macro_rules!` literal, `concat!`ed into `INSTRUCTIONS` (the `initialize` result)
-  and into every tool description.
+- **The recovery sentence.** `RECOVERY_SENTENCE` ("After an app restart, the connection resumes by
+  itself.", 55 bytes) is one `macro_rules!` literal, `concat!`ed into `INSTRUCTIONS` (the
+  `initialize` result) and into every tool description. `INSTRUCTIONS` adds the full guidance: a call
+  running when the connection dropped returns "outcome unknown" — check with `list_jobs` or `get_job`
+  before repeating it — and if the tools stay unavailable, start a new client session (ADR-027 B13
+  amendment, item 8). The description caps are pinned at the measured lengths (`get_job` 1,095 of
+  `< 1,100`, `move_jobs` 789 of `< 800`, `list_jobs` 939, `create_job` 651, `wait_for_jobs` 527,
+  `cancel_job` 521).
 - **`get_grant`** returns `{"grant": <GrantView or null>}`, read by `commands::mcp::current_grant_core`
   in `spawn_blocking` with `DbState` locked for that one read. A failure is a tool error with its
   message.
@@ -1322,11 +1328,74 @@ Every step is injected (`ExitSteps`), so the tests drive it without a `RunEvent`
 30 s) until exit begins. A step that changes nothing is retried on the next tick: the driver never
 gives up while the app runs. Setup starts it on the `mcp-tick` thread.
 
-**The relay** (`relay.rs`). `relay(stdin, stdout, stderr, socket_path)` copies stdin → socket and
-socket → stdout, flushing every chunk, until either side ends: stdin EOF closes the socket
-(`ClientClosed`, exit 0), socket EOF ends it (`ServerClosed`, exit 1). A failed connect writes exactly
-`NOT_RUNNING` ("OrcaStudio is not running, or its MCP server is off") and a newline to stderr
-(`NotRunning`, exit 2). stdout carries only the socket's bytes; every diagnostic goes to stderr.
+**The relay** (`relay.rs`, `relay_wire.rs`; ADR-027 decision 2 and the B13 amendment). `orcastudio
+--mcp` carries newline-delimited JSON-RPC between stdin/stdout and the socket, and **keeps the
+client's session across a lost socket**. It reads a line only as far as its `id` (the exact JSON
+value, so `1` and `"1"` differ), its `method`, and whether it is a request, a notification or a
+response. It holds no guard: no tool logic, no permission, nothing about jobs, and it never sends a
+written request again — every check stays on the server.
+
+- **Four invariants.** (I1) at most one response per client id; (I2) a request is either *held* (not
+  one byte written) or *in flight* (its write started — it joins the set before the first byte), and
+  an in-flight request is never sent again; (I3) the first line on a new connection is a request (a
+  notification first closes a connection — measured), so a notification is written only after a
+  request on that connection; (I4) stdout has one writer, the event loop, which writes whole lines.
+- **One event loop.** A reader thread per stream (stdin, each connection) cuts lines and sends them
+  to the loop over one channel; the loop owns all state and is the only writer to the socket and to
+  stdout. A line from a connection already closed is dropped with it.
+- **The loss.** Only the read side declares it (EOF or a read error). A write error shuts the write
+  half (`Phase::Draining`) and the loop keeps reading until EOF, at most `DRAIN_AT_MOST` (5 s),
+  forwarding every complete response; client requests meanwhile are held. A partial trailing line is
+  discarded with a stderr note. On the loss the socket is closed **first**, then every request still
+  in flight gets `OUTCOME_UNKNOWN` ("… The outcome of this call is unknown: check with list_jobs /
+  get_job before repeating it.").
+- **The gap.** `connect` is retried every `RETRY_EVERY` (500 ms), whatever the error. Requests are
+  held in order, at most `HELD_AT_MOST` (4, the server's per-connection permits); a fifth gets
+  `NOT_SENT` at once. Notifications are dropped (one stderr line each), except a
+  `notifications/cancelled` naming a held request, which removes it with no response. A line that is
+  not a message is answered locally: `-32700` (not JSON) or `-32600` (a batch, a bare value), id null.
+- **Working, and the 60 s.** A connection is *working* once it has delivered a response. The
+  `GIVE_UP_AFTER` window (60 s) opens at the first loss and resets only on a working connection, so a
+  server that accepts and closes every time (`admit()` refusing, a dying instance) is a failed
+  attempt, not a reset. Once connected and idle with nothing to replay (a stateless client that never
+  sent `server/discover`), the window pauses and stays paused — a request sent later does not resume
+  it — until the next EOF, where it resumes with the time it had already run, or a working connection
+  resets it.
+- **The handshake mode.** *Legacy* starts when an `initialize` forwarded on a live connection gets a
+  success reply: that request and the version the server agreed are kept, and whether
+  `notifications/initialized` followed it. Otherwise *stateless* (Claude Code 2.1.318, measured): the
+  client's last `server/discover` is kept.
+- **On reconnect.** The kept handshake goes first, held requests or not, with the relay's own id
+  (`relay-replay-<n>`) and its reply swallowed; that reply makes the connection working at once, even
+  when a held request is a long `wait_for_jobs` (B13 item 13). Legacy: the kept `initialize`, then
+  `notifications/initialized` (if it was sent), then the held requests. Stateless: the kept
+  `server/discover`, then the held requests in order; with no kept `server/discover`, the held
+  requests go at once. A replay that errors or does not answer within `REPLAY_TIMEOUT` (10 s) closes
+  the connection — a failed attempt — and the held requests stay held (none was written). A held
+  `create_job` sent after a reconnect is a new call, made once, and the new server runs every check
+  on it.
+- **The answers it writes itself.** For a `tools/call`, a tool error result built as `BUSY` is
+  (`CallToolResult::error`), `resultType: "complete"` kept for protocol `2026-07-28` and later (the
+  request's `_meta` version, else the version agreed at `initialize`) and stripped before, by the same
+  `rmcp` calls the server's handler makes; for any other method a JSON-RPC error `-32000`. A test
+  compares it with the server's real `BUSY` reply in both modes.
+- **Giving up.** Without a working connection for 60 s: the connection (if any) is closed, in-flight
+  requests get `OUTCOME_UNKNOWN`, held ones `NOT_SENT` ("Not sent: … Nothing was done; try again
+  later."), stderr gets `NOT_RUNNING`, and the relay exits 1 (`GaveUp`).
+- **Unchanged.** stdin EOF closes the socket and exits 0, also in the gap (`ClientClosed`). The first
+  `connect` at start-up fails fast: exactly `NOT_RUNNING` and a newline on stderr, exit 2
+  (`NotRunning`). stderr carries at most one line per loss (`LOST`), per working reconnect
+  (`RECONNECTED`), per give-up and per dropped message — never one per attempt; stdout carries the
+  server's lines and the relay's own answers only.
+- **Tests.** `relay_tests.rs` runs `relay_with` over an injected connector (each connection a
+  `UnixStream::pair`, the test holding the server end) and an injected clock the test advances, so the
+  60 s, the 5 s drain and the retries run without waiting; `relay_wire_tests.rs` the pure reading and
+  writing; `server_tests::the_relays_tool_error_has_the_shape_of_the_real_busy_reply_in_both_modes`
+  the comparison with the real server; `tests/mcp_relay_bin.rs` the built binary. Each test counts
+  responses per id; the negative controls are in the B13 log entry (2026-12-13).
+- **Open (the live gate, B13 item 11).** Whether Claude Code shows the model a `-32000` error's text,
+  whether it sends `notifications/cancelled` on its own timeout, whether a respawned stateless client
+  sends `server/discover` again, and what it does with a response to a request it cancelled.
 
 ### The wiring (`wiring.rs`)
 

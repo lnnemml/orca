@@ -122,6 +122,7 @@ fn create_job_is_listed_with_its_description_and_schema() {
     assert!(description.contains(RECOVERY_SENTENCE), "RECOVERY: create_job's description lacks the recovery sentence: {description}");
     assert_eq!(description, CREATE_JOB_DESCRIPTION);
     assert!(description.len() <= 700, "{} bytes", description.len());
+    assert_eq!(description.len(), 651, "the measured length with the 55-byte recovery sentence (B13 amendment, item 8)");
     for says in ["assembles the input from the source", "No coordinates are accepted", "SUBMITTED", "PROPOSED", "REFUSED", "with its reasons", "A grant Anton made governs spending"] {
         assert!(description.contains(says), "the description says `{says}`: {description}");
     }

@@ -277,7 +277,7 @@ fn the_job_descriptions_say_what_the_run_times_are() {
 }
 
 /// ADR-024 o29 item 7: `get_job`'s description names the automatic-retry links and their null, word
-/// for word (57 bytes with its trailing space: 1,032 + 57 = 1,089), still under its 1,100 cap.
+/// for word (57 bytes with its trailing space: 1,038 + 57 = 1,095), still under its 1,100 cap.
 /// NEGATIVE CONTROL (`ctl:desc_retry`): drop the sentence → red (the text, and the measured length).
 #[test]
 fn get_job_describes_the_retry_links() {
@@ -288,9 +288,10 @@ fn get_job_describes_the_retry_links() {
     assert!(GET_JOB.len() < description_cap("get_job"));
 }
 
-/// The measured description lengths, bytes.
-const GET_JOB_LEN: usize = 1_089;
-const LIST_JOBS_LEN: usize = 933;
+/// The measured description lengths, bytes, with the 55-byte recovery sentence (ADR-027 B13
+/// amendment, item 8: `get_job` the tightest, 1,095 of `< 1,100`).
+const GET_JOB_LEN: usize = 1_095;
+const LIST_JOBS_LEN: usize = 939;
 
 /// The sentence of `description` that defines `field` (from `field:` to the first `). ` after it).
 fn meaning<'a>(description: &'a str, field: &str) -> &'a str {

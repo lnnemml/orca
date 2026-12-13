@@ -268,6 +268,8 @@ fn the_m3b_tools_are_listed_with_their_descriptions_and_schemas() {
     assert_eq!(tool("cancel_job").unwrap()["description"], CANCEL_JOB_DESCRIPTION);
     assert_eq!(tool("create_group").unwrap()["description"], CREATE_GROUP_DESCRIPTION);
     let wait = WAIT_FOR_JOBS_DESCRIPTION;
+    // ADR-027 B13 amendment, item 8: the measured lengths with the 55-byte recovery sentence.
+    assert_eq!((wait.len(), CANCEL_JOB_DESCRIPTION.len()), (527, 521), "the measured description lengths");
     assert_eq!(tool("wait_for_jobs").unwrap()["description"], wait);
     for says in ["answered at once as \"gone\"", "a mistyped one included", "capped at 600", "every 2 s", "answers at once"] {
         assert!(wait.contains(says), "wait_for_jobs' description says `{says}`: {wait}");

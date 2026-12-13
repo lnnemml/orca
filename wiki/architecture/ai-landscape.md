@@ -192,3 +192,10 @@ which is a bet the field has not settled, not a consensus.
   availability / license** are `unknown` across all three; abstracts do not state them.
 - Aitomia — whether any component is open source, and the pricing model of the public instances.
 - Bunsen — concrete interface, and whether the QM engine (Jaguar) enters a later release.
+- **Candidates from the 2026-12 survey** ([ai-agents-survey-2026-12.md](ai-agents-survey-2026-12.md),
+  author-reported preprint numbers, not yet register entries): Northwestern multireference agent on
+  Claude Code (arXiv 2609.13357), DELFIN (KIT, GitHub ComPlat/DELFIN), El Agente Gráfico
+  (arXiv 2602.17902), ATLAS = TSAgent (arXiv 2605.14154), CoRAgent (arXiv 2612.01886), Google
+  aqueous-TS agents (arXiv 2611.38099), chat-hpc-control (GitHub), Entalpic "Keeping the Agent Out of
+  the Hot Loop" (arXiv 2611.34958). Each needs the uniform fields filled from its source before it
+  becomes an entry.

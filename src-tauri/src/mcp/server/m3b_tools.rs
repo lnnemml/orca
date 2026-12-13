@@ -73,7 +73,8 @@ pub const WAIT_FOR_JOBS_DESCRIPTION: &str = concat!(
     recovery_sentence!()
 );
 
-/// The error a wait that ended on `closed` returns. Nobody receives it: the client has gone.
+/// The error a wait that ended on `closed` returns. After a hang-up nobody receives it; during a
+/// switch-off's drain, a client the relay keeps alive (B13 amendment) may.
 pub const CONNECTION_CLOSED: &str = "the connection closed; the wait ended";
 
 // ----- arguments -----
