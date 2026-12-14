@@ -17687,3 +17687,15 @@ in the ADR changed (B-Rust found no design issue). `tauri dev` not run; the real
   (E1-100, E4-016, E4-017, E4-218, E4-248, E4-254) and seven constrained pre-optimisations toward TSs are `kind=min
   constrained=true` with no frequencies — the xyz line 2 and INDEX state `n_imag` and `constrained`, the selection rule
   (item 6: the stored verdict) stays.
+
+## [2026-12-14] milestone | B12 — SI export committed (`2869290`), ROADMAP ticked
+- `2869290` = verified tree `ada539d` (bound before and after the commit). ROADMAP wave-2 line: SI export (B12) ✅.
+- Doc-only LOWs of the last verifier pass: ADR-021's Export-gate sentence now also names "no SI export, code import or
+  dialog re-parse is running" (the code's `run.busy` / `run.reparsing` gate); the live-gate entry's "the bundle's 85
+  xyz" counts 85 top-level entries of the bundle's `SI_geometries/` — 83 xyz plus the two SOLVATOR folders
+  (`stage4-step2-import/`, `stage4-step2-solvator-xtb/`); the 6 bundle-only = the two folders + E2-022, E4-073, E4-094,
+  E4-095.
+- Carried known LOWs: the reserved-rows confirmation comes from the dry run (LOW-3); the in-window refusal text names
+  the SI run when the running activity is the dialog's re-parse; NFD Cyrillic in `slugify` (A1). Observation for a later
+  UI pass: the export entry (⭳ in the group row) is hover-only and was not found at first.
+- Next in wave 2: B11 (profile table — new ADR, a prober for ORCA G / qRRHO, chemistry gate).

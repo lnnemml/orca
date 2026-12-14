@@ -419,9 +419,9 @@ only E and n_imag. The research session built all of this by a script outside th
   a whole-form read-only `si_check_prefixes` running `plan_new_codes` without the insert — revisit if the TS rule
   grows.) The dialog's Export button is disabled (Anton, 2026-12-14, keeping the implementer's gate) until every new
   prefix has its tick, every unit with `uncoded > 0` has a prefix, every typed prefix's `si_check_prefix` answer is in
-  and allowed (not pending, not failed), and, when the subtree has stale jobs, "Export anyway" is chosen — each is
-  either the backend's own answer or the user's choice on backend data (`new`, the stale list), never a TS copy of a
-  rule; the equal-prefix warning never gates.
+  and allowed (not pending, not failed), when the subtree has stale jobs, "Export anyway" is chosen, and no SI export,
+  code import or dialog re-parse is running — each is either the backend's own answer or the user's choice on backend
+  data (`new`, the stale list), never a TS copy of a rule; the equal-prefix warning never gates.
 - `export_group_si` and `import_si_codes` run **off the IPC thread** (`async` + `spawn_blocking`, the
   `reparse_stale_jobs` pattern, `reparse.rs:394-406`) under **one shared run flag** for the SI export and the seed
   (`BulkRunGuard` with its own static and a caller-supplied message); a second call is refused while one runs, not
