@@ -1006,30 +1006,44 @@ fn parse_and_store_neb(
     ParseOutcome::Parsed
 }
 
-/// Whether a job's input requests a NEB run — a `NEB`/`NEB-TS`/`NEB-CI` token on a `!`
-/// keyword line. Mirrors [`input_is_goat`]'s whole-token, case-insensitive tokenizer
-/// (split on non-alphanumeric, so `NEB-TS` yields the `NEB` token). NOT a fragile regex.
-pub(crate) fn input_has_neb(input_content: &str) -> bool {
+/// Whether a `!` keyword line of the input holds `token` — the one keyword tokenizer of the
+/// NEB, GOAT and SI-export predicates: split each `!` line on every non-alphanumeric character
+/// and compare whole tokens, ignoring ASCII case (so `NEB-TS` yields `NEB`, and `OptTSx` is not
+/// `OptTS`). NOT a fragile regex.
+pub(crate) fn bang_lines_have_token(input_content: &str, token: &str) -> bool {
     input_content
         .lines()
         .filter(|l| l.trim_start().starts_with('!'))
         .any(|l| {
             l.split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| w.eq_ignore_ascii_case("NEB"))
+                .any(|w| w.eq_ignore_ascii_case(token))
         })
 }
 
-/// Whether a job's input requests ORCA's SOLVATOR — a `%solvator` block (any case), outside a
-/// `#` comment. The measured input form is `%SOLVATOR NSOLV 4 END` (job b7bf6c4d). Whole-token:
-/// the word after `%` must be exactly `solvator`, so `%solvatorx` is not it.
-fn input_has_solvator(input_content: &str) -> bool {
+/// Whether the input opens a `%name` block (any case), outside a `#` comment. Whole-token: the
+/// word after `%` must be exactly `name`, so `%solvatorx` is not `%solvator` and `%mdci` is not
+/// `%md`.
+pub(crate) fn has_percent_block(input_content: &str, name: &str) -> bool {
     input_content.lines().any(|line| {
         let code = line.split('#').next().unwrap_or("");
         code.split('%').skip(1).any(|after| {
             let word: String = after.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-            word.eq_ignore_ascii_case("solvator")
+            word.eq_ignore_ascii_case(name)
         })
     })
+}
+
+/// Whether a job's input requests a NEB run — a `NEB`/`NEB-TS`/`NEB-CI` token on a `!`
+/// keyword line ([`bang_lines_have_token`], the tokenizer [`input_is_goat`] shares).
+pub(crate) fn input_has_neb(input_content: &str) -> bool {
+    bang_lines_have_token(input_content, "NEB")
+}
+
+/// Whether a job's input requests ORCA's SOLVATOR — a `%solvator` block (any case), outside a
+/// `#` comment ([`has_percent_block`]). The measured input form is `%SOLVATOR NSOLV 4 END` (job
+/// b7bf6c4d).
+fn input_has_solvator(input_content: &str) -> bool {
+    has_percent_block(input_content, "solvator")
 }
 
 /// NEB-TS band results, or `None` when the job is not a NEB run (absent-is-normal). A
@@ -1557,13 +1571,7 @@ fn cycle_energy_cross_check(opt_e: &[f64], traj_e: &[f64]) -> Result<(), String>
 /// `isGoatInput`. A GOAT trajectory is conformers, not one optimization's cycles,
 /// so the cycle-energy cross-check does not apply to it.
 pub(crate) fn input_is_goat(input_content: &str) -> bool {
-    input_content
-        .lines()
-        .filter(|l| l.trim_start().starts_with('!'))
-        .any(|l| {
-            l.split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| w.eq_ignore_ascii_case("GOAT"))
-        })
+    bang_lines_have_token(input_content, "GOAT")
 }
 
 /// Extract the `* xyz charge mult … *` block from an ORCA input as the start

@@ -7,7 +7,7 @@
 //! elsewhere, and these commands additionally **refuse** any path inside that tree, so a
 //! user who manually navigates there is stopped rather than corrupting a job dir.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -16,23 +16,52 @@ use tauri::State;
 
 use crate::commands::export_group::{
     build_manifest, build_selection_manifest, build_single_job_manifest, slugify, CopyMode,
-    GroupMeta, GroupNode, JobRow, ManifestV1, ResultRow,
+    FailedFile, GroupMeta, GroupNode, JobRow, ManifestV1, ResultRow,
 };
 use crate::commands::settings::DbState;
 use crate::error::AppError;
 use crate::local_backend::path_is_within;
+use crate::models::job::JobStatus;
+
+/// The app's data directory, `{data_dir}/orcastudio` (`None` when the platform has no data dir).
+pub(crate) fn app_data_root() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("orcastudio"))
+}
+
+/// The managed jobs root, `{data_dir}/orcastudio/jobs` — mirror of `local_backend`'s (rule #3 guard).
+pub(crate) fn managed_jobs_root() -> PathBuf {
+    app_data_root().map(|d| d.join("jobs")).unwrap_or_else(|| PathBuf::from("/nonexistent-jobs-root"))
+}
 
 /// Refuse to write anywhere under the app data dir (rule #3).
 fn reject_if_in_data_dir(path: &Path) -> Result<(), AppError> {
-    if let Some(dir) = dirs::data_dir() {
-        let app_root = dir.join("orcastudio");
-        if path.starts_with(&app_root) {
-            return Err(AppError::Internal(
-                "refusing to export into the app data directory — job artifacts live there \
-                 (rule #3); choose another location"
-                    .into(),
-            ));
-        }
+    match app_data_root() {
+        Some(app_root) => reject_if_under_app_root(path, &app_root),
+        None => Ok(()),
+    }
+}
+
+/// Refuse to write anywhere under `app_root` (rule #3) — [`reject_if_in_data_dir`] with the root
+/// given, so a test can point it at a scratch directory.
+pub(crate) fn reject_if_under_app_root(path: &Path, app_root: &Path) -> Result<(), AppError> {
+    if path.starts_with(app_root) {
+        return Err(AppError::Internal(
+            "refusing to export into the app data directory — job artifacts live there \
+             (rule #3); choose another location"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The inverted path guard (rule #3): refuse a destination inside the managed jobs root.
+pub(crate) fn reject_if_in_jobs_root(jobs_root: &Path, dest_parent: &Path) -> Result<(), AppError> {
+    if path_is_within(jobs_root, dest_parent) {
+        return Err(AppError::Internal(
+            "refusing to export into the managed jobs directory — canonical job artifacts \
+             live there (rule #3); choose another location"
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -150,13 +179,12 @@ fn jobs_in_groups(conn: &Connection, group_ids: &HashSet<String>) -> Result<Vec<
                 source_ensemble_job_id: r.get(7)?,
                 source_conformer_index: r.get(8)?,
                 present_files: Vec::new(),
+                present_other: Vec::new(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for job in &mut jobs {
-        if let Some(dir) = &job.job_dir {
-            job.present_files = list_present_files(Path::new(dir));
-        }
+        fill_listing(job);
     }
     Ok(jobs)
 }
@@ -170,41 +198,72 @@ fn results_for_jobs(conn: &Connection, job_ids: &[String]) -> Result<Vec<ResultR
     }
     let placeholders = job_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT job_id, final_energy_eh, imaginary_count FROM results \
-         WHERE job_id IN ({placeholders})"
+        "SELECT job_id, final_energy_eh, imaginary_count, zpe_eh, enthalpy_h_eh, free_energy_g_eh \
+         FROM results WHERE job_id IN ({placeholders})"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map(params_from_iter(job_ids.iter()), |r| {
-            Ok(ResultRow { job_id: r.get(0)?, energy_eh: r.get(1)?, imaginary_count: r.get(2)? })
+            Ok(ResultRow {
+                job_id: r.get(0)?,
+                energy_eh: r.get(1)?,
+                imaginary_count: r.get(2)?,
+                zpe_eh: r.get(3)?,
+                enthalpy_h_eh: r.get(4)?,
+                free_energy_g_eh: r.get(5)?,
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-/// Leaf filenames of the regular files directly in `dir` (no subdirs, no `.`/`..`).
-/// Best-effort: a missing/unreadable dir yields an empty list (recorded honestly as
-/// "no files" rather than aborting the whole export).
-fn list_present_files(dir: &Path) -> Vec<String> {
-    let mut names = Vec::new();
+/// What a job directory holds, directly (no recursion): the leaf names of its regular files, and
+/// its other entries — a subdirectory as `name/`, anything else non-regular (a symlink, a socket)
+/// by its bare name (ADR-021 B12 amendment, item 7: recorded in `files.omitted`, never dropped).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct DirListing {
+    pub files: Vec<String>,
+    pub other: Vec<String>,
+}
+
+/// List `dir` (see [`DirListing`]). Best-effort: a missing/unreadable dir yields an empty listing —
+/// the copy then checks the directory itself ([`copy_job_files`]), so a terminal job's missing dir
+/// still fails the export.
+pub(crate) fn list_present_files(dir: &Path) -> DirListing {
+    let mut listing = DirListing::default();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
-            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                if let Some(n) = entry.file_name().to_str() {
-                    names.push(n.to_string());
-                }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            match entry.file_type() {
+                Ok(t) if t.is_file() => listing.files.push(name),
+                Ok(t) if t.is_dir() => listing.other.push(format!("{name}/")),
+                _ => listing.other.push(name),
             }
         }
     }
-    names
+    listing
+}
+
+/// Fill a job row's listing from its `job_dir` (a draft/never-run job has none: nothing listed).
+fn fill_listing(job: &mut JobRow) {
+    if let Some(dir) = &job.job_dir {
+        let listing = list_present_files(Path::new(dir));
+        job.present_files = listing.files;
+        job.present_other = listing.other;
+    }
 }
 
 /// A fresh export directory under `dest_parent`, NEVER clobbering a prior export:
 /// `{group-slug}-export`, disambiguated with `stamp` (and a counter) if that name is
 /// already taken.
 fn fresh_export_dir(dest_parent: &Path, group_name: &str, stamp: &str) -> Result<PathBuf, AppError> {
-    let base = format!("{}-export", slugify(group_name));
-    let mut candidate = dest_parent.join(&base);
+    fresh_export_dir_named(dest_parent, &format!("{}-export", slugify(group_name)), stamp)
+}
+
+/// [`fresh_export_dir`] for a given base name (the SI export's `{slug}-si-export`): `base`, or
+/// `{base}-{stamp}`, or `{base}-{stamp}-{n}` from n = 2, the first that does not exist.
+pub(crate) fn fresh_export_dir_named(dest_parent: &Path, base: &str, stamp: &str) -> Result<PathBuf, AppError> {
+    let mut candidate = dest_parent.join(base);
     if candidate.exists() {
         candidate = dest_parent.join(format!("{base}-{stamp}"));
         let mut n = 2;
@@ -217,42 +276,114 @@ fn fresh_export_dir(dest_parent: &Path, group_name: &str, stamp: &str) -> Result
     Ok(candidate)
 }
 
+/// One job's copy (ADR-021 B12 amendment, item 7): each file that arrived with the byte count
+/// `fs::copy` returned, and the files of a live job that did not.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct JobCopy {
+    pub copied: Vec<(String, u64)>,
+    pub failed: Vec<FailedFile>,
+}
+
+/// Copy one file and check that the destination holds exactly the byte count `fs::copy`
+/// returned (not a fresh stat of a source that may still be growing).
+fn copy_one(from: &Path, to: &Path) -> Result<u64, String> {
+    let bytes = std::fs::copy(from, to).map_err(|e| e.to_string())?;
+    let written = std::fs::metadata(to).map_err(|e| format!("the copy cannot be read back: {e}"))?.len();
+    if written != bytes {
+        return Err(format!("fs::copy reported {bytes} bytes but the copy holds {written}"));
+    }
+    Ok(bytes)
+}
+
+/// Copy `names` from a job's canonical dir `src_dir` into `dst_dir` (created). The one copy every
+/// export uses (item 7): a file that fails **fails the export when the job is terminal** — its
+/// files are its record — and otherwise (a live job still writing; a draft) moves to `failed`
+/// with its error. A missing source directory is the same failure, named `.`. An unknown status
+/// counts as terminal (loud, never best-effort by default).
+pub(crate) fn copy_job_files(job_id: &str, status: &str, src_dir: &Path, dst_dir: &Path, names: &[String]) -> Result<JobCopy, AppError> {
+    let terminal = JobStatus::from_db(status).map_or(true, |s| s.is_terminal());
+    let mut copy = JobCopy::default();
+    let fail = |name: &str, error: String, copy: &mut JobCopy| {
+        if terminal {
+            Err(AppError::Internal(format!("export: copying {name} of job {job_id} ({status}) failed: {error}")))
+        } else {
+            copy.failed.push(FailedFile { name: name.to_string(), error });
+            Ok(())
+        }
+    };
+    std::fs::create_dir_all(dst_dir)?;
+    if !src_dir.is_dir() {
+        fail(".", format!("the job directory {} is missing", src_dir.display()), &mut copy)?;
+        return Ok(copy);
+    }
+    for name in names {
+        match copy_one(&src_dir.join(name), &dst_dir.join(name)) {
+            Ok(bytes) => copy.copied.push((name.clone(), bytes)),
+            Err(error) => fail(name, error, &mut copy)?,
+        }
+    }
+    Ok(copy)
+}
+
 /// Copy each manifest job's included files from its canonical `<UUID>/` dir into
-/// `export_root/<exported_dir>`. A job with no `job_dir` (draft/never-run) is recorded in the
-/// manifest only — no directory, no empty-dir clobber. Best-effort per file (a vanished source
-/// is skipped, not fatal — the manifest still records it as intended-included). Returns the set
-/// of uuids that got a directory, for the post-condition. Shared by group + single-job export.
+/// `export_root/<exported_dir>`, then make the manifest say what happened (item 7): `included`
+/// becomes exactly the files that arrived, and a live job's failures move to `failed`. A job with
+/// no `job_dir` (draft/never-run) is recorded in the manifest only — no directory, no empty-dir
+/// clobber. Returns each copied job's outcome by uuid, for the post-condition. Shared by the
+/// group, single-job and selection exports; the manifest is written after this.
 fn copy_manifest_job_dirs(
     export_root: &Path,
-    manifest: &ManifestV1,
-    job_dir_by_id: &std::collections::HashMap<&str, Option<&String>>,
-) -> Result<HashSet<String>, AppError> {
-    let mut copied_uuids: HashSet<String> = HashSet::new();
-    for mjob in &manifest.jobs {
+    manifest: &mut ManifestV1,
+    job_dir_by_id: &HashMap<&str, Option<&String>>,
+) -> Result<HashMap<String, JobCopy>, AppError> {
+    let mut copies = HashMap::new();
+    for mjob in &mut manifest.jobs {
         let Some(Some(src_dir)) = job_dir_by_id.get(mjob.uuid.as_str()).copied() else {
             continue; // draft / no job_dir → recorded only
         };
         let dst = export_root.join(&mjob.exported_dir);
-        std::fs::create_dir_all(&dst)?;
-        for name in &mjob.files.included {
-            let from = Path::new(src_dir).join(name);
-            let to = dst.join(name);
-            let _ = std::fs::copy(&from, &to);
-        }
-        copied_uuids.insert(mjob.uuid.clone());
+        let copy = copy_job_files(&mjob.uuid, &mjob.status, Path::new(src_dir), &dst, &mjob.files.included)?;
+        mjob.files.included = copy.copied.iter().map(|(name, _)| name.clone()).collect();
+        mjob.files.failed = copy.failed.clone();
+        copies.insert(mjob.uuid.clone(), copy);
     }
-    Ok(copied_uuids)
+    Ok(copies)
+}
+
+/// Write `manifest.json` (pretty JSON) into `export_root`.
+pub(crate) fn write_manifest<T: serde::Serialize>(export_root: &Path, manifest: &T) -> Result<(), AppError> {
+    let json = serde_json::to_string_pretty(manifest).map_err(|e| AppError::Internal(format!("serializing manifest: {e}")))?;
+    let mut f = std::fs::File::create(export_root.join("manifest.json"))?;
+    f.write_all(json.as_bytes())?;
+    Ok(())
+}
+
+/// Item 10, every export: each file `copy` says arrived exists under `dir` with the byte count
+/// the copy returned, and the manifest's `included` names exactly those files.
+pub(crate) fn check_copied_files(dir: &Path, included: &[String], copy: &JobCopy) -> Result<(), String> {
+    let copied: Vec<&str> = copy.copied.iter().map(|(name, _)| name.as_str()).collect();
+    if included.iter().map(String::as_str).collect::<Vec<_>>() != copied {
+        return Err(format!("{}: the manifest's included files {included:?} are not the copied ones {copied:?}", dir.display()));
+    }
+    for (name, bytes) in &copy.copied {
+        let found = std::fs::metadata(dir.join(name)).map(|m| m.len());
+        if found.as_ref().ok() != Some(bytes) {
+            return Err(format!("{}: {name} should hold {bytes} bytes, found {found:?}", dir.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Re-read the written `manifest.json` and assert it in OUR terms (rule #9): every
 /// collected job appears exactly once, every `exported_dir` is unique, every copied
-/// job's dir exists on disk, and every uuid resolves to a real `jobs` row. Any mismatch
+/// job's dir exists on disk with each included file at the byte count the copy returned
+/// (B12 amendment, item 10), and every uuid resolves to a real `jobs` row. Any mismatch
 /// fails loudly rather than leaving a plausible-but-wrong export.
 fn verify_export_postcondition(
     conn: &Connection,
     export_root: &Path,
     collected_job_ids: &HashSet<String>,
-    copied_uuids: &HashSet<String>,
+    copies: &HashMap<String, JobCopy>,
 ) -> Result<(), AppError> {
     let text = std::fs::read_to_string(export_root.join("manifest.json"))?;
     let manifest: ManifestV1 = serde_json::from_str(&text)
@@ -280,13 +411,16 @@ fn verify_export_postcondition(
     }
 
     for job in &manifest.jobs {
-        if copied_uuids.contains(job.uuid.as_str())
-            && !export_root.join(&job.exported_dir).is_dir()
-        {
-            return Err(AppError::Internal(format!(
-                "export post-condition: exported dir {:?} missing on disk",
-                job.exported_dir
-            )));
+        if let Some(copy) = copies.get(job.uuid.as_str()) {
+            let dir = export_root.join(&job.exported_dir);
+            if !dir.is_dir() {
+                return Err(AppError::Internal(format!(
+                    "export post-condition: exported dir {:?} missing on disk",
+                    job.exported_dir
+                )));
+            }
+            check_copied_files(&dir, &job.files.included, copy)
+                .map_err(|e| AppError::Internal(format!("export post-condition: {e}")))?;
         }
         let real: bool = conn
             .query_row("SELECT 1 FROM jobs WHERE id = ?1", params![job.uuid], |_| Ok(()))
@@ -336,25 +470,22 @@ fn export_group_conn(
     let job_ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
     let results = results_for_jobs(conn, &job_ids)?;
 
-    let manifest = build_manifest(&group_meta, &jobs, &results, &tree, copy_mode, exported_at);
+    let mut manifest = build_manifest(&group_meta, &jobs, &results, &tree, copy_mode, exported_at);
 
     // Fresh, never-clobber export root.
     let export_root = fresh_export_dir(dest_parent, &group_meta.name, dir_stamp)?;
 
     // Copy per job (shared with single-job export). A draft/never-run job (job_dir NULL) is
     // in the manifest but copies nothing and gets NO directory (no empty-dir clobber).
-    let job_dir_by_id: std::collections::HashMap<&str, Option<&String>> =
+    let job_dir_by_id: HashMap<&str, Option<&String>> =
         jobs.iter().map(|j| (j.id.as_str(), j.job_dir.as_ref())).collect();
-    let copied_uuids = copy_manifest_job_dirs(&export_root, &manifest, &job_dir_by_id)?;
+    let copies = copy_manifest_job_dirs(&export_root, &mut manifest, &job_dir_by_id)?;
 
-    // Write the manifest, then verify it in our terms.
-    let json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| AppError::Internal(format!("serializing manifest: {e}")))?;
-    let mut f = std::fs::File::create(export_root.join("manifest.json"))?;
-    f.write_all(json.as_bytes())?;
+    // Write the manifest — after the copy, so it records what arrived — then verify it in our terms.
+    write_manifest(&export_root, &manifest)?;
 
     let collected: HashSet<String> = job_ids.into_iter().collect();
-    verify_export_postcondition(conn, &export_root, &collected, &copied_uuids)?;
+    verify_export_postcondition(conn, &export_root, &collected, &copies)?;
 
     Ok(export_root)
 }
@@ -414,13 +545,12 @@ fn single_job_row(conn: &Connection, job_id: &str) -> Result<JobRow, AppError> {
                 source_ensemble_job_id: r.get(7)?,
                 source_conformer_index: r.get(8)?,
                 present_files: Vec::new(),
+                present_other: Vec::new(),
             })
         })
         .optional()?
         .ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
-    if let Some(dir) = &job.job_dir {
-        job.present_files = list_present_files(Path::new(dir));
-    }
+    fill_listing(&mut job);
     Ok(job)
 }
 
@@ -467,23 +597,20 @@ fn export_job_conn(
         None => None,
     };
 
-    let manifest =
+    let mut manifest =
         build_single_job_manifest(&job, results.first(), group.as_ref(), copy_mode, exported_at);
 
     // Fresh, never-clobber export root: `{slug(title)}-export`.
     let export_root = fresh_export_dir(dest_parent, &job.title, dir_stamp)?;
 
-    let job_dir_by_id: std::collections::HashMap<&str, Option<&String>> =
+    let job_dir_by_id: HashMap<&str, Option<&String>> =
         std::iter::once((job.id.as_str(), job.job_dir.as_ref())).collect();
-    let copied_uuids = copy_manifest_job_dirs(&export_root, &manifest, &job_dir_by_id)?;
+    let copies = copy_manifest_job_dirs(&export_root, &mut manifest, &job_dir_by_id)?;
 
-    let json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| AppError::Internal(format!("serializing manifest: {e}")))?;
-    let mut f = std::fs::File::create(export_root.join("manifest.json"))?;
-    f.write_all(json.as_bytes())?;
+    write_manifest(&export_root, &manifest)?;
 
     let collected: HashSet<String> = HashSet::from([job.id.clone()]);
-    verify_export_postcondition(conn, &export_root, &collected, &copied_uuids)?;
+    verify_export_postcondition(conn, &export_root, &collected, &copies)?;
 
     Ok(export_root)
 }
@@ -575,6 +702,7 @@ fn fetch_jobs_by_ids(conn: &Connection, job_ids: &[String]) -> Result<Vec<JobRow
                 source_ensemble_job_id: r.get(7)?,
                 source_conformer_index: r.get(8)?,
                 present_files: Vec::new(),
+                present_other: Vec::new(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -590,9 +718,7 @@ fn fetch_jobs_by_ids(conn: &Connection, job_ids: &[String]) -> Result<Vec<JobRow
     }
 
     for job in &mut jobs {
-        if let Some(dir) = &job.job_dir {
-            job.present_files = list_present_files(Path::new(dir));
-        }
+        fill_listing(job);
     }
     Ok(jobs)
 }
@@ -632,23 +758,20 @@ fn export_selection_conn(
     let results = results_for_jobs(conn, &collected_ids)?;
     let all_groups = all_group_nodes(conn)?;
 
-    let manifest =
+    let mut manifest =
         build_selection_manifest(&jobs, &results, &all_groups, copy_mode, exported_at);
 
     // Fresh, never-clobber export root: `selected-jobs-export/`.
     let export_root = fresh_export_dir(dest_parent, "selected jobs", dir_stamp)?;
 
-    let job_dir_by_id: std::collections::HashMap<&str, Option<&String>> =
+    let job_dir_by_id: HashMap<&str, Option<&String>> =
         jobs.iter().map(|j| (j.id.as_str(), j.job_dir.as_ref())).collect();
-    let copied_uuids = copy_manifest_job_dirs(&export_root, &manifest, &job_dir_by_id)?;
+    let copies = copy_manifest_job_dirs(&export_root, &mut manifest, &job_dir_by_id)?;
 
-    let json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| AppError::Internal(format!("serializing manifest: {e}")))?;
-    let mut f = std::fs::File::create(export_root.join("manifest.json"))?;
-    f.write_all(json.as_bytes())?;
+    write_manifest(&export_root, &manifest)?;
 
     let collected: HashSet<String> = collected_ids.into_iter().collect();
-    verify_export_postcondition(conn, &export_root, &collected, &copied_uuids)?;
+    verify_export_postcondition(conn, &export_root, &collected, &copies)?;
 
     Ok(export_root)
 }
@@ -947,6 +1070,115 @@ mod tests {
             &conn, "no-such", &dest, CopyMode::Curated, &root.join("jobs"), "t".into(), "s",
         );
         assert!(matches!(err, Err(AppError::NotFound(_))));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // --- Copy outcomes and the post-condition (ADR-021 B12 amendment, items 7 and 10) -----
+
+    /// Item 7: a file a live job cannot give moves to `failed` with its error; the same failure fails
+    /// the export for a terminal job; a missing source directory likewise (named `.`). NEGATIVE
+    /// CONTROLS: treat every job as terminal → red at `[ctl:live_failed]`; treat none as terminal →
+    /// red at `[ctl:terminal_fatal]`.
+    #[test]
+    fn a_failed_copy_is_recorded_for_a_live_job_and_fatal_for_a_terminal_one() {
+        let (_conn, root) = scratch("copy-outcome");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("input.inp"), "! Opt\n").unwrap();
+        let names = vec!["input.inp".to_string(), "ghost.out".to_string()];
+
+        let live = copy_job_files("j", "running", &src, &root.join("live"), &names);
+        let live = live.unwrap_or_else(|e| panic!("[ctl:live_failed] a live job's failure is not fatal: {e:?}"));
+        assert_eq!(live.copied, [("input.inp".to_string(), 6)]);
+        assert_eq!(live.failed.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["ghost.out"], "[ctl:live_failed]");
+
+        let terminal = copy_job_files("j", "parsed", &src, &root.join("terminal"), &names);
+        assert!(matches!(&terminal, Err(AppError::Internal(m)) if m.contains("ghost.out")), "[ctl:terminal_fatal] {terminal:?}");
+
+        let gone = root.join("no-such-dir");
+        assert!(copy_job_files("j", "completed", &gone, &root.join("t2"), &names).is_err(), "[ctl:terminal_fatal] a missing dir");
+        let queued = copy_job_files("j", "queued", &gone, &root.join("t3"), &names).unwrap();
+        assert_eq!(queued.failed.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["."]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Item 7: the manifest is built from the copy's outcome — a live job's vanished file leaves
+    /// `included` and is listed in `failed`. NEGATIVE CONTROL: keep the planned `included` → red at
+    /// `[ctl:manifest_from_copy]`.
+    #[test]
+    fn the_manifest_records_what_the_copy_did() {
+        let (conn, root) = scratch("from-copy");
+        let jobs_root = root.join("jobs");
+        mk_group(&conn, "g", "study", None);
+        mk_job_with_dir(&conn, &jobs_root, "j1", "Opt", "g", "2026-08-14T10:00:00", &["input.inp"]);
+        conn.execute("UPDATE jobs SET status = 'running' WHERE id = 'j1'", []).unwrap();
+        let mut jobs = jobs_in_groups(&conn, &HashSet::from(["g".to_string()])).unwrap();
+        jobs[0].present_files.push("output.out".into()); // listed, then gone before the copy
+        let mut manifest = build_manifest(&GroupMeta { id: "g".into(), name: "study".into() }, &jobs, &[], &[], CopyMode::Curated, "t".into());
+        let out = fresh_export_dir(&root, "study", "s").unwrap();
+        let by_id: HashMap<&str, Option<&String>> = jobs.iter().map(|j| (j.id.as_str(), j.job_dir.as_ref())).collect();
+        let copies = copy_manifest_job_dirs(&out, &mut manifest, &by_id).unwrap();
+        let files = &manifest.jobs[0].files;
+        assert_eq!(files.included, ["input.inp"], "[ctl:manifest_from_copy]");
+        assert_eq!(files.failed.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["output.out"]);
+        write_manifest(&out, &manifest).unwrap();
+        verify_export_postcondition(&conn, &out, &HashSet::from(["j1".to_string()]), &copies).unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Item 7: a job dir's subdirectory is recorded in `files.omitted` as `name/` in both modes,
+    /// never dropped silently. NEGATIVE CONTROL: skip directories in the listing → red at
+    /// `[ctl:subdir_omitted]`.
+    #[test]
+    fn a_subdirectory_is_recorded_as_omitted_in_both_modes() {
+        for mode in [CopyMode::Curated, CopyMode::Full] {
+            let (conn, root) = scratch("subdir");
+            let jobs_root = root.join("jobs");
+            let dest = root.join("dest");
+            std::fs::create_dir_all(&dest).unwrap();
+            mk_group(&conn, "g", "study", None);
+            let dir = mk_job_with_dir(&conn, &jobs_root, "j1", "Opt", "g", "2026-08-14T10:00:00", &["input.inp"]);
+            std::fs::create_dir_all(dir.join("scratch")).unwrap();
+            let out = export_group_conn(&conn, "g", &dest, mode.clone(), &jobs_root, "t".into(), "s").unwrap();
+            let m: ManifestV1 = serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
+            assert!(m.jobs[0].files.omitted.contains(&"scratch/".to_string()), "[ctl:subdir_omitted] {mode:?}: {:?}", m.jobs[0].files);
+            assert!(!out.join(&m.jobs[0].exported_dir).join("scratch").exists());
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    /// Item 10: `verify_export_postcondition` bites — a copied job's directory removed, or a copied
+    /// file whose size is not the byte count the copy returned, fails it (the tampering is the
+    /// demonstrated negative control). NEGATIVE CONTROLS on the check itself: drop the directory
+    /// check → red at `[ctl:postcondition_dir]`; drop the byte-count check → red at
+    /// `[ctl:postcondition_bytes]`.
+    #[test]
+    fn the_postcondition_checks_each_copied_dir_and_byte_count() {
+        let (conn, root) = scratch("postcondition");
+        let jobs_root = root.join("jobs");
+        mk_group(&conn, "g", "study", None);
+        mk_job_with_dir(&conn, &jobs_root, "j1", "Opt", "g", "2026-08-14T10:00:00", &["input.inp", "output.out"]);
+        let collected = HashSet::from(["j1".to_string()]);
+        let export = |stamp: &str| {
+            let jobs = jobs_in_groups(&conn, &HashSet::from(["g".to_string()])).unwrap();
+            let mut manifest = build_manifest(&GroupMeta { id: "g".into(), name: "study".into() }, &jobs, &[], &[], CopyMode::Curated, "t".into());
+            let out = fresh_export_dir(&root, "study", stamp).unwrap();
+            let by_id: HashMap<&str, Option<&String>> = jobs.iter().map(|j| (j.id.as_str(), j.job_dir.as_ref())).collect();
+            let copies = copy_manifest_job_dirs(&out, &mut manifest, &by_id).unwrap();
+            write_manifest(&out, &manifest).unwrap();
+            (out.join(&manifest.jobs[0].exported_dir), out, copies)
+        };
+
+        let (dir, out, copies) = export("a");
+        verify_export_postcondition(&conn, &out, &collected, &copies).unwrap();
+        std::fs::write(dir.join("output.out"), "short").unwrap();
+        let truncated = verify_export_postcondition(&conn, &out, &collected, &copies);
+        assert!(matches!(&truncated, Err(AppError::Internal(m)) if m.contains("output.out should hold")), "[ctl:postcondition_bytes] {truncated:?}");
+
+        let (dir, out, copies) = export("b");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let removed = verify_export_postcondition(&conn, &out, &collected, &copies);
+        assert!(matches!(&removed, Err(AppError::Internal(m)) if m.contains("missing on disk")), "[ctl:postcondition_dir] {removed:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 

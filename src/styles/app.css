@@ -3384,3 +3384,100 @@ button.ir-imaginary-mode.selected {
   padding: 4px 8px;
   font-size: 12px;
 }
+
+/* The "For SI…" dialog (ADR-021 B12 amendment, Part B) — a fixed overlay above the sidebar.
+   Tuned at Anton's live gate in WebKitGTK. */
+.si-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 6vh;
+  z-index: 1000;
+}
+.si-dialog {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  width: min(760px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.si-dialog-head,
+.si-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.si-dialog-head {
+  justify-content: space-between;
+}
+.si-spacer {
+  flex: 1;
+}
+.si-units {
+  width: 100%;
+  border-collapse: collapse;
+}
+.si-units td {
+  vertical-align: top;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.si-prefix {
+  width: 9em;
+  font-family: var(--mono);
+}
+.si-small {
+  font-size: 12px;
+}
+.si-tick {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+}
+.si-warning {
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.si-stale,
+.si-seed {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.si-busy {
+  color: var(--accent);
+  font-size: 12px;
+}
+.si-error {
+  color: var(--err);
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.si-result {
+  color: var(--ok);
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.si-hint {
+  font-size: 12px;
+}
+.si-reasons {
+  margin: 0;
+  padding-left: 18px;
+}

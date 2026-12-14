@@ -28,6 +28,8 @@
 //! `files.omitted`, never dropped silently.
 
 use serde::{Deserialize, Serialize};
+
+use crate::commands::transliterate::transliterate;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -73,8 +75,12 @@ pub struct JobRow {
     pub pathway_id: Option<String>,
     pub source_ensemble_job_id: Option<String>,
     pub source_conformer_index: Option<i64>,
-    /// Filenames present in the job's canonical dir (leaf names only, no path).
+    /// Filenames of the regular files in the job's canonical dir (leaf names only, no path).
     pub present_files: Vec<String>,
+    /// The dir's other entries, never copied and recorded in `files.omitted` in both modes
+    /// (ADR-021 B12 amendment, item 7): a subdirectory as `name/`, anything else non-regular (a
+    /// symlink, a socket) by its bare name.
+    pub present_other: Vec<String>,
 }
 
 /// A parsed-results row (`results` table), keyed by `job_id`. Absent for an unparsed
@@ -84,6 +90,10 @@ pub struct ResultRow {
     pub job_id: String,
     pub energy_eh: Option<f64>,
     pub imaginary_count: Option<i64>,
+    /// The thermochemistry columns `zpe_eh`, `enthalpy_h_eh`, `free_energy_g_eh` (item 9).
+    pub zpe_eh: Option<f64>,
+    pub enthalpy_h_eh: Option<f64>,
+    pub free_energy_g_eh: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -123,12 +133,32 @@ pub struct ManifestLineage {
 pub struct ManifestResults {
     pub energy_eh: Option<f64>,
     pub imaginary_count: Option<i64>,
+    /// The `results` columns of the same names (ADR-021 B12 amendment, item 9). `serde(default)`
+    /// so a manifest written before them still parses (absent → null).
+    #[serde(default)]
+    pub zpe_eh: Option<f64>,
+    #[serde(default)]
+    pub enthalpy_h_eh: Option<f64>,
+    #[serde(default)]
+    pub free_energy_g_eh: Option<f64>,
+}
+
+/// A file a live job's copy could not take (it vanished, or could not be read), with the error
+/// (ADR-021 B12 amendment, item 7). A terminal job's copy error fails the export instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedFile {
+    pub name: String,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestFiles {
+    /// The files copied — after the copy, exactly the ones that arrived (item 7).
     pub included: Vec<String>,
     pub omitted: Vec<String>,
+    /// The files of a live job that failed to copy; `serde(default)` so an older manifest parses.
+    #[serde(default)]
+    pub failed: Vec<FailedFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,13 +210,17 @@ null by design.";
 
 /// Map a free-form job title to an fs-safe ascii leaf.
 ///
-/// Only `[a-z0-9]` survive as themselves (lowercased); EVERY other byte — `/`, `:`, a
-/// unicode arrow, control chars, `.`, whitespace — becomes a separator, and runs of
-/// separators collapse to a single `-` with the ends trimmed. This is deliberately
-/// aggressive: it guarantees no path separator, no `.`/`..` traversal, and no non-ascii
-/// leaks into a directory name, regardless of the title. An empty result (a title with no
-/// alphanumerics at all) falls back to `"job"` so the leaf is never empty.
+/// First the title is transliterated ([`transliterate`], ADR-021 B12 amendment item 4):
+/// Ukrainian and Russian Cyrillic, Greek letters and sub-/superscript digits become ASCII,
+/// and apostrophes and the soft sign are deleted. Then only `[a-z0-9]` survive as themselves
+/// (lowercased); EVERY other byte — `/`, `:`, a unicode arrow, control chars, `.`, whitespace
+/// — becomes a separator, and runs of separators collapse to a single `-` with the ends
+/// trimmed. This is deliberately aggressive: it guarantees no path separator, no `.`/`..`
+/// traversal, and no non-ascii leaks into a directory name, regardless of the title. An
+/// empty result (a title with no alphanumerics at all) falls back to `"job"` so the leaf is
+/// never empty.
 pub fn slugify(title: &str) -> String {
+    let title = transliterate(title);
     let mut out = String::with_capacity(title.len());
     let mut pending_sep = false;
     for ch in title.chars() {
@@ -229,11 +263,13 @@ pub fn curated_match(filename: &str) -> bool {
     crate::artifacts::is_artifact(filename)
 }
 
-/// Partition a job's on-disk files into `{included, omitted}` for the chosen copy mode.
-/// Curated: included = allowlist matches (copied), omitted = everything else present
-/// (recorded, not copied — honest-or-absent). Full: everything included. Both lists are
-/// sorted for a stable, diffable manifest.
-fn partition_files(present_files: &[String], copy_mode: &CopyMode) -> ManifestFiles {
+/// Partition a job's on-disk entries into `{included, omitted}` for the chosen copy mode.
+/// Curated: included = allowlist matches (copied), omitted = every other regular file present
+/// (recorded, not copied — honest-or-absent). Full: every regular file included. In both modes
+/// the non-regular entries (`present_other`: `name/` for a subdirectory) are omitted — recorded,
+/// never dropped silently (B12 amendment, item 7). Both lists are sorted for a stable, diffable
+/// manifest; `failed` starts empty and is filled by the copy.
+pub(crate) fn partition_files(present_files: &[String], present_other: &[String], copy_mode: &CopyMode) -> ManifestFiles {
     let (mut included, mut omitted): (Vec<String>, Vec<String>) = match copy_mode {
         CopyMode::Full => (present_files.to_vec(), Vec::new()),
         CopyMode::Curated => present_files
@@ -241,9 +277,10 @@ fn partition_files(present_files: &[String], copy_mode: &CopyMode) -> ManifestFi
             .cloned()
             .partition(|f| curated_match(f)),
     };
+    omitted.extend(present_other.iter().cloned());
     included.sort();
     omitted.sort();
-    ManifestFiles { included, omitted }
+    ManifestFiles { included, omitted, failed: Vec::new() }
 }
 
 /// Build ONE `ManifestJob` entry from a job row (+ its optional result), the pre-computed
@@ -273,8 +310,11 @@ fn manifest_job_entry(
         results: result.map(|r| ManifestResults {
             energy_eh: r.energy_eh,
             imaginary_count: r.imaginary_count,
+            zpe_eh: r.zpe_eh,
+            enthalpy_h_eh: r.enthalpy_h_eh,
+            free_energy_g_eh: r.free_energy_g_eh,
         }),
-        files: partition_files(&job.present_files, copy_mode),
+        files: partition_files(&job.present_files, &job.present_other, copy_mode),
         computed_identity: None,
     }
 }
@@ -457,6 +497,7 @@ mod tests {
             source_ensemble_job_id: None,
             source_conformer_index: None,
             present_files: Vec::new(),
+            present_other: Vec::new(),
         }
     }
 
@@ -493,6 +534,46 @@ mod tests {
 
         // A title with NO alphanumerics falls back rather than producing an empty leaf.
         assert_eq!(slugify("/// : →"), "job");
+    }
+
+    /// ADR-021 B12 amendment item 4: the spec strings, the bundle's own names among them.
+    #[test]
+    fn slugify_transliterates_before_the_ascii_filter() {
+        assert_eq!(slugify("переранжування"), "pereranzhuvannia");
+        assert_eq!(slugify("естер"), "ester");
+        assert_eq!(slugify("кінці"), "kintsi");
+        assert_eq!(slugify("Знам'янка"), "znamianka");
+        assert_eq!(slugify("4я"), "4ya");
+        assert_eq!(slugify("TI·K⁺(DMF)₂-H16"), "ti-k-dmf-2-h16");
+        assert_eq!(slugify("E1 GOAT uni · Естер"), "e1-goat-uni-ester");
+        assert_eq!(slugify("ΔG‡ µ-оксо"), "deltag-mu-okso");
+    }
+
+    /// Decision 2 still holds after transliteration, over a deterministic spread of titles mixing
+    /// ASCII, Cyrillic, Greek, sub-/superscripts, apostrophes, path characters, controls and emoji:
+    /// the leaf is `[a-z0-9-]` only, non-empty, with no leading, trailing or doubled `-` (so no `.`,
+    /// no `/`, no `..`). NEGATIVE CONTROL: let `transliterate`'s output through unfiltered (push `ch`
+    /// whatever it is) → red at `[ctl:slug_alphabet]`.
+    #[test]
+    fn slugify_output_is_always_a_safe_ascii_leaf() {
+        let alphabet: Vec<char> = "aZ09 -_./\\:'’ʼьЬъяЯїЇєЄґзгЗГαΩµ₂⁺·→\u{0}\n\t🧪é…"
+            .chars()
+            .collect();
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..5000 {
+            let len = (next() % 12) as usize;
+            let title: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let slug = slugify(&title);
+            assert!(!slug.is_empty(), "{title:?}");
+            assert!(slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "[ctl:slug_alphabet] {title:?} -> {slug:?}");
+            assert!(!slug.starts_with('-') && !slug.ends_with('-') && !slug.contains("--"), "{title:?} -> {slug:?}");
+        }
     }
 
     // --- numbered_prefix ------------------------------------------------------
@@ -737,6 +818,9 @@ mod tests {
             job_id: "j1".into(),
             energy_eh: Some(-93.42),
             imaginary_count: Some(0),
+            zpe_eh: None,
+            enthalpy_h_eh: None,
+            free_energy_g_eh: None,
         }];
         let m = build_manifest(&group_meta(), &jobs, &results, &[], CopyMode::Curated, "T".into());
         let by_uuid: HashMap<&str, &ManifestJob> =
@@ -838,6 +922,27 @@ mod tests {
         let full = build_single_job_manifest(&j2, None, None, CopyMode::Full, "T".into());
         assert!(full.jobs[0].files.included.contains(&"input.gbw".to_string()));
         assert!(full.jobs[0].files.omitted.is_empty());
+    }
+
+    /// Item 9: a `manifest.json` written before the B12 fields (no `zpe_eh` / `enthalpy_h_eh` /
+    /// `free_energy_g_eh`, no `files.failed`) still parses, the new fields absent → null / empty.
+    /// NEGATIVE CONTROL: drop `#[serde(default)]` from `files.failed` → red at
+    /// `[ctl:manifest_v1_defaults]`.
+    #[test]
+    fn an_old_manifest_without_the_new_fields_still_parses() {
+        let old = r#"{ "manifest_version": 1, "exported_at": "t", "copy_mode": "full",
+            "source": { "group_id": "g", "group_name": "study" },
+            "jobs": [ { "exported_dir": "1_opt", "uuid": "j1", "display_name": "Opt", "job_type": null,
+                        "status": "parsed", "created_at": "t", "group_path": ["study"], "pathway_id": null,
+                        "lineage": { "source_ensemble_job_id": null, "source_conformer_index": null },
+                        "results": { "energy_eh": -1.5, "imaginary_count": 0 },
+                        "files": { "included": ["input.inp"], "omitted": [] },
+                        "computed_identity": null } ],
+            "notes": ["n"] }"#;
+        let m: ManifestV1 = serde_json::from_str(old).unwrap_or_else(|e| panic!("[ctl:manifest_v1_defaults] {e}"));
+        let results = m.jobs[0].results.as_ref().unwrap();
+        assert_eq!((results.zpe_eh, results.enthalpy_h_eh, results.free_energy_g_eh), (None, None, None));
+        assert!(m.jobs[0].files.failed.is_empty());
     }
 
     /// The manifest round-trips through JSON and null fields serialize as JSON null

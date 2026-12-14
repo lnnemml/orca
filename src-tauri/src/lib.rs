@@ -10,6 +10,8 @@ mod connection_test;
 mod convergence;
 mod cpu_presets;
 mod crest;
+// The RFC 4180 reader the seed import and the SI export's INDEX.csv round-trip share.
+mod csv;
 mod db;
 mod error;
 mod execution_backend;
@@ -56,6 +58,8 @@ mod sidecar;
 mod ssh_backend;
 #[cfg(test)]
 mod job_delete_pin_tests;
+#[cfg(test)]
+mod si_codes_pin_tests;
 #[cfg(test)]
 mod text_guard_tests;
 mod timing;
@@ -205,6 +209,10 @@ pub fn run() {
             commands::export::export_group,
             commands::export::export_job,
             commands::export::export_selection,
+            commands::si_codes_store::import_si_codes,
+            commands::si_export_run::si_export_plan,
+            commands::si_export_run::si_check_prefix,
+            commands::si_export_run::export_group_si,
             commands::jobs::open_job_folder,
             output_search::search_job_output,
             output_search::get_search_presets,

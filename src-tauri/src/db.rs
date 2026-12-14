@@ -221,12 +221,55 @@ use crate::error::AppError;
 ///   the table and per column) and `IF NOT EXISTS`. Existing rows: `retry_of_job_id` NULL,
 ///   `auto_retry` 0, `auto_retry_lost` 1 — the column defaults; the arm fills nothing.
 ///
+/// - v30: stable SI codes (ADR-021 B12 amendment, item 2). One table, `si_codes(job_id TEXT NOT NULL
+///   PRIMARY KEY, prefix, number, assigned_at, source, UNIQUE(prefix, number))` — the code a job is
+///   cited by, `"{prefix}-{number:03}"` (`commands::si_codes::SiCode`). The CHECKs pin the prefix to
+///   1–8 of `[A-Z0-9]`, the number to an integer in `1..=999999999` (`typeof` refuses 1.5) and the
+///   source to `'export'` or `'seed'`. **No FK**: a deleted job keeps its row, so its code is never
+///   issued again. **Insert-only by the database**: `si_codes_no_update` and `si_codes_no_delete`
+///   abort any UPDATE or DELETE, and `si_codes_no_conflict` aborts an INSERT whose job or code is
+///   already present — the conflict-clause forms (`INSERT OR REPLACE`, `REPLACE INTO`, `INSERT OR
+///   IGNORE`) included, which would otherwise replace a row without firing a delete trigger or drop
+///   the insert silently (`db::tests::si_codes_*`). Written only by `commands::si_codes`
+///   (the seed import now, the SI export in Part A2), with a plain `INSERT INTO si_codes`
+///   (`si_codes_pin_tests`). The arm creates the table and the three triggers (`IF NOT EXISTS`) and
+///   fills nothing; existing rows of every table are untouched.
+///
 /// Unit 5.4b takes **no** schema version (ADR-024 o25.3): the re-enqueue counter is the server's
 /// `.reenqueue-1` claim, and the terminal `lost` status needs no CHECK (the status column has none)
 /// — `finalize_job_conn` writes it and NULLs the pending columns as for any terminal state.
 ///
 /// [`Job::is_remote`]: crate::models::job::Job::is_remote
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
+
+/// The v30 schema of `si_codes` (ADR-021 B12 amendment, item 2): the table, then the three triggers
+/// that make it insert-only. `si_codes_no_conflict` is what closes the conflict-clause forms: a
+/// `REPLACE` resolution deletes the conflicting row **without** firing a delete trigger (unless
+/// `recursive_triggers` is on) and `OR IGNORE` drops the insert silently, but a `BEFORE INSERT`
+/// trigger runs before either and its `RAISE(ABORT)` ends the statement (measured on the bundled
+/// SQLite: `db::tests::si_codes_conflict_trigger_is_what_stops_replace`). This text is pinned
+/// verbatim by `si_codes_pin_tests`: changing it means changing the pin.
+const SI_CODES_V30_DDL: &str = "CREATE TABLE IF NOT EXISTS si_codes (
+        job_id      TEXT NOT NULL PRIMARY KEY,
+        prefix      TEXT NOT NULL CHECK (length(prefix) BETWEEN 1 AND 8 AND prefix NOT GLOB '*[^A-Z0-9]*'),
+        number      INTEGER NOT NULL CHECK (typeof(number) = 'integer' AND number >= 1 AND number <= 999999999),
+        assigned_at TEXT NOT NULL,
+        source      TEXT NOT NULL CHECK (source IN ('export', 'seed')),
+        UNIQUE (prefix, number)
+    );
+    CREATE TRIGGER IF NOT EXISTS si_codes_no_update BEFORE UPDATE ON si_codes
+    BEGIN
+        SELECT RAISE(ABORT, 'si_codes is insert-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS si_codes_no_delete BEFORE DELETE ON si_codes
+    BEGIN
+        SELECT RAISE(ABORT, 'si_codes is insert-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS si_codes_no_conflict BEFORE INSERT ON si_codes
+    WHEN EXISTS (SELECT 1 FROM si_codes WHERE job_id = NEW.job_id OR (prefix = NEW.prefix AND number = NEW.number))
+    BEGIN
+        SELECT RAISE(ABORT, 'si_codes conflict: job or code already assigned');
+    END;";
 
 /// The longest `mcp_audit.args` the database accepts, in characters (the v24 CHECK). The writer
 /// (`mcp::audit`) builds a bounded text below it, and cuts and marks anything over it.
@@ -251,9 +294,9 @@ fn migrate(conn: &Connection) -> Result<(), AppError> {
 }
 
 /// [`migrate`] stopping at `target`, which must lie in `23..=SCHEMA_VERSION`: every arm up to v23
-/// runs, and each later arm (v24, v25, v26, v27, v28, v29) only when `target` reaches its version. The
+/// runs, and each later arm (v24 … v30) only when `target` reaches its version. The
 /// app always migrates to [`SCHEMA_VERSION`]; a lower target exists so a test can build a real v23 (or
-/// v24, v25, v26, v27, v28) database that the later arms have **never** touched — a fixture built by migrating to the
+/// v24 … v29) database that the later arms have **never** touched — a fixture built by migrating to the
 /// current version and then dropping the later objects would already carry any damage those arms
 /// did to existing rows (the M1b verifier's MED-1).
 fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
@@ -841,6 +884,15 @@ fn migrate_to(conn: &Connection, target: i64) -> Result<(), AppError> {
             )?;
         }
         version = 29;
+    }
+
+    // --- v29 -> v30: stable SI codes (ADR-021 B12 amendment, item 2). A new table and its three
+    // insert-only triggers, all `IF NOT EXISTS`, so a re-run is a no-op. It fills nothing: a row is
+    // written only by the seed import and the SI export (`commands::si_codes`), and no existing row of
+    // any table is read or changed here. ---
+    if version < 30 && target >= 30 {
+        conn.execute_batch(SI_CODES_V30_DDL)?;
+        version = 30;
     }
 
     // Persist the resulting version so subsequent runs skip completed steps.
@@ -3186,8 +3238,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orcastudio-v29-fresh-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let conn = init_db(&dir).unwrap();
-        assert_eq!(SCHEMA_VERSION, 29);
-        assert_eq!(current_version(&conn).unwrap(), 29);
+        assert!(SCHEMA_VERSION >= 29);
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
         let cols = column_names(&conn, "jobs");
         assert_eq!(&cols[cols.len() - 3..], ["run_clock", "retry_of_job_id", "auto_retry"]);
         assert_eq!(column_names(&conn, "server_profiles").last().map(String::as_str), Some("auto_retry_lost"));
@@ -3312,6 +3364,262 @@ mod tests {
         let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(fk_violations, 0);
         eprintln!("v28 -> v29: {} tables unchanged; {jobs} jobs, no retry link; integrity {integrity}; 0 FK violations", before.len());
+    }
+
+    // --- v30: stable SI codes (ADR-021 B12 amendment, item 2) ---------------------------------------
+
+    /// A real v29 database the v30 arm has **never** run on (MED-1, as for v24–v29):
+    /// [`v28_db_with_a_lost_job`] migrated by `migrate_to(.., 29)`, with a retry link stored — every
+    /// kind of row the earlier arms made, for the full-row compare.
+    fn v29_db_with_a_retry() -> Connection {
+        let conn = v28_db_with_a_lost_job();
+        migrate_to(&conn, 29).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 29);
+        assert!(!column_exists(&conn, "si_codes", "job_id").unwrap(), "the v30 arm never ran");
+        conn.execute("UPDATE jobs SET retry_of_job_id = 'full', auto_retry = 1 WHERE id = 'm-queued'", []).unwrap();
+        conn
+    }
+
+    /// Every schema object as `(type, name)`, sorted.
+    fn schema_objects(conn: &Connection) -> std::collections::BTreeSet<(String, String)> {
+        let mut stmt = conn.prepare("SELECT type, name FROM sqlite_master").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The objects the v30 arm creates, and nothing else: the table, the two indexes SQLite makes for
+    /// its PRIMARY KEY and UNIQUE, and the three triggers.
+    fn v30_objects() -> std::collections::BTreeSet<(String, String)> {
+        [
+            ("table", "si_codes"),
+            ("index", "sqlite_autoindex_si_codes_1"),
+            ("index", "sqlite_autoindex_si_codes_2"),
+            ("trigger", "si_codes_no_conflict"),
+            ("trigger", "si_codes_no_delete"),
+            ("trigger", "si_codes_no_update"),
+        ]
+        .into_iter()
+        .map(|(t, n)| (t.to_string(), n.to_string()))
+        .collect()
+    }
+
+    /// Every `si_codes` row as `(job_id, prefix, number, source)`, by job id.
+    fn si_rows(conn: &Connection) -> Vec<(String, String, i64, String)> {
+        let mut stmt = conn.prepare("SELECT job_id, prefix, number, source FROM si_codes ORDER BY job_id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// A fresh in-memory database at the current version holding one code, `j1` = `E1-001`.
+    fn db_with_one_code() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ('j1', 'E1', 1, datetime('now'), 'seed')",
+            [],
+        )
+        .expect("a plain insert into an empty table passes");
+        conn
+    }
+
+    /// v30 on a fresh database: the table with its five columns, the three triggers, nothing filled.
+    #[test]
+    fn fresh_db_migrates_to_v30_with_the_si_codes_table() {
+        let dir = std::env::temp_dir().join(format!("orcastudio-v30-fresh-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let conn = init_db(&dir).unwrap();
+        assert_eq!(SCHEMA_VERSION, 30);
+        assert_eq!(current_version(&conn).unwrap(), 30);
+        assert_eq!(column_names(&conn, "si_codes"), ["job_id", "prefix", "number", "assigned_at", "source"]);
+        let objects = schema_objects(&conn);
+        assert!(v30_objects().is_subset(&objects), "{objects:?}");
+        assert_eq!(si_rows(&conn), vec![]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rule #9 on the v30 migration (item 2: "create the table and triggers only, fill nothing"): every
+    /// table of a real v29 database keeps every row and every value, column for column; the arm adds
+    /// exactly the v30 objects; `si_codes` is empty; a second run, and a re-run of the arm itself (the
+    /// version set back to 29), change nothing. NEGATIVE CONTROLS: an `UPDATE jobs SET title = ''` in
+    /// the v30 arm → `ctl:v30_full_row` red; a `CREATE INDEX` on `jobs` in the arm → `ctl:v30_objects`
+    /// red; an `INSERT INTO si_codes … SELECT … FROM jobs` in the arm → `ctl:v30_fills_nothing` red.
+    #[test]
+    fn migrate_v29_to_v30_keeps_every_row_and_creates_only_si_codes() {
+        let conn = v29_db_with_a_retry();
+        let before = snapshot_tables(&conn, "");
+        let objects_before = schema_objects(&conn);
+        migrate(&conn).expect("v29 -> v30");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "[ctl:v30_full_row] {table}: no row changed");
+        }
+        let added: std::collections::BTreeSet<_> = schema_objects(&conn).difference(&objects_before).cloned().collect();
+        assert_eq!(added, v30_objects(), "[ctl:v30_objects] the arm creates the table and its triggers, nothing else");
+        assert!(schema_objects(&conn).is_superset(&objects_before), "[ctl:v30_objects] the arm drops nothing");
+        assert_eq!(si_rows(&conn), vec![], "[ctl:v30_fills_nothing] no code is assigned by the migration");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+
+        let after = schema_objects(&conn);
+        migrate(&conn).expect("v30 -> v30 no-op");
+        conn.execute("UPDATE settings SET value = '29' WHERE key = 'schema_version'", []).unwrap();
+        migrate(&conn).expect("the v30 arm again, over its own table and triggers");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(schema_objects(&conn), after, "re-running creates nothing new");
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "{table}: still unchanged after the re-runs");
+        }
+    }
+
+    /// The v30 migration on a copy of a real v29 database (rule #9). Every table keeps every row and every
+    /// value, column for column; the arm adds exactly the v30 objects; `si_codes` is empty; the integrity
+    /// and FK checks pass. Run by hand on a scratch copy — this test migrates the file it is given:
+    /// `ORCASTUDIO_V29_DB_COPY_FOR_V30=/scratch/orcastudio.db cargo test real_v29_db_copy_migrates_to_v30 -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs ORCASTUDIO_V29_DB_COPY_FOR_V30 = a scratch copy of a real v29 orcastudio.db"]
+    fn real_v29_db_copy_migrates_to_v30_without_touching_any_row() {
+        let Ok(path) = std::env::var("ORCASTUDIO_V29_DB_COPY_FOR_V30") else {
+            panic!("set ORCASTUDIO_V29_DB_COPY_FOR_V30 to a scratch copy of a v29 database");
+        };
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 29, "the copy must be a v29 database");
+        let before = snapshot_tables(&conn, "");
+        let objects_before = schema_objects(&conn);
+        migrate(&conn).expect("v29 -> v30 on the real copy");
+        assert_eq!(current_version(&conn).unwrap(), SCHEMA_VERSION);
+        for (table, cols, rows) in &before {
+            assert_eq!(&full_rows(&conn, table, cols), rows, "{table}: no row changed");
+            eprintln!("{table}: {} rows, {} columns unchanged", rows.len(), cols.len());
+        }
+        let added: std::collections::BTreeSet<_> = schema_objects(&conn).difference(&objects_before).cloned().collect();
+        assert_eq!(added, v30_objects());
+        assert_eq!(si_rows(&conn), vec![], "the arm fills nothing");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_violations: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk_violations, 0);
+        eprintln!("v29 -> v30: {} tables unchanged; si_codes created empty with 3 triggers; integrity {integrity}; 0 FK violations", before.len());
+    }
+
+    /// Item 2: `si_codes` is insert-only **by the database**. An UPDATE of any column and a DELETE abort
+    /// with the trigger's message and leave the row as it was. NEGATIVE CONTROLS: drop
+    /// `si_codes_no_update` from `SI_CODES_V30_DDL` → `ctl:si_no_update` red; drop `si_codes_no_delete`
+    /// → `ctl:si_no_delete` red.
+    #[test]
+    fn si_codes_refuses_update_and_delete() {
+        let conn = db_with_one_code();
+        let rows = si_rows(&conn);
+        for sql in [
+            "UPDATE si_codes SET number = 2 WHERE job_id = 'j1'",
+            "UPDATE si_codes SET job_id = 'j2'",
+            "UPDATE OR REPLACE si_codes SET prefix = 'E2'",
+        ] {
+            let err = conn.execute(sql, []).expect_err(&format!("[ctl:si_no_update] {sql} must abort"));
+            assert!(err.to_string().contains("si_codes is insert-only"), "[ctl:si_no_update] {sql}: {err}");
+            assert_eq!(si_rows(&conn), rows, "{sql} changed nothing");
+        }
+        for sql in ["DELETE FROM si_codes WHERE job_id = 'j1'", "DELETE FROM si_codes"] {
+            let err = conn.execute(sql, []).expect_err(&format!("[ctl:si_no_delete] {sql} must abort"));
+            assert!(err.to_string().contains("si_codes is insert-only"), "[ctl:si_no_delete] {sql}: {err}");
+            assert_eq!(si_rows(&conn), rows, "{sql} changed nothing");
+        }
+    }
+
+    /// Item 2: every conflict-clause form aborts — on the same code for another job, and on another code
+    /// for the same job — with the conflict trigger's message, the table unchanged; a plain insert of a
+    /// new job and a new code still passes. NEGATIVE CONTROL: drop `si_codes_no_conflict` from
+    /// `SI_CODES_V30_DDL` → `ctl:si_conflict_trigger` red (the `REPLACE` forms then replace silently,
+    /// which [`si_codes_conflict_trigger_is_what_stops_replace`] measures in-suite).
+    #[test]
+    fn si_codes_refuses_every_conflict_clause_form() {
+        let conn = db_with_one_code();
+        let rows = si_rows(&conn);
+        let clashes = [("j2", 1), ("j1", 2), ("j1", 1)]; // same code, same job, both
+        for form in ["INSERT OR REPLACE INTO", "REPLACE INTO", "INSERT OR IGNORE INTO", "INSERT OR ABORT INTO", "INSERT INTO"] {
+            for (job, number) in clashes {
+                let sql = format!(
+                    "{form} si_codes (job_id, prefix, number, assigned_at, source) VALUES ('{job}', 'E1', {number}, datetime('now'), 'export')"
+                );
+                let err = conn.execute(&sql, []).expect_err(&format!("[ctl:si_conflict_trigger] {sql} must abort"));
+                assert!(
+                    err.to_string().contains("si_codes conflict: job or code already assigned"),
+                    "[ctl:si_conflict_trigger] {sql}: {err}"
+                );
+                assert_eq!(si_rows(&conn), rows, "[ctl:si_conflict_trigger] {sql} changed nothing");
+            }
+        }
+        let upsert = "INSERT INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ('j2', 'E1', 1, datetime('now'), 'export') \
+                      ON CONFLICT DO NOTHING";
+        let err = conn.execute(upsert, []).expect_err("[ctl:si_conflict_trigger] an upsert aborts too");
+        assert!(
+            err.to_string().contains("si_codes conflict: job or code already assigned"),
+            "[ctl:si_conflict_trigger] the upsert is stopped by the trigger, not by another error: {err}"
+        );
+        assert_eq!(si_rows(&conn), rows);
+        conn.execute(
+            "INSERT INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ('j2', 'E1', 2, datetime('now'), 'export')",
+            [],
+        )
+        .expect("a plain insert of a new job and a new code passes");
+        assert_eq!(si_rows(&conn).len(), 2);
+    }
+
+    /// Rule #10 on the bundled SQLite, the reason for the third trigger: with `si_codes_no_conflict`
+    /// dropped (the update and delete triggers kept), `INSERT OR REPLACE` **silently replaces** the row
+    /// holding the code — the delete trigger does not fire for a REPLACE resolution — and `INSERT OR
+    /// IGNORE` returns 0 rows with no error. So the refusals of
+    /// [`si_codes_refuses_every_conflict_clause_form`] are the trigger's, not the UNIQUE constraint's.
+    #[test]
+    fn si_codes_conflict_trigger_is_what_stops_replace() {
+        let conn = db_with_one_code();
+        conn.execute_batch("DROP TRIGGER si_codes_no_conflict;").unwrap();
+        let ignored = conn
+            .execute(
+                "INSERT OR IGNORE INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ('j2', 'E1', 1, datetime('now'), 'export')",
+                [],
+            )
+            .expect("OR IGNORE is silent without the trigger");
+        assert_eq!(ignored, 0);
+        conn.execute(
+            "INSERT OR REPLACE INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ('j2', 'E1', 1, datetime('now'), 'export')",
+            [],
+        )
+        .expect("OR REPLACE passes without the trigger");
+        assert_eq!(si_rows(&conn), vec![("j2".into(), "E1".into(), 1, "export".into())], "j1's cited code was re-issued to j2");
+    }
+
+    /// Item 2's CHECKs and NOT NULLs: a prefix that is lower-case, empty, too long or not `[A-Z0-9]`; a
+    /// number 0, negative, fractional, too large or text; a NULL job_id; a source other than
+    /// `export`/`seed`; a NULL `assigned_at` — each refused, the table unchanged. NEGATIVE CONTROLS:
+    /// drop the `prefix NOT GLOB` term → `ctl:si_check` red at `e1`; drop the `typeof(number)` term →
+    /// red at `1.5`; drop `NOT NULL` from `job_id` → red at the NULL job.
+    #[test]
+    fn si_codes_checks_refuse_every_bad_value() {
+        let conn = db_with_one_code();
+        let rows = si_rows(&conn);
+        let bad = [
+            ("prefix e1", "'j9', 'e1', 5, datetime('now'), 'export'"),
+            ("empty prefix", "'j9', '', 5, datetime('now'), 'export'"),
+            ("9-char prefix", "'j9', 'E12345678', 5, datetime('now'), 'export'"),
+            ("prefix with -", "'j9', 'E-1', 5, datetime('now'), 'export'"),
+            ("Cyrillic prefix", "'j9', 'Е1', 5, datetime('now'), 'export'"),
+            ("number 0", "'j9', 'E1', 0, datetime('now'), 'export'"),
+            ("number -1", "'j9', 'E1', -1, datetime('now'), 'export'"),
+            ("number 1.5", "'j9', 'E1', 1.5, datetime('now'), 'export'"),
+            ("number 1e9", "'j9', 'E1', 1000000000, datetime('now'), 'export'"),
+            ("number text", "'j9', 'E1', 'seven', datetime('now'), 'export'"),
+            ("NULL job_id", "NULL, 'E1', 5, datetime('now'), 'export'"),
+            ("source x", "'j9', 'E1', 5, datetime('now'), 'x'"),
+            ("NULL assigned_at", "'j9', 'E1', 5, NULL, 'export'"),
+        ];
+        for (what, values) in bad {
+            let sql = format!("INSERT INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ({values})");
+            assert!(conn.execute(&sql, []).is_err(), "[ctl:si_check] {what} must be refused");
+            assert_eq!(si_rows(&conn), rows, "{what}: nothing written");
+        }
+        conn.execute(
+            "INSERT INTO si_codes (job_id, prefix, number, assigned_at, source) VALUES ('j9', 'E12345A', 999999999, datetime('now'), 'export')",
+            [],
+        )
+        .expect("the widest legal prefix and number pass");
     }
 
     /// The v27 migration on a copy of a real v26 database (rule #9). Every table keeps every row and

@@ -4,6 +4,7 @@ import { confirm, message } from "@tauri-apps/plugin-dialog";
 
 import type { Group, GroupDirectCounts } from "../types";
 import { exportGroup, type CopyMode } from "../export/save";
+import { SiExportDialog } from "../export/SiExportDialog";
 import { GroupPicker } from "./GroupPicker";
 import { deleteGroupConfirmation, directCountsOf, isProjectRoot, newGroupParent, projectRoots } from "./projects";
 import {
@@ -86,6 +87,8 @@ export function GroupSidebar({
   const [movingId, setMovingId] = useState<string | null>(null);
   // Inline export-mode chooser (mirrors the move picker). `null` = not exporting.
   const [exportingId, setExportingId] = useState<string | null>(null);
+  // The "For SI…" dialog's group (ADR-021 B12 amendment). `null` = closed; a run it started goes on.
+  const [siGroup, setSiGroup] = useState<Group | null>(null);
 
   // Name filter (W1-U): while it is non-empty the tree shows the matches and their ancestors, the
   // ancestors forced open. It never writes `collapsed`, so clearing it restores the user's own state.
@@ -299,6 +302,16 @@ export function GroupSidebar({
             <button className="btn btn-sm" onClick={() => runExport(group, "full")}>
               Full…
             </button>
+            <button
+              className="btn btn-sm"
+              title="Codes, a nested tree, INDEX.csv and the optimised geometries for a paper's SI"
+              onClick={() => {
+                setExportingId(null);
+                setSiGroup(group);
+              }}
+            >
+              For SI…
+            </button>
             <button className="icon-btn" title="Cancel" onClick={() => setExportingId(null)}>
               ✕
             </button>
@@ -479,6 +492,10 @@ export function GroupSidebar({
         <button className="btn btn-sm group-new" onClick={() => startCreate("bottom", bottomParent)}>
           ＋ New group in «{bottomParentName}»
         </button>
+      ) : null}
+
+      {siGroup !== null ? (
+        <SiExportDialog group={siGroup} isRoot={isProjectRoot(groups, siGroup.id)} onClose={() => setSiGroup(null)} />
       ) : null}
     </aside>
   );

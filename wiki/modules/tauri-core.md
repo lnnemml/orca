@@ -16,7 +16,7 @@ never runs a binary). The runtime mechanics of running ORCA live in
 ## Files
 
 - `lib.rs` — Tauri builder, setup hook, exit handling, invoke-handler registration.
-- `db.rs` — SQLite open + versioned migrations (v1–v29).
+- `db.rs` — SQLite open + versioned migrations (v1–v30).
 - `run_times.rs` (+ `run_times/backfill.rs`) — a job's real run times (ADR-024 o28): the pure core
   `decide`, the one writer of the pair `record_run_times_conn`, `run_s_conn`, and the one-shot backfill
   pass. See "Run times" below.
@@ -25,8 +25,16 @@ never runs a binary). The runtime mechanics of running ORCA live in
 - `orca_json.rs` — spawn `orca_2json` (ADR-009), lazy-cached gbw→JSON in the job dir (unit 3.7).
 - `error.rs` — `AppError` (thiserror).
 - `sidecar.rs` — `SidecarManager`: spawn/health-poll/kill uvicorn; the version handshake.
-- `commands/{settings,jobs,molecules,reactions,groups,server_profiles,remote_jobs,memory,manual,export,export_group,mcp}.rs`
-  — Tauri command surface (thin wrappers over `*_conn`).
+- `commands/{settings,jobs,molecules,reactions,groups,server_profiles,remote_jobs,memory,manual,export,si_codes_store,si_export_run,mcp}.rs`
+  — Tauri command surface (thin wrappers over `*_conn`). Beside them, pure cores the commands call, with no
+  command of their own: `commands/export_group.rs` (the export manifests and naming), `commands/si_codes.rs`
+  (the SI-code rules), `commands/si_export.rs` + `commands/si_export/` (the SI export's layout,
+  classification, text, `ManifestV2` and post-conditions), and `commands/transliterate.rs` (`slugify`'s
+  transliteration table, ADR-021 B12 amendment item 4). See [group-export](group-export.md).
+- `csv.rs` — a small RFC 4180 reader (`parse_records`, `strip_bom`, `records_end_in_crlf`): the seed
+  import reads a study's `INDEX.csv` with it, and the SI export's round-trip post-condition parses its own
+  `INDEX.csv` back with the same reader and, on top, requires every record to end in CRLF (the reader
+  alone also accepts a bare LF).
 - `mcp/` — the MCP orchestration server's core (ADR-027): the classifier, input assembly, grant core,
   steps A/C, reconciliation, source resolver, memory preflight and `SidecarSmiles` (the sidecar's
   SMILES call), the read tools' cores (`mcp/tools/`), and the transport (`mcp/server/`: the lock, the
@@ -420,6 +428,39 @@ survives a restart.
   and a run-time pair), `the_v29_arm_reruns_over_its_own_columns`,
   `a_job_is_retried_at_most_once_by_the_index`, and the ignored real-copy test
   `real_v28_db_copy_migrates_to_v29_without_touching_any_row` (`ORCASTUDIO_V28_DB_COPY_FOR_V29`).
+- **v30** — **stable SI codes** (ADR-021 B12 amendment, item 2). One table,
+  `si_codes(job_id TEXT NOT NULL PRIMARY KEY, prefix TEXT NOT NULL CHECK (length(prefix) BETWEEN 1 AND 8
+  AND prefix NOT GLOB '*[^A-Z0-9]*'), number INTEGER NOT NULL CHECK (typeof(number) = 'integer' AND
+  number >= 1 AND number <= 999999999), assigned_at TEXT NOT NULL, source TEXT NOT NULL CHECK (source IN
+  ('export','seed')), UNIQUE (prefix, number))` — the code a job is cited by, `"{prefix}-{number:03}"`.
+  **No FK**: a deleted job keeps its row (a *reserved* row), so its code is never issued again.
+  **Insert-only by the database**, three triggers: `si_codes_no_update` (`BEFORE UPDATE`) and
+  `si_codes_no_delete` (`BEFORE DELETE`) abort with `'si_codes is insert-only'`; `si_codes_no_conflict`
+  (`BEFORE INSERT … WHEN EXISTS (… job_id = NEW.job_id OR (prefix = NEW.prefix AND number = NEW.number))`)
+  aborts with `'si_codes conflict: job or code already assigned'`. The third is what closes the
+  conflict-clause forms: measured on the bundled SQLite, with it dropped `INSERT OR REPLACE` silently
+  replaces the row holding a code (the delete trigger does not fire for a REPLACE resolution) and
+  `INSERT OR IGNORE` returns 0 rows with no error (`si_codes_conflict_trigger_is_what_stops_replace`);
+  with it, every form — `INSERT OR REPLACE`, `REPLACE INTO`, `INSERT OR IGNORE`, `INSERT OR ABORT`, a
+  plain insert, an `ON CONFLICT DO NOTHING` upsert — aborts and the table is unchanged. The schema text
+  is the one constant `SI_CODES_V30_DDL`, all `IF NOT EXISTS`, so a re-run is a no-op; the arm **fills
+  nothing** and touches no existing row; gated on `target >= 30`. Written only by
+  `commands::si_codes_store` (the seed import `import_si_codes`; the SI export's assignment
+  `assign_si_codes_conn`, called by `export_group_si`), always through its one plain `INSERT INTO si_codes`. **Source pin**, belt and braces to the
+  triggers: `si_codes_pin_tests` asserts every literal SQL text in the non-test sources naming the table
+  or a trigger is a plain `INSERT INTO si_codes`, a `SELECT`, or the v30 schema verbatim (once, in
+  `db.rs`) — no `REPLACE`, `IGNORE`, `CONFLICT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`. It reuses
+  `job_delete_pin_tests`' lexer (`sql_texts`, `normalized`, the test-module detection) and has the same
+  limits: literal SQL only, not SQL built at run time, not `src-tauri/tests/` or test modules. Tests:
+  `fresh_db_migrates_to_v30_with_the_si_codes_table`,
+  `migrate_v29_to_v30_keeps_every_row_and_creates_only_si_codes` (every table value by value on a v29
+  fixture built by `migrate_to(conn, 29)`; the added schema objects are exactly the table, its two
+  autoindexes and the three triggers; a second run and a re-run of the arm change nothing),
+  `si_codes_refuses_update_and_delete`, `si_codes_refuses_every_conflict_clause_form`,
+  `si_codes_conflict_trigger_is_what_stops_replace`, `si_codes_checks_refuse_every_bad_value`, and the
+  ignored real-copy test `real_v29_db_copy_migrates_to_v30_without_touching_any_row`
+  (`ORCASTUDIO_V29_DB_COPY_FOR_V30`). **A restored DB backup** older than the last SI export lacks the
+  codes assigned since: re-seed from the latest exported `INDEX.csv` before the next export.
 - The queue statuses (`queued`, `cancelled`) and `parsed` needed **no migration** — `status` is TEXT.
 - Migration tests assert preservation across each step (…`migrate_v6_to_v7_adds_homo_lumo_gap`,
   `migrate_v7_to_v8_backfills_energy_from_results`, `migrate_v8_to_v9_adds_manual_tables_and_preserves_data`,
@@ -739,6 +780,31 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   `mcp_cancel_claude_jobs() -> ClaudeCancelReport { jobs, skipped_submitting }`, whose selection and
   per-job cancels run on the blocking pool, each through `commands::jobs::cancel_one_job` — the per-job
   body `cancel_job` runs too. Shapes and rules: `modules/mcp-server.md` "Settings → MCP's commands".
+- **SI codes (ADR-021 B12 amendment, item 2; `commands/si_codes_store.rs`, `async`):**
+  `import_si_codes(csv_path, dry_run: bool) -> SeedReport { inserted, unchanged, reserved_missing_jobs:
+  Vec<String>, prefixes_spanning_roots: Vec<String> }` — seeds `si_codes` from a study's `INDEX.csv`.
+  Off the IPC thread (`spawn_blocking`, the `reparse_stale_jobs` pattern) under the SI run flag (below).
+  The file is read before the DB lock is taken (≤ 16 MB, UTF-8, a BOM stripped), then `seed_conn` checks
+  and writes in one `BEGIN IMMEDIATE`. Rules, refusals and the report: [group-export](group-export.md)
+  "Stable SI codes".
+- **The SI export (ADR-021 B12 amendment; `commands/si_export_run.rs`):**
+  `si_export_plan(group_id) -> SiPlan { group_id, group_name, units: Vec<UnitPlan>, stale: Vec<SiStaleJob {
+  job_id, title, code, reason }> }` (sync, read-only); `si_check_prefix(group_id, unit_id, typed) ->
+  PrefixCheck { unit_id, typed, prefix, allowed, new, refusal, holder: Option<PrefixHolder { job_id, code,
+  group_path }> }` (sync, read-only — the export's own per-unit rule on a typed prefix, `check_candidate`;
+  the holder's code read from `si_codes`, its group path from `jobs` / `groups`); and `export_group_si(group_id,
+  dest_parent, prefixes: {unit_id → prefix}, new_prefixes: Vec<String>, allow_stale: bool) -> ExportReport {
+  export_dir, jobs, coded, new_codes, geometries, skipped_live, no_job_dir, drafts, stale_without_geometry }`
+  (`async`, `spawn_blocking`). The export holds the `DbState` lock to read the rows and assign the codes,
+  **releases it for the copy**, takes it again for the database-side comparison (it re-reads the codes, the
+  jobs' existence and their `results` rows and fails if any changed meanwhile) and **releases it before the
+  files are read back** (they are compared with the snapshot). Both path guards (the jobs root and the app
+  data directory) run first. **One SI run at a time:** `export_group_si` and `import_si_codes` each claim one
+  shared flag, `SI_RUN_RUNNING`, before their task starts (`claim_si_run` → `reparse::BulkRunGuard::
+  acquire_or`, the guard generalised with a caller-supplied refusal; the bulk re-parse keeps its own flag and
+  message); a second call while one runs is `AppError::Conflict("an SI export or a code import is already
+  running; wait for it to finish")`, not queued. A bulk re-parse is not excluded (one during the copy fails
+  the export loudly). Shapes, layout and checks: [group-export](group-export.md) "The SI export".
 - **DB helpers** (`pub(crate)`, reused by the backend): `set_job_dir_conn`, `finalize_job_conn`
   (terminal status + `completed_at` + `error_message`, then `record_run_times_conn`),
   `set_job_results_conn`, `get_job_conn`, `update_job_status_conn` (its terminal arm also calls

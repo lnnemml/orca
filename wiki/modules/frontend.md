@@ -1653,6 +1653,23 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
 - **Round swatches** — `.fragment-swatch` is `border-radius: 50%` (one rule, `FragmentList` +
   `AtomInspector`); a hollow square swatch beside the "Numbers" checkbox read as an unchecked checkbox.
 
+## The "For SI…" dialog (`src/export/SiExportDialog.tsx`) — ADR-021 B12
+
+The sidebar's per-group export chooser (`GroupSidebar.tsx`) offers **For SI…** beside Curated… / Full…; it
+opens a modal (`.si-dialog`, a fixed overlay) for that group. The pure logic is `src/export/si-dialog.ts`
+(the prefix fields — only for units with an uncoded job, pre-filled with the proposal, upper-cased ASCII —,
+`exportGate` with every reason it is closed, the new-numbering ticks, the equal-prefix warning that is
+**never** part of the gate (fork P3), the code-import report and its reserved-rows confirmation); the typed
+wrappers are in `src/export/save.ts` and the types, mirroring the Rust structs, in `src/types.ts`. A typed
+prefix is checked by `si_check_prefix` 300 ms after the last keystroke; every backend refusal is shown
+verbatim and the plan reloaded. **State:** the run (an SI export, a code import, or the re-parse the dialog
+started) lives in the small Zustand store `useSiRun` (`src/export/si-run.ts`, `runSi`), so it outlives the
+dialog: closing does not cancel it, reopening shows it as running, and an outcome with no dialog open goes to
+a native message. The backend's shared run flag is what enforces one run at a time; a second start in this
+window is recorded as a refused outcome, not thrown unseen. Behaviour and texts:
+[group-export.md](group-export.md) "The "For SI…" dialog". Tests: `src/export/si-dialog.test.ts` (pure, the
+gates), `src/export/si-run.test.ts` (the store) and `src/export/SiExportDialog.test.tsx` (wired, commands mocked). Render is Anton's live gate.
+
 ## Screens (later phases)
 
 - **Results** (summary card, trajectory player, IR spectrum + mode animation, orbital isosurfaces,
@@ -1666,7 +1683,7 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
 
 Current: two Zustand stores for New Job — the scene store (`useSceneStore`) for its geometry and the
 draft store (`useNewJobDraft`, ADR-026) for the rest of the draft and the builder/Run on/group
-preferences; everything else is local `useState` + `invoke` wrappers over SQLite reads. Planned, as pain appears: a `jobsStore` (job list +
+preferences; the SI run store (`useSiRun`, above); everything else is local `useState` + `invoke` wrappers over SQLite reads. Planned, as pain appears: a `jobsStore` (job list +
 live statuses), `settingsStore`. Don't reach for react-query until it hurts.
 
 ## Conventions

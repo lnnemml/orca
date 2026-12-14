@@ -373,11 +373,18 @@ static BULK_REPARSE_RUNNING: AtomicBool = AtomicBool::new(false);
 pub(crate) struct BulkRunGuard(&'static AtomicBool);
 
 impl BulkRunGuard {
-    /// Claim `flag`, or refuse when a run already holds it.
+    /// Claim `flag` for a bulk re-parse, or refuse when a run already holds it.
     pub(crate) fn acquire(flag: &'static AtomicBool) -> Result<Self, AppError> {
+        BulkRunGuard::acquire_or(flag, "a bulk re-parse is already running")
+    }
+
+    /// Claim `flag`, or refuse with [`AppError::Conflict`]`(refusal)` when a run already holds it —
+    /// not queued. Each kind of run has its own static flag and its own message (the SI export and
+    /// the code import share one, `si_export_run::SI_RUN_RUNNING`).
+    pub(crate) fn acquire_or(flag: &'static AtomicBool, refusal: &str) -> Result<Self, AppError> {
         flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| BulkRunGuard(flag))
-            .map_err(|_| AppError::Conflict("a bulk re-parse is already running".into()))
+            .map_err(|_| AppError::Conflict(refusal.into()))
     }
 }
 

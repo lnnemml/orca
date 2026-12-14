@@ -60,7 +60,7 @@ use std::path::{Path, PathBuf};
 use crate::text_guard_tests::{production, raw_start, string_literals};
 
 /// Every `.rs` file under `dir`.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -75,7 +75,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// `[pub(..)] mod name;`. Each is the file `name.rs` or `name/mod.rs` beside a `mod.rs`/`lib.rs`/
 /// `main.rs`, or under `<stem>/` beside any other file; the result holds the directory-or-file stems
 /// to compare by prefix.
-fn cfg_test_modules(file: &Path, src: &str) -> Vec<PathBuf> {
+pub(crate) fn cfg_test_modules(file: &Path, src: &str) -> Vec<PathBuf> {
     let parent = file.parent().unwrap();
     let stem = file.file_stem().unwrap().to_string_lossy().to_string();
     let base = if matches!(stem.as_str(), "mod" | "lib" | "main") { parent.to_path_buf() } else { parent.join(&stem) };
@@ -114,7 +114,7 @@ fn cfg_test_modules(file: &Path, src: &str) -> Vec<PathBuf> {
 }
 
 /// Whether `path` is one of the declared test modules (`<decl>.rs`, or any file under `<decl>/`).
-fn is_declared_test(path: &Path, declared: &BTreeSet<PathBuf>) -> bool {
+pub(crate) fn is_declared_test(path: &Path, declared: &BTreeSet<PathBuf>) -> bool {
     declared.iter().any(|d| path == d.with_extension("rs") || path.starts_with(d))
 }
 
@@ -206,7 +206,7 @@ fn blanked(src: &str) -> String {
 /// module's closing `}` on the **same line** is an unarmed item and is refused. A file may keep
 /// several test modules at its tail (`connection_test.rs`: `tests` and `conntest_tests`) or end in
 /// `mod tests;`; a test's multi-line string with text at column 0 is blanked first, so it is no item.
-fn after_the_cut(src: &str) -> bool {
+pub(crate) fn after_the_cut(src: &str) -> bool {
     let cut = production(src).len();
     let tail: Vec<char> = blanked(&src[cut..]).chars().collect();
     let (mut i, mut armed) = (0, false);
@@ -350,7 +350,7 @@ fn without_qualifiers(text: &str) -> String {
 
 /// A statement's text normalised for matching: lowercase, `/* */` and `--` comments removed, quote
 /// and bracket characters dropped, schema qualifiers dropped, whitespace collapsed to single spaces.
-fn normalized(sql: &str) -> String {
+pub(crate) fn normalized(sql: &str) -> String {
     let text = without_spans(&sql.to_lowercase(), "/*", "*/");
     let text = text.lines().map(|l| l.split("--").next().unwrap_or("")).collect::<Vec<_>>().join(" ");
     let text: String = text.chars().filter(|c| !matches!(c, '"' | '`' | '\'' | '[' | ']')).collect();
@@ -455,11 +455,25 @@ fn macro_args(blank: &[char], name: &str) -> Vec<(usize, usize)> {
 /// The counts of one source file's production code. `dir` is the file's directory, to read the files
 /// its production `include_str!` / `include_bytes!` / `include!` name.
 fn counts(src: &str, dir: Option<&Path>) -> Counts {
+    let (texts, problems) = sql_texts(src, dir);
+    let mut total = Counts::default();
+    for text in &texts {
+        total.add(sql_counts(text));
+    }
+    total.problems = problems;
+    total
+}
+
+/// The SQL texts of one source file's production code, as the matcher reads them: the text of each
+/// file a production `include_str!` / `include_bytes!` / `include!` names (read from `dir`, the
+/// file's directory), the literals of each `concat!(…)` joined into one, and every other string
+/// literal; plus the includes that could not be read. Shared with `si_codes_pin_tests`.
+pub(crate) fn sql_texts(src: &str, dir: Option<&Path>) -> (Vec<String>, Vec<String>) {
     let code = unescape_whitespace(production(src));
     let chars: Vec<char> = code.chars().collect();
     let blank: Vec<char> = blanked(&code).chars().collect();
     let mut rest = chars.clone();
-    let mut total = Counts::default();
+    let (mut texts, mut problems) = (Vec::new(), Vec::new());
     let erase = |rest: &mut Vec<char>, from: usize, to: usize| {
         for c in rest.iter_mut().take(to).skip(from) {
             *c = ' ';
@@ -475,11 +489,11 @@ fn counts(src: &str, dir: Option<&Path>) -> Counts {
             match (only_a_literal, dir) {
                 // Bytes, read lossily: an `include_bytes!` of an icon or a font is not UTF-8 and is no problem.
                 (true, Some(dir)) => match std::fs::read(dir.join(&literals[0])) {
-                    Ok(bytes) => total.add(sql_counts(&String::from_utf8_lossy(&bytes))),
-                    Err(e) => total.problems.push(format!("{name}({:?}) cannot be read: {e}", literals[0])),
+                    Ok(bytes) => texts.push(String::from_utf8_lossy(&bytes).into_owned()),
+                    Err(e) => problems.push(format!("{name}({:?}) cannot be read: {e}", literals[0])),
                 },
                 (true, None) => {}
-                (false, _) => total.problems.push(format!("{name}({}) does not name a plain literal path", args.trim())),
+                (false, _) => problems.push(format!("{name}({}) does not name a plain literal path", args.trim())),
             }
             erase(&mut rest, open, close);
         }
@@ -491,14 +505,12 @@ fn counts(src: &str, dir: Option<&Path>) -> Counts {
             continue; // inside an include (erased above)
         }
         let args: String = rest[open..close].iter().collect();
-        total.add(sql_counts(&string_literals(&args).concat()));
+        texts.push(string_literals(&args).concat());
         erase(&mut rest, open, close);
     }
 
-    for literal in string_literals(&rest.iter().collect::<String>()) {
-        total.add(sql_counts(&literal));
-    }
-    total
+    texts.extend(string_literals(&rest.iter().collect::<String>()));
+    (texts, problems)
 }
 
 /// The pin. NEGATIVE CONTROLS (`m4b_partb_controls.py`, one per form): a second `DELETE FROM jobs`

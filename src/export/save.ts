@@ -5,6 +5,8 @@
 import { save, open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 
+import type { SiExportReport, SiPlan, SiPrefixCheck, SiSeedReport } from "../types";
+
 /** A filesystem-safe default filename: `{job}-{what}.{ext}` with spaces/odd chars tamed. */
 export function exportName(jobTitle: string, what: string, ext: string): string {
   const base = (jobTitle || "job").trim().replace(/[^\w.-]+/g, "_").replace(/_+/g, "_").slice(0, 60);
@@ -60,6 +62,56 @@ export async function exportSelection(jobIds: string[], mode: CopyMode): Promise
   const dir = await open({ directory: true, title: "Choose export destination" });
   if (!dir || typeof dir !== "string") return null;
   return invoke<string>("export_selection", { jobIds, destParent: dir, copyMode: mode });
+}
+
+// --- The SI export (ADR-021 B12 amendment): typed wrappers over the four commands ---------------
+
+/** The "For SI…" dialog's plan of a group (`si_export_plan`, read-only). */
+export function siExportPlan(groupId: string): Promise<SiPlan> {
+  return invoke<SiPlan>("si_export_plan", { groupId });
+}
+
+/** The export's own per-unit rule on a typed prefix (`si_check_prefix`, read-only, advisory). */
+export function siCheckPrefix(groupId: string, unitId: string, typed: string): Promise<SiPrefixCheck> {
+  return invoke<SiPrefixCheck>("si_check_prefix", { groupId, unitId, typed });
+}
+
+/** What `export_group_si` is asked: the prefixes per unit id, the prefixes confirmed as new
+ *  numberings, and whether to export despite stale results. */
+export interface SiExportRequest {
+  groupId: string;
+  destParent: string;
+  prefixes: Record<string, string>;
+  newPrefixes: string[];
+  allowStale: boolean;
+}
+
+/** Run the SI export (`export_group_si`, off the IPC thread; refused while another SI run runs). */
+export function exportGroupSi(req: SiExportRequest): Promise<SiExportReport> {
+  return invoke<SiExportReport>("export_group_si", {
+    groupId: req.groupId,
+    destParent: req.destParent,
+    prefixes: req.prefixes,
+    newPrefixes: req.newPrefixes,
+    allowStale: req.allowStale,
+  });
+}
+
+/** Import stable codes from a study's INDEX.csv (`import_si_codes`; `dryRun` writes nothing). */
+export function importSiCodes(csvPath: string, dryRun: boolean): Promise<SiSeedReport> {
+  return invoke<SiSeedReport>("import_si_codes", { csvPath, dryRun });
+}
+
+/** The folder picker of an export. `null` if the user cancelled. */
+export async function pickExportFolder(): Promise<string | null> {
+  const dir = await open({ directory: true, title: "Choose export destination" });
+  return typeof dir === "string" ? dir : null;
+}
+
+/** The file picker of a code import: an INDEX.csv. `null` if the user cancelled. */
+export async function pickIndexCsv(): Promise<string | null> {
+  const file = await open({ title: "Import codes from INDEX.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+  return typeof file === "string" ? file : null;
 }
 
 /** Write binary bytes (PNG) via a save dialog. Returns false if the user cancelled. */

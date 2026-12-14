@@ -17357,3 +17357,333 @@ Verifier CODE on L3 A+B: PASS WITH FINDINGS (1 MED, 3 LOW) at tree `ee36de8`. Fi
   158–161 s bounds) — lengthen the pre-pause gap; (2) `ctl:eof_ends` goes red at the `wait_lost` / `wait_stderr`
   helpers, not its named assertions.
 - **Next:** B12 (SI export, ADR-021 amendment), then B11 (profile table, new ADR + prober + chemistry gate).
+
+## [2026-12-13] decision | B12 forks — the SI export (ADR-021 amendment proposed)
+- Anton accepted the orchestrator's leans on all ten forks: a fourth "For SI…" projection (F1); codes assigned once,
+  stored (schema v30 `si_codes`), never reused, seeded from the bundle's INDEX.csv so the interim report's citations
+  hold (F2b); nested group tree with transliterated names, transliteration in `slugify` for every export (F3);
+  `SI_geometries/` = converged optimisations incl. constrained ones, flagged (F4); INDEX.csv RFC 4180 + BOM with
+  thermo columns (F5); English JOB_INFO.txt + README.txt, no qRRHO claim until measured (F6, F7); manifest v2 for SI,
+  additive thermo fields in v1 (F8); loud copy failures and SI round-trip post-conditions (F9); no zip (F10).
+- Written as ADR-021 "Amendment (2026-12-13) — B12", status proposed; next: verifier DESIGN.
+
+## [2026-12-13] decision | B12 — DESIGN round 1 FAIL applied; three forks by Anton
+- Verifier DESIGN round 1 on the ADR-021 B12 amendment: FAIL, two HIGH — (H1) a seed skipping a deleted job's row
+  would lower the prefix's max and re-issue a cited code; (H2) "insert-only" held by convention, while
+  `INSERT OR REPLACE` would silently move a code — plus eleven MED and seven LOW.
+- Anton's forks: **M7 (b)** prefixes upper-case only, and a prefix held by an existing job outside the exported
+  subtree is refused (codes of different studies never mix); **M1** live jobs get a code and an INDEX row but no
+  files; a terminal job's copy error fails the export; **M5** `kind` = the search requested, not verified (README
+  says so; constrained geometries are not stationary points).
+- Round 2 text: reserved rows for missing jobs; DB triggers + CHECKs + a source-pin test; strict canonical code
+  parse; qualification by the stored `converged` verdict (no keyword list); bit-identical round-trip of every
+  INDEX / JOB_INFO / xyz field; ManifestV2 with verbatim notes; the three commands; folder order defined.
+
+## [2026-12-13] decision | B12 — DESIGN round 2 FAIL; escalated to Anton
+- Round 2 resolved both round-1 HIGHs (reserved seed rows; triggers + CHECKs + source pin, the REPLACE gap measured
+  by the verifier: with `recursive_triggers` off, `INSERT OR REPLACE` replaces silently — the pin test closes it).
+- New HIGH: an SI export run **before** the seed would assign fresh `E1-001…` under the proposed prefixes and the
+  later seed would be refused — the interim report's citations protected only by step order. Proposed guard: a
+  prefix with no rows is a "new numbering" that the command refuses unless explicitly confirmed, and the dialog
+  tells the user to import an existing INDEX.csv first. Six MED (equal-prefix refusal vs the proposal, seed job_id
+  validation + dry run, terminal jobs with no job_dir, results from parser v≤6 without a verdict, failed files vs
+  `included`, item-1 scope wording) and eleven LOW.
+- Two DESIGN FAILs in a row → stopped, brought to Anton (CLAUDE.md: no third automatic round). Real DB check
+  (read-only): the three stages already sit under the `Sultones` root, so the live gate's one-action export holds.
+
+## [2026-12-14] decision | B12 — round-2 fixes applied; Anton authorised DESIGN round 3
+- Anton: apply the fixes and run a third DESIGN round; MED-1 option (a) — equal prefixes allowed when every unit
+  sharing one already holds it in coded jobs inside the subtree.
+- HIGH-1 fix: a prefix with no rows is a new numbering; `export_group_si` refuses it unless listed in
+  `new_prefixes`, and the dialog asks for a tick per new prefix ("import its INDEX.csv first").
+- Also: a BEFORE INSERT trigger closing `OR REPLACE`/`OR IGNORE` at run time (measured by the round-2 reviewer),
+  `NOT NULL` job_id and integer number CHECKs; seed `dry_run`, UUID-shaped job_id, drafts refused, prefixes
+  spanning roots reported; dirless and stale jobs defined and handled (`allow_stale`); a failed copy moves from
+  `included` to `failed` with the manifest written after the copy; full exports record subdirectories in
+  `omitted`; `kind` = `ts` for OptTS else `min` for every qualifying job; every INDEX column round-trips;
+  ManifestV2 fields and notes complete; pointers under Decision 3 and the Boundary.
+
+## [2026-12-14] decision | B12 — DESIGN round 3 PASS WITH FINDINGS; ADR-021 B12 amendment accepted
+- Round 3 found no blocking defect: the reviewer re-measured the three triggers on SQLite (every bypass form
+  aborts, a plain insert passes) and found no path to change or re-issue a cited code. Three MED, eight LOW.
+- Fork N-MED-1, decided by Anton as option (i): the prefix check only saw units with uncoded jobs, so a new unit
+  could take a fully coded sibling's prefix (a group named "TS search 3" proposed `E3`) without a tick. The rule is
+  now per unit: U may take P only if U already holds P in coded jobs, or no existing job outside U's own subtree
+  holds P; it subsumes M7 and MED-1 (a). Equal prefixes across units still need every sharer to hold it.
+- Folded in: the README lists only stale jobs that got no xyz (N-MED-2); the post-condition re-takes the lock,
+  re-reads `si_codes`, job existence and `results`, and fails loudly on a delete or re-parse during the copy
+  (N-MED-3); stale = `list_stale_jobs_conn` with its `StaleReason`; manifest built from the copy's outcome;
+  non-regular entries recorded in both modes; a distinct conflict-trigger message; whole-token case-insensitive
+  keyword tests as `input_has_neb`; pointers under Decision 0, Consequences and the Boundary (naming
+  `import_si_codes`); a 2-D scan has a results row with no energy; the "input geometry" anchor corrected.
+- Anton accepted the amendment. Next: B12 Part A (schema v30 — Anton stops `tauri dev`, the DB is backed up first).
+
+## [2026-12-14] feat | B12 Part A1 — si_codes (schema v30), code assignment, seed import, transliteration
+
+ADR-021 B12 amendment, items 2 and 4 — the database and the codes (Part A1 of two; A2 is the SI tree,
+INDEX.csv, xyz, JOB_INFO, README, ManifestV2 and the two export commands). Not committed; the real DB
+migrates when Anton next runs the app (backup `orcastudio.db.bak-2026-12-14-pre-b12-v30`).
+
+- **Schema v30** (`db.rs`, `SCHEMA_VERSION` 29 → 30): `si_codes` exactly as item 2 (no FK, the prefix /
+  number / source CHECKs, `UNIQUE (prefix, number)`, `job_id TEXT NOT NULL PRIMARY KEY`) and the three
+  triggers `si_codes_no_update`, `si_codes_no_delete` (`'si_codes is insert-only'`), `si_codes_no_conflict`
+  (`'si_codes conflict: job or code already assigned'`), one constant `SI_CODES_V30_DDL`, all `IF NOT
+  EXISTS`. The arm creates the table and the triggers and fills nothing.
+- **Rule #10 on the bundled SQLite** (`si_codes_conflict_trigger_is_what_stops_replace`): with the
+  conflict trigger dropped, `INSERT OR REPLACE` silently re-issues a held code to another job and
+  `INSERT OR IGNORE` returns 0 rows without error; with it, `INSERT OR REPLACE`, `REPLACE INTO`,
+  `INSERT OR IGNORE`, `INSERT OR ABORT`, a plain insert and an `ON CONFLICT DO NOTHING` upsert all abort
+  — the DESIGN round-2 measurement (Python sqlite3 3.45.1) repeated on the app's SQLite.
+- **Source pin** `si_codes_pin_tests`: every literal SQL text naming the table or a trigger is a plain
+  `INSERT INTO si_codes`, a `SELECT`, or the v30 schema verbatim (once, in `db.rs`). It reuses the
+  delete pin's lexer — `job_delete_pin_tests::counts` was split into `sql_texts` + the fold (a
+  behaviour-preserving extraction; the delete pin's two tests pass unchanged). Found while building it:
+  a `#[path = "x_tests.rs"]` between `#[cfg(test)]` and `mod tests` defeats the test-module cut, so the
+  new modules' tests live in `commands/si_codes/tests.rs` and `commands/si_codes_store/tests.rs`.
+- **Pure core** `commands/si_codes.rs`: `Prefix`, `SiCode` (`parse_canonical` accepts only the spelling
+  `Display` renders), `plan_new_codes` (the refusals in order — unknown unit, missing prefix, malformed,
+  the per-unit rule of N-MED-1 option (i), shared prefix, unconfirmed new prefix — then numbering from
+  the maximum over every row, reserved rows included, in folder order; drafts never coded),
+  `plan_units` / `check_candidate` (the dialog's proposal and checks, for A2's `si_export_plan`).
+  Folder order itself is left to A2: the core takes jobs already ordered.
+- **DB side** `commands/si_codes_store.rs`: `assign_si_codes_conn` (one `BEGIN IMMEDIATE`: read the
+  codes inside, re-validate, refuse a job that vanished, plain inserts with `source = 'export'`; A2 wires
+  it) and the seed — `import_si_codes(csv_path, dry_run) -> SeedReport`, registered in `lib.rs`; file read
+  before the lock (≤ 16 MB, UTF-8, BOM), `seed_conn` all-or-nothing in one `BEGIN IMMEDIATE`, every
+  refusal of item 2 naming the first 10 by line, identical rows unchanged by a read first, a missing job
+  inserted as a reserved row and reported, a draft refused. RFC 4180 reader `src-tauri/src/csv.rs`
+  (crate level, so A2's INDEX round-trip reuses it). The research bundle's `INDEX.csv` passes the dry run
+  on an empty DB: 609 rows, `E1` 311, `E2` 37, `E4` 261 (`seed_dry_run_on_the_bundle_index`, ignored).
+- **Transliteration** (`commands/transliterate.rs`, called first in `slugify`): item 4's tables; the spec
+  strings pass (`переранжування` → `pereranzhuvannia`, `естер`, `кінці`, `Знам'янка` → `znamianka`, `4я` →
+  `4ya`, `TI·K⁺(DMF)₂-H16` → `ti-k-dmf-2-h16`); Decision 2's tests unchanged and green. Behaviour change for
+  ASCII titles: an apostrophe is now deleted (`it's` → `its`, was `it-s`), per item 4.
+- **Negative controls**, each mutation red at its named assertion, then restored byte-identical (md5) and
+  touched: `ctl:si_conflict_trigger` (trigger dropped from the DDL → "INSERT OR REPLACE … must abort"),
+  `ctl:si_no_update`, `ctl:si_no_delete`, `ctl:si_check` ×3 (GLOB → "prefix e1", typeof → "number 1.5",
+  NOT NULL → "NULL job_id"), `ctl:v30_full_row` (an `UPDATE jobs` in the arm), `ctl:v30_objects` (a stray
+  index), `ctl:v30_fills_nothing` (an `INSERT … SELECT FROM jobs` in the arm), `ctl:si_pin_violation` (an
+  `INSERT OR REPLACE INTO si_codes` literal in `insert_code`), `ctl:code_canonical` ("E1-0001" parsed),
+  `ctl:rule_unknown_unit`, `ctl:rule_missing_prefix`, `ctl:rule_malformed`, `ctl:rule_per_unit` (the N-MED-1
+  case), `ctl:rule_reserved_blocks`, `ctl:numbering_reserved`, `ctl:rule_shared`, `ctl:rule_new_prefix`,
+  `ctl:draft_skipped`, `ctl:proposal_tie`, `ctl:assign_numbering`, `ctl:assign_one_tx` (commit per insert →
+  "nothing written"), `ctl:assign_vanished`, `ctl:seed_reserved`, `ctl:seed_dry_run`, `ctl:seed_atomic`,
+  `ctl:slug_alphabet` (28 in all).
+- **Counts**: lib `1923 passed; 0 failed; 41 ignored` (+51 passing, +2 ignored: db 6+1, csv 5,
+  transliterate 5, slugify 2, si_codes 20, si_codes_store 11+1, pin 2); `mcp_relay_bin` 7 passed. `cargo
+  check` warning-clean except vendored `tao`.
+- Wiki: `modules/tauri-core.md` (v30, the command, `csv.rs`), `modules/group-export.md` (transliteration;
+  "Stable SI codes"; the "rows untouched / no migration" claims now except `si_codes`).
+- Next: verifier CODE on A1; then A2 (the SI tree, INDEX writer, items 6–10, `si_export_plan`,
+  `export_group_si`).
+
+## [2026-12-14] feat | B12 Part A2 — the SI export (nested tree, INDEX.csv, SI_geometries, ManifestV2), copy outcomes for every export
+
+ADR-021 B12 amendment, items 1, 3, 5–10, the Terms and the Commands — the SI export's core and its two
+commands (Part A2 of two; Part B is the "For SI…" dialog). Not committed.
+
+- **Pure core** `commands/si_export.rs` + `si_export/`: `layout.rs` (folder order — pre-order, a group's own
+  jobs by `created_at`/id, then sub-groups by name in code-point order/`created_at`/id; the top-level units,
+  the root holding **its direct jobs only**; `cut_slug` at 60 bytes; the smallest-free `-N` sibling rule; the
+  job directory and xyz names), `classify.rs` (`OptTS` / IRC / MD / `%irc` / `%md` / `Constraints`-in-`%geom`,
+  whole-token and case-insensitive through the tokenizer the NEB and GOAT predicates share; `method`; the
+  item-6 qualification on the stored verdict; `kind`; a narrow `StoredView` of `data_json`), `plan.rs` (the
+  snapshot and the per-job facts every file is written from), `text.rs` (`INDEX.csv`, `JOB_INFO.txt`, the xyz,
+  `README.txt` with the `G_Eh` sentence and the `kind` caveat verbatim), `manifest.rs` (`ManifestV2`, the two
+  notes verbatim), `verify.rs` (item 10 and N-MED-3).
+- **Shared extractions, behaviour-preserving** (their tests unchanged as the control): `results::
+  bang_lines_have_token` (from `input_has_neb` / `input_is_goat`) and `results::has_percent_block` (from
+  `input_has_solvator`); `export::fresh_export_dir_named` (from `fresh_export_dir`);
+  `export::reject_if_under_app_root` / `reject_if_in_jobs_root` (the guards, injectable roots).
+- **Wiring** `commands/si_export_run.rs`: `si_export_plan(group_id) -> SiPlan` (A1's `plan_units`, the
+  subtree's stale jobs) and `export_group_si(group_id, dest_parent, prefixes, new_prefixes, allow_stale) ->
+  ExportReport`, registered in `lib.rs`. Three phases: under the `DbState` lock read the rows, refuse stale
+  jobs unless `allow_stale`, assign codes (A1's `assign_si_codes_conn`), read them back, derive the facts;
+  copy **without** the lock; re-take it, re-read the codes, the jobs' existence and their whole `results` rows
+  (`parsed_at` included) and fail loudly on any difference, then read every written file back. Both path
+  guards first, before any read.
+- **Items 7 + 10 for every export** (`export.rs`): one copy `copy_job_files` — the destination size must equal
+  the byte count `fs::copy` returned; a failure fails the export for a **terminal** job (a missing source dir
+  included) and moves to `files.failed` otherwise; `copy_manifest_job_dirs` rewrites `included` from the
+  outcome and the manifest is written after it; non-regular entries go to `files.omitted` (`name/`) in both
+  modes; `verify_export_postcondition` checks each included file's byte count. `ManifestV1` gains
+  `results.zpe_eh` / `enthalpy_h_eh` / `free_energy_g_eh` and `files.failed` with `serde(default)`.
+- **Carried from A1's verifier:** LOW-1 — `si_codes::check_disjoint` refuses a job in two units
+  (`SiRefusal::JobInTwoUnits`, first in `plan_new_codes`; `SiUnit`'s doc fixed); A1's
+  `a_failure_half_way_through_the_assignment_writes_nothing` provoked its half-way failure with
+  overlapping units, which are now refused before any write, so it plants a test-only trigger on the
+  second insert instead (same `[ctl:assign_one_tx]`, re-run red). LOW-2 — `csv::records_end_in_crlf`, the
+  INDEX post-condition's strict line-end check. LOW-4 — `tauri-core.md`'s command list no longer names the
+  pure cores as commands. LOW-5 — the `ON CONFLICT DO NOTHING` case asserts the trigger's message. The
+  `#[allow(dead_code)]` on `pub mod si_codes` and on `assign_si_codes_conn` are gone; `check_candidate` keeps a
+  scoped allow (its caller is Part B's typed-prefix check — the ADR lists no command for it).
+- **Negative controls**, each mutation red at its named assertion, then restored byte-identical (md5) and
+  touched (`scratchpad/ctl2/run_controls_a2.py`): `ctl:q_status`, `q_converged`, `q_geometry`, `q_irc`,
+  `q_md`, `q_scan`, `q_neb`, `q_goat` (each clause of `qualifies` removed), `ctl:kind_token` (substring match →
+  `OptTSx` read as `ts`), `ctl:constrained` (every block read as `%geom`), `ctl:folder_order`,
+  `ctl:root_unit_direct`, `ctl:cut60`, `ctl:collision_n`, `ctl:formula_guard`, `ctl:units_disjoint`,
+  `ctl:live_no_dir`, `ctl:readme_stale` (a qualifying stale job listed), `ctl:stale_refusal`,
+  `ctl:guard_jobs_root`, `ctl:guard_app_data`, `ctl:nmed3` (a deleted job passes); the writer controls, each
+  failing the export at the post-condition (`ctl:si_writer`) with the line naming it — `E_Eh` written `{:.6}`
+  ("column E_Eh … does not read back bit-identical"), `method` truncated ("column method"), `group` joined by
+  `/` ("column group"), the title unguarded ("column title"), LF records ("a record ends in a bare LF"), the
+  xyz scaled by 1.8897 ("atom 1 is … 0.22166510, the stored geometry has O [0.0, 0.0, 0.117300123456] Å"), a
+  guarded JOB_INFO ("JOB_INFO.txt: column title"), E written as G on line 2 ("line 2 … does not match");
+  `ctl:postcondition_dir`, `ctl:postcondition_bytes` (the existing `verify_export_postcondition` had none),
+  `ctl:live_failed`, `ctl:terminal_fatal`, `ctl:manifest_from_copy`, `ctl:subdir_omitted`,
+  `ctl:manifest_v1_defaults`, A1's `ctl:assign_one_tx` re-run, and LOW-5's (the upsert given prefix `e1` →
+  "the upsert is stopped by the trigger, not by another error: CHECK constraint failed") — 39 in all, every
+  one RED. Besides the
+  mutations, `the_file_post_conditions_catch_each_tampering` tampers seven written files (LF line ends, a
+  rounded energy, a Bohr-scaled coordinate, an extra xyz, a removed job dir, a truncated artifact, a
+  JOB_INFO value) and each fails the check that owns it.
+- **The bundle-shaped fixture** (`the_bundle_shaped_tree_exports_its_codes_and_geometries`): a root, three
+  stage groups, nested and colliding Ukrainian sub-groups, opt / OptTS / constrained / COpt / scan / NEB / SP /
+  IRC / MD jobs, a live, a dirless, a draft and two stale jobs, a prior numbering seeded through `seed_conn`
+  with a reserved `E2-037`: the seeded codes stay, the new ones follow each prefix's maximum in folder order
+  (`E2-038` after the reserved row), the xyz list is exactly the opt / OptTS / constrained / COpt / stale-opt
+  jobs, and a second export assigns nothing.
+- **Counts**: lib `1955 passed; 0 failed; 41 ignored` (+32 over A1's 1923: `si_export` 17, `si_export_run` 8,
+  `export` 4, `export_group` 1, `si_codes` 1, `csv` 1); `mcp_relay_bin` 7 passed. `cargo check` and `cargo check
+  --tests` warning-clean except vendored `tao`.
+- Wiki: `modules/group-export.md` (the fourth projection; copy outcomes; the drift — "directory tree" for the
+  flat layout, the type inference that does not exist, full mode's subdirectories, `input.xyz` as the final
+  geometry), `modules/tauri-core.md` (the two commands, LOW-4, `csv.rs`).
+- Next: verifier CODE on A2; then Part B (the dialog); the live gate on the sultones project.
+
+## [2026-12-14] decision | B12 — Part A verified; Part B forks by Anton (`si_check_prefix`, async run)
+- Part A (A1 + A2) passed verifier CODE with findings at tree `2c9d363`: no HIGH; MED — the INDEX.csv header labels
+  are checked only against the same constant that writes them (swap `G_Eh`/`H_Eh` labels → every test green); five
+  LOW (manifest check skips `no_job_dir` and the `results` values; `!` comments not stripped; `job_facts` integrity
+  checks run after the code assignment; the runtime "one xyz per qualifying job" check does not re-call `qualifies`;
+  both commands synchronous). All folded into Part B.
+- Preflight on a copy of the v29 backup (DB phases only, no job dir read): the bundle seed inserts 609 codes, 0
+  reserved; no new codes, so all 609 equal the bundle's. 116 jobs qualify for `SI_geometries/` (86 min, 7 min
+  constrained, 23 ts) vs the bundle's 85 xyz (79 common). 37 app-only, all with a stored `converged=true`; bundle-only:
+  two SOLVATOR files (out of scope), a NEB (E2-022), a GOAT (E4-073), and **two OptTS runs whose stored verdict is
+  `converged=false` (E4-094, E4-095)** — the hand-made bundle included unconverged TS geometries. For Anton's
+  chemistry gate.
+- Forks decided by Anton on the orchestrator's leans: P1 (a) a read-only `si_check_prefix` reusing `check_candidate`
+  (the ADR listed no command for a typed prefix); P2 the SI export and the seed run off the IPC thread, one at a time
+  (609 jobs would freeze the UI). ADR-021 B12 amendment, "Part B additions" under Commands; DESIGN review of the delta
+  before Part B.
+
+## [2026-12-14] decision | B12 — Part B delta DESIGN PASS WITH FINDINGS; P3 = dialog warns, export decides
+- DESIGN review of the "Part B additions" (0 HIGH, 2 MED, 5 LOW). MED-1: "the dialog and the backend cannot disagree"
+  was false (state can change between `si_check_prefix` and the export) — reworded: same rule, same answer on the same
+  state; a later change makes the export refuse before any write, shown verbatim, plan reloaded. LOW-1..5 applied:
+  prefix field and check only for units with `uncoded > 0`; the holder's code and group path read from `si_codes` /
+  `jobs`; one shared run flag for the SI export and the seed (own static, caller-supplied message); `reparse_stale_jobs`
+  not excluded in the backend (a re-parse during the copy fails N-MED-3 loudly), the dialog disables Export during its
+  own re-parse; the lock is released before the files are read back; dialog-closed / reload / app-exit behaviour stated.
+- MED-2 → fork P3, Anton chose (a): the dialog's equal-prefix check (from `UnitPlan.held`) only warns and never
+  disables Export; the export's `PrefixShared` refusal is authoritative. Rejected for now: a whole-form
+  `si_check_prefixes` command (revisit if the TS rule grows).
+
+## [2026-12-14] feat | B12 Part B — the "For SI…" dialog, si_check_prefix, async SI run; Part A findings
+
+ADR-021 B12 amendment, "Part B additions" under Commands and the "Part B (UI)" unit. Not committed; nothing
+in the ADR changed (B-Rust found no design issue). `tauri dev` not run; the real DB not opened.
+
+- **Part A verifier findings**, each with a negative control. **MED-1** — the post-condition reads every
+  `INDEX.csv` / `JOB_INFO.txt` value **by the column name the file carries** (`verify::check_row`, the names
+  spelled in `verify.rs`, not taken from `INDEX_COLUMNS`), so a label over the wrong column fails at run
+  time; a test pins `INDEX_COLUMNS` to the ADR item 5 list as a literal. **LOW-1** — `check_geometries`
+  decides qualification again with `qualifies` on the snapshot's own rows and reads the stored geometry
+  from the snapshot, not from the facts. **LOW-2** — `check_manifest` checks `files.no_job_dir` and the
+  `results` values (presence, the energies, `imaginary_count`, `temperature_k`, `converged`) against the
+  snapshot; the JSON numbers within 1 ULP, since `serde_json`'s float parsing (its `float_roundtrip`
+  feature off) is not trusted to be correctly rounded. **LOW-3** — the SI predicates (`kind`, `method`,
+  IRC / MD; `constrained` already did) cut a `#` comment first (`classify::without_comments`); the shared
+  `results::bang_lines_have_token` / `input_has_neb` / `input_is_goat` are unchanged and do not strip
+  comments (a known difference, recorded in `modules/group-export.md`). **LOW-4** — `plan::check_jobs` (the
+  integrity refusals, extracted from `job_facts` as `check_job`, which `job_facts` still calls) runs over the
+  rows read under the lock **before** `assign_si_codes_conn`; the `results` read moved before the
+  assignment (which writes only `si_codes`).
+- **`si_check_prefix(group_id, unit_id, typed) -> PrefixCheck`** (sync, read-only): `check_candidate` (its
+  `#[allow(dead_code)]` gone) on the stored rows; the holder's code read from `si_codes`, its group path
+  from `jobs` / `groups`; `refusal` = the export's own `SiRefusal` text. `SiRefusal::PrefixHeldOutside`
+  gains `holder_code` and names it (`job … (E3-001) outside this group …`); `CodeIndex`'s holders carry their
+  codes, so no code is ever invented. A malformed prefix is an answer; an unknown unit or group an error.
+- **Async SI run**: `export_group_si` and `import_si_codes` are `async` + `spawn_blocking` (the
+  `reparse_stale_jobs` pattern), each claiming one shared flag first (`si_export_run::SI_RUN_RUNNING`,
+  `claim_si_run`); a second call → `AppError::Conflict("an SI export or a code import is already running;
+  wait for it to finish")`. `BulkRunGuard` gains `acquire_or(flag, refusal)`; `acquire` keeps the re-parse's
+  message (its test unchanged, the extraction's control). **Lock scope**: `verify_si_export_conn` is split
+  into `verify_si_db_side_conn` (under the lock) and `verify_si_files` (after it is released);
+  `export_group_si_with` announces its two unlocked phases (`UnlockedPhase::{Copy, ReadBack}`) to an
+  observer the test uses (production passes a no-op).
+- **The "For SI…" dialog** (`src/export/SiExportDialog.tsx`, pure logic `src/export/si-dialog.ts`, run store
+  `src/export/si-run.ts`, wrappers in `src/export/save.ts`, types in `src/types.ts`), a third button beside
+  Curated… / Full… in `GroupSidebar.tsx`: per unit the counts; a prefix field only for `uncoded > 0`, the
+  proposal and its reason, upper-cased as typed, checked by `si_check_prefix` after 300 ms; per new prefix the
+  ADR's tick text; the equal-prefix warning from `UnitPlan.held` that never gates Export (P3); the root hint;
+  stale jobs → "Re-parse first" (the existing `reparse_stale_jobs`, Export disabled while it runs, plan
+  reloaded) or "Export anyway"; "Import codes from INDEX.csv…" → dry run → report → a "these rows are
+  permanent" tick when reserved rows would be written → the real run → plan reloaded; the folder picker → the
+  export → the result or the refusal verbatim, plan reloaded. **"An SI export is running" on reopen** comes
+  from the store (same webview); after a webview reload the backend's refusal, shown verbatim, is what
+  detects a run still holding the flag — no new command.
+- **Negative controls**, each red at its tag, then restored byte-identical (md5) and touched
+  (`scratchpad/ctlb/run_controls_b.py`, `run_controls_ui.py`). Rust: `ctl:index_header_pin` (`G_Eh`/`H_Eh`
+  swapped in `INDEX_COLUMNS` — also every export fails `[ctl:si_writer]` with "column G_Eh: written … does
+  not read back bit-identical"), `ctl:index_by_name` (names looked up in `INDEX_COLUMNS`), `ctl:si_comment`,
+  `ctl:xyz_requalify` (the re-qualification dropped), LOW-1's own (the `qualifying` gate removed from
+  `job_facts` → the bundle export fails `[ctl:si_writer]`: "has an xyz, but by its stored result it does not
+  qualify"), `ctl:manifest_snapshot` ×2 (the `no_job_dir` check / `check_manifest_results` dropped),
+  `ctl:integrity_first` (the `check_jobs` call removed → codes assigned before the refusal),
+  `ctl:export_revalidates` (`plan_new_codes` skipping the per-unit rule → the export proceeds after a seed
+  took the prefix), `ctl:refusal_names_code`, `ctl:si_run_once` (the claim always succeeds; and the guard's
+  drop not releasing), `ctl:si_run_shared` (`import_si_codes` on its own flag), `ctl:lock_free_readback` (the
+  lock held across the read-back). UI: `ctl:coded_no_field`, `ctl:tick_gates_export`,
+  `ctl:warning_not_gating` (the warning added to the gate — pure and wired both red), `ctl:busy_disables`
+  (pure and wired), `ctl:reparse_disables` (pure and wired), `ctl:reserved_confirm`, `ctl:refusal_verbatim`
+  (a paraphrase in `runSi`), `ctl:plan_reload` — 24 in all, every one RED.
+- **Counts**: cargo lib `1966 passed; 0 failed; 41 ignored` (+11 over A2's 1955); `mcp_relay_bin` 7 passed;
+  `cargo check --all-targets` warning-clean except vendored `tao`. vitest `Test Files 157 passed (157)`, `Tests 2182 passed (2182)` (the
+  two new files hold 16; the 157th file and last 2 tests are the LOW-2 fix below); `tsc --noEmit` clean. Two A1 tests changed on purpose: the `PrefixHeldOutside` literal gains
+  `holder_code`, and the refusal-text test asserts the code is named.
+- Post-verifier fixes (LOW-1/2/4, same change): `runSi` records a second start in this window as a refused `last`
+  outcome instead of throwing before its `try` (`ctl:run_busy_visible`, `si-run.test.ts`); `check_index` reads the
+  code for the uniqueness and `path`-prefix checks by the header's name via `verify::by_name` (`ctl:index_by_name_rest`,
+  cargo lib `1968 passed` after the fix; relay 7).
+- Wiki: `modules/group-export.md` (the dialog, `si_check_prefix`, the async run and the flag, the lock scope,
+  `check_jobs`, the by-name / re-qualification / manifest checks, the comment difference),
+  `modules/tauri-core.md` (the commands, async, the flag), `modules/frontend.md` (the dialog, the store).
+- Next: verifier CODE on Part B; Anton's live gate — the dialog in WebKitGTK (layout, the debounce, the
+  busy state on close/reopen), then on the real DB (backup first; v30 migrates): seed from the bundle's
+  `INDEX.csv`, export the sultones project, compare codes / job ids / the xyz list with the bundle; the
+  chemistry gate on `kind` / `constrained` and the two unconverged OptTS (E4-094, E4-095) the bundle had.
+
+## [2026-12-14] decision | B12 — Part B verified; Export gate kept; LOW-1/2/4 fixed before the live gate
+- Part B passed verifier CODE with findings at tree `f5396d5` (0 HIGH, 0 MED, 4 LOW; all controls red, three of the
+  verifier's own). Deviations 1, 2, 4, 5, 6 judged acceptable (manifest `results` floats within 1 ULP: serde_json
+  1.0.151 without `float_roundtrip`; INDEX/JOB_INFO/xyz stay bit-identical).
+- Deviation 3, Anton: keep the wider Export gate (ticks + the backend's `si_check_prefix` answers allowed and not
+  pending/failed + "Export anyway" when stale jobs exist); the equal-prefix warning still never gates. Written into
+  ADR-021's Part B additions.
+- LOW-1 (the Part B log entry's vitest count), LOW-2 (`runSi` throws before its `try` → silent), LOW-4 (positional
+  `fields[0]` in `verify.rs`) fixed before the live gate. LOW-3 (the reserved-rows confirmation comes from the dry run;
+  a job deleted in between adds rows the real report then shows) kept as a known LOW.
+
+## [2026-12-14] decision | B12 — LOW fixes verified; ready for Anton's live and chemistry gates
+- Verifier CODE on the LOW-1/2/4 fixes: PASS WITH FINDINGS at tree `fe8204f` (delta = exactly the eight expected files;
+  cargo lib 1968, relay 7, vitest 157 files / 2182 tests with the two manual-corpus tests skipped in a fresh worktree;
+  `[ctl:run_busy_visible]` and both `[ctl:index_by_name_rest]` controls red). Findings: the ADR's Export-gate sentence
+  omitted "every unit with `uncoded > 0` has a prefix" and called the ticks "backend answers" — sentence corrected;
+  the in-window refusal text names the SI run even when the running activity is the dialog's re-parse (only reachable
+  by a click racing a state change; carried as a known LOW with LOW-3).
+
+## [2026-12-14] decision | B12 — live gate and chemistry gate passed (Anton)
+- Live gate (WebKitGTK, real DB migrated to v30 on `tauri dev` start; backup `orcastudio.db.bak-2026-12-14-pre-b12-v30`,
+  v29): the bundle's `INDEX.csv` seeded through "For SI…" → "Import codes from INDEX.csv…", then the Sultones project
+  exported to `~/Documents/research/sultones/export_test/sultones-si-export` (3,972 files). Compared with the bundle
+  by the orchestrator: 609 INDEX rows, every code on the same job id (0 differing, 0 missing, 0 extra); 116 xyz vs the
+  bundle's 85, 79 common with **bit-identical coordinates**; 37 app-only (all stored `converged=true`); bundle-only:
+  E2-022 (NEB), E4-073 (GOAT), two SOLVATOR files (out of scope) and **E4-094 / E4-095 (OptTS, `converged=false`)** —
+  exactly the preflight. Observation: the export entry point (the ⭳ icon in the group row) shows only on hover and was
+  not found at first.
+- Chemistry gate, Anton: **passes as is.** All 23 `kind=ts` xyz have n_imag = 1; six `kind=min` xyz have n_imag = 1
+  (E1-100, E4-016, E4-017, E4-218, E4-248, E4-254) and seven constrained pre-optimisations toward TSs are `kind=min
+  constrained=true` with no frequencies — the xyz line 2 and INDEX state `n_imag` and `constrained`, the selection rule
+  (item 6: the stored verdict) stays.

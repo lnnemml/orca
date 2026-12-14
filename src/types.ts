@@ -1020,3 +1020,109 @@ export interface ReparseOutcome {
   /** The failure, or why the job was skipped / kept; null on `parsed` / `no_artifact`. */
   error: string | null;
 }
+
+// --- The SI export (ADR-021 B12 amendment) — each mirrors the Rust struct of the same name ------
+
+/** Mirrors `reparse::StaleReason` (serde snake_case). */
+export type StaleReason = "old_parser_version" | "parse_failed";
+
+/** Mirrors `si_codes::HeldPrefix` — a prefix the unit's coded jobs hold, and how many. */
+export interface HeldPrefix {
+  prefix: string;
+  count: number;
+}
+
+/** Mirrors `si_codes::Candidate` — a prefix a unit could take. */
+export interface SiCandidate {
+  prefix: string;
+  allowed: boolean;
+  /** The existing job outside the unit that holds the prefix, when not allowed. */
+  blocked_by_job: string | null;
+  /** No `si_codes` row at all has this prefix: taking it starts a new numbering. */
+  new: boolean;
+}
+
+/** Mirrors `si_codes::ProposalReason` (serde `tag = "kind"`, snake_case). */
+export type SiProposalReason =
+  | { kind: "most_used"; count: number }
+  | { kind: "from_group_name" }
+  | { kind: "no_digits_in_name" }
+  | { kind: "from_group_name_too_long"; candidate: string }
+  | { kind: "from_group_name_not_allowed"; prefix: string; blocked_by_job: string };
+
+/** Mirrors `si_codes::UnitPlan` — one top-level unit of an SI export. */
+export interface SiUnitPlan {
+  /** The group's id; the exported root's own id for its direct jobs. */
+  unit_id: string;
+  name: string;
+  codable: number;
+  coded: number;
+  uncoded: number;
+  held: HeldPrefix[];
+  proposal: SiCandidate | null;
+  reason: SiProposalReason;
+}
+
+/** Mirrors `si_export_run::SiStaleJob`. */
+export interface SiStaleJob {
+  job_id: string;
+  title: string;
+  code: string | null;
+  reason: StaleReason;
+}
+
+/** Mirrors `si_export_run::SiPlan` — the read-only answer of `si_export_plan`. */
+export interface SiPlan {
+  group_id: string;
+  group_name: string;
+  units: SiUnitPlan[];
+  stale: SiStaleJob[];
+}
+
+/** Mirrors `si_export_run::PrefixHolder`. */
+export interface SiPrefixHolder {
+  job_id: string;
+  code: string;
+  /** Group names from its project root down; empty when the job is in no group. */
+  group_path: string[];
+}
+
+/** Mirrors `si_export_run::PrefixCheck` — the answer of `si_check_prefix`. */
+export interface SiPrefixCheck {
+  unit_id: string;
+  typed: string;
+  /** Upper-cased; null when not 1-8 of A-Z 0-9. */
+  prefix: string | null;
+  allowed: boolean;
+  new: boolean;
+  /** The export's own refusal text, when not allowed. */
+  refusal: string | null;
+  holder: SiPrefixHolder | null;
+}
+
+/** Mirrors `si_codes::NewCode`. */
+export interface SiNewCode {
+  job_id: string;
+  code: string;
+}
+
+/** Mirrors `si_export_run::ExportReport` — what `export_group_si` returns. */
+export interface SiExportReport {
+  export_dir: string;
+  jobs: number;
+  coded: number;
+  new_codes: SiNewCode[];
+  geometries: number;
+  skipped_live: number;
+  no_job_dir: number;
+  drafts: number;
+  stale_without_geometry: string[];
+}
+
+/** Mirrors `si_codes_store::SeedReport` — what `import_si_codes` returns (or would, dry run). */
+export interface SiSeedReport {
+  inserted: number;
+  unchanged: number;
+  reserved_missing_jobs: string[];
+  prefixes_spanning_roots: string[];
+}
