@@ -2654,3 +2654,244 @@ Decided in [ADR-032](adr-032-profile-table.md) §9 (accepted 2026-12-15). One re
 corrections term by term and the linear energetic span. Tool count 22 → 23, read tools 16 → 17. It takes no
 coordinates or input text, writes nothing and starts no ORCA run; decision 7's table changes when the unit lands.
 Landed with B11 Part B (2026-12-15): the row is in decision 7's table.
+
+## Amendment (2026-12-17) — W3-D: `%DOCKER` brace-list sub-blocks in the header grammar (research item A2)
+
+**Status:** **Accepted** (Anton, 2026-12-17), revision 3. Anchors at `369f7f8`. Unit W3-D not started.
+- DESIGN round 2: **PASS WITH FINDINGS** — 2 MED, 5 LOW, no new fork. All applied in revision 3:
+  - MED: `GRIDCENTER` could be dodged by a one-token spelling;
+  - MED: the `reconstruct` tripwire test was aimed at a line the tripwire skips;
+  - LOW: controls not named for some tests; `GRIDCENTER` mislabelled "not run"; doc-comment list; duplicates after
+    range expansion; BIAS letter case and number form pinned.
+- **Forks decided by Anton, 2026-12-17, each on the orchestrator's lean:**
+  - **F-a:** `GUEST` stays P2, and decision 6 is unchanged.
+  - **F-b:** `GRIDCENTER` is R2.
+  - **F-c:** `alpha` is refused.
+- DESIGN round 1: **FAIL**. Two HIGH findings: the BIAS value count, and a completion-marker control that does not
+  bite. Six MED, two LOW. All are applied in revision 1. Revision 2 records Anton's fork decisions (item 4).
+- The unit is named **W3-D**. "A2" is the research handoff's letter, and it collides with ROADMAP's A2 (Scan panel)
+  and 5.3 A2.
+
+**What this qualifies.**
+- Decision 3's closed grammar (clarifications C7, C12): today its only sub-blocks are `%geom` `Constraints`/`Scan`
+  (`mcp/header.rs:113`).
+- R6 (C10): today it range-checks constraint indices only (`classify.rs:432-443`).
+- Decision 4's "no coordinates" rule gains a new R2 case: `%docker GRIDCENTER` (F-b, item 4).
+- Decision 6's file-path sentence is unchanged (F-a).
+
+**What it does not change.**
+- The agent never writes charge or multiplicity.
+- `%docker` and `%solvator` stay **off the allowlist**, so a job using them is PROPOSED (P2) and Anton presses Run.
+- Widening the allowlist by a grant stays B8, gated on the M5 metrics.
+
+The change is that such a job can be **proposed** at all. Today it is REFUSED (R1), and Anton rebuilds it by hand.
+
+1. **Why (measured).** Research Stage 4 step 2 (DEC-052/053/054/058, brief S4-23) runs SOLVATOR with a `%DOCKER`
+   modifier: `%SOLVATOR NSOLV 4 END` + `%DOCKER GRIDCENTERATOMS {26} END ALLOWMETALCOORD TRUE END`. DEC-058 adds
+   `BIAS { B 4 17 } END`.
+   - R1 refused both the one-line form ("text after a block's `end`") and the multi-line form.
+   - ORCA's behaviour is recorded in [docker.md](../orca/docker.md), from the probes of 2026-12-17.
+   - Measured (M) unless marked:
+     - a brace-list sub-keyword takes its **own** `END`, before the block's;
+     - the one-line and multi-line forms parse identically;
+     - two list sub-blocks are accepted in either order;
+     - ORCA is strict: a missing inner `END`, an extra `END`, an unknown key, a bad value and a missing block `END`
+       are all hard errors.
+
+2. **Grammar.** `sub_block_keywords("docker")` becomes `["gridcenteratoms", "bias"]`, the two list keywords that
+   were run. The manual's keyword table shows no other `%docker` key taking a brace list (manual-sourced, not run).
+   Every other `%docker` key stays a plain token.
+   - **The body of a `%docker` list sub-block is exactly one non-empty `{…}` token**, with at least one token inside
+     the braces. Anything else is R1, "a `%docker` list sub-block holds exactly one non-empty `{…}` list":
+     - an empty body;
+     - two brace tokens;
+     - a word inside the sub-block;
+     - `{ }`, whose reading by ORCA is unmeasured.
+
+     This rule is the **only** guard for `GRIDCENTERATOMS {26} ALLOWMETALCOORD TRUE END END`. There the user forgot
+     the inner `END`, and the extra `END` closes the block, so the block does close. (`… TRUE END` with one `END` is
+     already R1 through "block never closes".)
+   - **A repeated list sub-block is R1.** `GRIDCENTERATOMS` or `BIAS` written twice in one `%docker` is refused:
+     ORCA's reading of a repeat is unmeasured, and the allowlist's "appears twice" check does not run for a
+     non-allowlisted block (`allowlist.rs:229`).
+   - **Spacing inside the braces.** Every `GRIDCENTERATOMS` list that was run was unspaced (`{0}`, `{0:2 5}`), and
+     every `BIAS` list spaced (`{ B 2 4 }`). Our lexer reads both spellings the same, as one `Braced` token split on
+     whitespace by `brace_inner`. This amendment treats them as equivalent; that rests on our lexer, not on a run.
+   - The `%geom` sub-blocks keep their current rules.
+   - Docs:
+     - The comment "the sub-block set of `src/scene/geomBlock.ts`" (`header.rs:8-10, :112`) is reworded. The
+       `%docker` set is Rust-only, recorded by docker.md.
+     - The editor does not parse `%docker`, and nothing in TypeScript changes.
+
+3. **R6 widens from "constraint index" to "atom index list".** `RefusedReason::ConstraintIndex` is renamed
+   `AtomIndex`, and the row stays R6. This is safe for stored rows: reasons persist only as `McpReason{row, message}`
+   strings (`steps.rs:95-97`, `audit.rs:139`), and the TypeScript side prints `row: message`. The message names the
+   list.
+   - **`GRIDCENTERATOMS` — every token is an index or a range `a:b`:**
+     - Each index, and each end of a range, must pass `parse_index` and `is_recorded_index_form` (no leading zeros:
+       `07` and `0:07` are R6, "not an index form recorded by a run").
+     - The value must lie in `[0, n)`, where n is the source's atom count.
+     - `a < b` is required. `a:a` and `a > b` are R6 (unrun).
+     - Duplicate indices are R6 (unrun), checked **after** range expansion: `{0:2 1}` and `{0:2 1:3}` are R6.
+     - Any other character (a comma, a sign, a letter) is R6.
+     - **n is the source's count in both modes.** The main `* xyz` is the host in plain DOCKER and the solute in
+       SOLVATOR mode, for every source kind (`job:`, `molecule:`, `smiles:`).
+     - Measured:
+       - in SOLVATOR mode `GRIDCENTERATOMS` indexes the solute, 0-based;
+       - an index equal to n segfaults in both modes (exit 139). Indices beyond n were not run.
+   - **`BIAS` — exactly `{ B i j }` or `{ B i j Rmin E }`** (the forms run: 0 or 2 trailing values, 21 runs):
+     - The letter is upper-case `B` (the form run; `b` is R6). `Rmin` and `E` match `\d+(\.\d+)?` (the forms run: no
+       sign, no exponent).
+     - Any other first letter, 1 or 3 or more trailing values, or a non-numeric `Rmin`/`E` is R6 "not a form recorded
+       by a run".
+     - The manual's third value `alpha` was never run, so it is refused (fork F-c).
+     - Measured: `i` is a guest atom (in SOLVATOR mode, a solvent-molecule atom in the monomer order the output
+       prints) and `j` a host/solute atom, both 0-based.
+     - **`j` must pass the same index-form test and lie in `[0, n)`.** ORCA does not refuse a `j` in
+       `[n, n + n_guest)`:
+       - in plain DOCKER it is accepted with exit 0, and names a guest atom (I: inferred from a moved complex, not
+         directly established);
+       - in SOLVATOR mode (NSOLV 1) `j = n` placed no solvent, with exit 0.
+     - **`i` is checked for index form only.** The app does not know the guest or solvent atom count before the run.
+       An `i ≥ n_guest` was a clean ORCA error, exit 25, never a segfault, in four runs (o1, o3, o4, sb-oob). The job
+       fails visibly.
+     - `Rmin` and `E` are model-chosen numbers, so ADR-014 (1a) constants. They need no new row: a `%docker` block
+       is always a P2 finding (one block-level finding, `allowlist.rs:229-231`), so Anton sees the whole block
+       before Run.
+
+4. **File paths and Cartesian positions in `%docker` — decided by Anton, 2026-12-17.**
+   - **F-a: `GUEST "file"` stays P2.** Decision 6 already says "any value that is a file path … → P2". So a draft
+     with `GUEST` shows Anton the path, and he decides at Run. No new row, and no code beyond what decision 6
+     already does. Stage 4 uses no `GUEST`. A guest given as a geometry source belongs to ADR-029 if the research
+     needs it.
+     - Rejected: R10 for `GUEST` only, and R10 for every quoted file-path value (`%solvator SOLVENTFILE`, `%moinp`,
+       `InHessName`).
+   - **F-b: `GRIDCENTER` is R2** ("coordinates in the text"). `GRIDCENTER x, y, z` is a Cartesian position in Å
+     that the model would write. It was run (`p3g/f-xyz`, `p3g/g-xyz`: `GRIDCENTER 1.0, 2.0, 3.0`, normal
+     termination), and ORCA echoed it in an internal frame (−2.005, −1.132, −3.000; docker.md). So even its meaning in
+     the input frame is UNDETERMINED. That position, which decision 4 forbids. `GRIDCENTERATOMS` does the same
+     job by reference.
+     - **Detection:** a top-level Word of a `%docker` block whose leading `[A-Za-z0-9_]` run, ASCII-case-folded,
+       equals `gridcenter`. It is R2 whatever follows. Our lexer splits words only on space, tab and `#`
+       (`header.rs:202-209`), and the manual (sourced) allows an optional `=` and an array form (`input.md.txt:79-89`).
+       So these must all be caught:
+       - `GRIDCENTER 1.0, 2.0, 3.0`;
+       - `GRIDCENTER=1.0,2.0,3.0`;
+       - `GridCenter[0] 1.0`;
+       - `GRIDCENTER,1,2,3`;
+       - a bare `GRIDCENTER`.
+
+       `GRIDCENTERATOMS`'s leading run is `gridcenteratoms`, so it is not matched. A `GRIDCENTER` inside a list
+       sub-block is already R1 by the shape rule. In another block it is not this rule's concern.
+     - `header_rows` emits `RefusedReason::Coordinates { line, excerpt: "%docker GRIDCENTER" }`, beside its
+       existing `%coords` rule.
+     - Rejected: P2 (Anton would see a number he cannot check without the structure).
+   - **F-c: `alpha` is refused.** A third BIAS value is R6 "not a form recorded by a run" (item 3). DEC-058's bias
+     uses no values. No probe.
+
+5. **A no-solvent SOLVATOR run is already classified failed (measured with NSOLV 1).** A grid or bias that places
+   no solvent (x-k7, x-c3, sb-oob2) produces:
+   - `XX` rows;
+   - `ORCA-SOLVATOR TERMINATED NORMALLY`, but **not** `ORCA TERMINATED NORMALLY`;
+   - exit 0.
+
+   The completion check searches the 5 KiB tail (`TAIL_BYTES`, `local_backend.rs:42`, `remote/classify.rs:267`)
+   for the exact substring `ORCA TERMINATED NORMALLY` (`local_backend.rs:44/49`). It never matches, so the job is
+   Failed both locally (`detect_completion`) and remotely (row 6, `NoNormalTermination`).
+
+   **Open question:** whether a **partial** placement (molecule k of NSOLV > 1 fails) behaves the same. Every
+   SOLVATOR probe used NSOLV 1; the research uses 4. The `j < n` check is conservative either way. The first real
+   NSOLV-4 run with a bias settles it, and its result is recorded in docker.md.
+
+6. **Other readers of `parse_header` (they now see `%docker` with no violation).**
+   - **The signature, `signature.rs` `of_level_text` and `opt_signature_of` (`resolve.rs:214`, P3).** `%docker` is
+     not part of a method signature, as before. A grant level containing `%docker` now parses. That widens nothing:
+     any job with `%docker` still gets P2.
+     - A SOLVATOR+DOCKER Opt as a P3 source does not arise today: a SOLVATOR job has no results row, so `job:` on it
+       is R4.
+     - Part A pins both with tests. The level `! XTB ALPB(DMF)` with a `%docker` block parses, and its signature
+       equals the one without the block. A `%docker` create is P2 under a grant whose level matches.
+   - **The profile** (`profile.rs:854`) still refuses a `%docker` job through `ALLOWED_BLOCKS` (`profile.rs:83`).
+     Unchanged, and pinned by a test.
+   - **`get_job`'s `reconstruct`.** A non-allowlisted block shows its keys, and **a sub-block renders as a name-only
+     marker** (`header_view.rs:172`), so no list values reach the reconstructed header.
+     - In `Field::Header`, `coordinate_row` skips a line that starts with `{` (`header_view.rs:363-365`).
+     - It would trip on a one-line `BIAS { B 0 8 2.0 200 } END`: `is_label("B")` followed by three numbers, split on
+       whitespace (`header_view.rs:369`).
+     - The name-only marker is what keeps such a line out.
+     - **Part A test:** reconstruct a one-line `%docker … BIAS { B 0 8 2.0 200 } END END` header. The output contains
+       no `{`, and no output line trips `coordinate_row`. Control: render the sub-block raw (its tokens joined on one
+       line) → `coordinate_row` true → red.
+
+7. **Tests (Part A), each with a negative control that must go red:**
+   - **The research forms.** The one-line and multi-line forms, both sub-blocks in either order, and lower-case
+     `end` all parse with no violation, and the classifier returns PROPOSED (P2) on a real 27-atom K⁺ source shape.
+     Control: remove `docker` from `sub_block_keywords` → R1 → red.
+   - **Shape.** `GRIDCENTERATOMS {26} ALLOWMETALCOORD TRUE END END` → exactly `[R1]`. Control: drop the shape rule →
+     the rows are no longer `[R1]` → red.
+   - **R1 cases.** Each of these is R1:
+     - `{ }`;
+     - two brace tokens;
+     - a repeated `GRIDCENTERATOMS` (control: drop the repeat rule → P2 → red);
+     - a missing inner `END` (block never closes);
+     - an extra `END` (text after the block's `end`).
+   - **GRIDCENTERATOMS ranges:**
+     - R6: `{n}`, `{0:n}`, `{3:1}`, `{2:2}`, `{07}`, `{0 0}`, `{0:2 1}`, `{0,1}`;
+     - passes: `{0:2 5}` on a 6-atom source.
+     - Control: skip the docker lists in R6 → no R6 for `{n}` → red.
+   - **BIAS forms:**
+     - R6: `{ B 0 n }`, `{ B 0 1 2.0 }`, `{ B 0 1 2.0 200 0.5 }`, `{ A 0 1 }`, `{ b 0 1 }`, `{ B 0 1 x 200 }`,
+       `{ B 0 1 -2.0 200 }`, `{ B 0 1 2e0 200 }`;
+     - passes: `{ B 0 1 }` and `{ B 2 4 1.0 1000 }`.
+     - Control: check only `i` → `{ B 0 n }` passes → red.
+   - **Completion marker.** A **synthetic tail** (the last 5 KiB of x-k7 with its `ORCA-SOLVATOR TERMINATED
+     NORMALLY` line moved into the window, last line), with exit 0, must be Failed. The real tail of s-k7 (marker at
+     line 635) must be Completed. Control: match `TERMINATED NORMALLY` without `ORCA ` → the synthetic tail is
+     Completed → red. (Round 1 found that x-k7's real tail does not contain the SOLVATOR banner, so a control on it
+     would not bite.)
+   - **Other readers** (item 6):
+     - The signature with and without `%docker` is equal, and a `%docker` create under a matching grant is P2.
+       Control: admit `docker` in `allowlist_findings` → SUBMITTED → red.
+     - The profile refuses a `%docker` job. Control: add `docker` to `ALLOWED_BLOCKS` → served → red.
+   - **`reconstruct`:** item 6's test and control.
+   - **Unchanged:** every existing `%geom` grammar test passes as is.
+   - **The forks:**
+     - `GRIDCENTER 1.0, 2.0, 3.0`, `gridcenter 1 2 3` and a bare `GRIDCENTER` → R2;
+     - `GRIDCENTERATOMS {0} END` → not R2.
+     - Control: drop the `GRIDCENTER` rule → P2 → red.
+     - Each spelling in item 4's detection list → R2.
+     - `GUEST "g.xyz"` → exactly P2 (one block-level finding), not refused. Control: treat a quoted path as R2 → red.
+
+8. **Unit W3-D.**
+   - **Part A (pure, with tests and the wiki in the same change):**
+     - the code: `header.rs`, `allowlist.rs` (the docker list entries), `classify.rs` (R6 widened, and R2 for
+       `%docker GRIDCENTER`);
+     - the wiki:
+       - `wiki/modules/mcp-server.md`: the R2 row (`%docker GRIDCENTER`), the R6 row :143, the grammar section
+         :157-160; the row count stays R1–R9;
+       - decision 3's R2 and R6 entries get a pointer here;
+       - a `wiki/log.md` entry;
+     - the code doc comments:
+       - `header.rs:7-10, :24, :50, :112`;
+       - `header_view.rs:27-29`;
+       - `allowlist.rs:9-11`;
+       - `classify.rs:2-3, :145` (R2 is now also `%docker GRIDCENTER`), `classify.rs:338`.
+     - The "R1–R9" mentions (`mcp/mod.rs:14`, `steps.rs:75`, `classify_tests.rs:1`) stay as they are, because no row
+       is added.
+   - **Part B:**
+     - `CREATE_JOB_DESCRIPTION` (`create_job_tool.rs:24-33`) gains one sentence, within the existing description
+       cap: "`%docker` takes `GRIDCENTERATOMS {…} END` and `BIAS { B i j } END` lists, 0-based; such a job is
+       proposed, not submitted."
+     - The live check.
+   - **Live check.** From a research session, propose the S4-23 header on a real K⁺ solute through MCP. It must
+     come back PROPOSED with the P2 findings for `%solvator` and `%docker`. Anton's Run must start it. Its result
+     (NSOLV 4) answers item 5's open question.
+   - No schema change. Part A and Part B both touch `src-tauri/`, so `tauri dev` is stopped first.
+
+9. **Propagation outside the repo.** The research workflow note
+   (`~/Documents/research/sultones/wiki/tooling/orcastudio-mcp.md`) is Anton's. The orchestrator tells the research
+   session; that note is not edited here.
+
+10. **Left open, not refused.** The grammar admits a key, its `{…}` list and its `END` on separate lines. No run used
+    that layout. ORCA hard-errors on malformed `%docker` input (measured, docker.md), so a misreading fails loudly at
+    Run, never silently. The job is PROPOSED in any case.

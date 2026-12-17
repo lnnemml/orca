@@ -1738,7 +1738,9 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
               grammar + resolvers ✅ `97bd2ae`, L2 schema ✅ `cd94353`, L3 writers + backfill ✅ `95dc279`, L4 card ✅ `5527e4a`, L5 MCP reads ✅ `f0090ab` — ADR-031 complete); real start/end times (A10) ✅ `b219fe2` (ADR-024 o28, schema v28; live gate 2026-12-12), SI export (B12) ✅ `2869290` (ADR-021 B12 amendment, schema v30; live + chemistry gate 2026-12-14), profile table (B11) ✅ `7680f1c` (ADR-032 + Part B amendment, MCP `get_profile`, schema unchanged; chemistry gate 2026-12-17); A8 auto-retry ✅ `ec0fd01` (ADR-024 o29, schema v29; live gate 2026-12-13),
               B13 relay reconnect ✅ `c1587a8` (ADR-027 B13 amendment; live gate 2026-12-13); carried LOWs of U3/U4/L5 ✅ `aaa8351` + `b219fe2`
         - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
-              A2 `%DOCKER` nested `END` (probe + ADR-027 amendment); A9 memory model (probe, before DLPNO)
+              A2 `%DOCKER` nested `END` (probe ✅ 2026-12-17 `wiki/orca/docker.md`; ADR-027 **W3-D amendment accepted
+              2026-12-17**; unit W3-D next); A9 memory model (probe, before DLPNO); probes IRC + SOLVATOR split ✅ 2026-12-17
+              (`wiki/orca/irc.md`, `solvator.md`)
         - B8 (allowlist widened by a grant) only on the M5 journal's metrics
       - **Candidates after M5** (from the external review of 2026-11-24, `wiki/log.md`; ideas only,
         no code taken). Pick by what M5 actually shows; each design fork gets its ADR first.

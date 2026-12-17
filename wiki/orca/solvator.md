@@ -37,7 +37,7 @@ N,N-DIMETHYLFORMAMIDE`.
    on the 75-atom cluster. The job ends with the ordinary `****ORCA TERMINATED NORMALLY****`.
 
 A second file, `input.solvator.solventbuild.xyz`, was seen in the job dir on the server by the
-research run; its content has not been read yet (UNDETERMINED).
+research run; its content is measured below (§ The xyz files and the solvent split).
 
 ## What `input.property.txt` holds — the cluster
 
@@ -88,13 +88,44 @@ input is 0.998 even in 979d5669 (moved solute; range 0.843–1.115, verifier).
 
 | Source | Unit | Status |
 |---|---|---|
-| `input.solvator.xyz` (xmol xyz, "Final structured saved to") | Å (xyz format) | **not seen yet** — no local job dir has it |
-| last `$Geometry` of `input.property.txt` | Bohr (unit literal) | in all 12 local jobs |
+| `input.solvator.xyz` (xmol xyz, "Final structured saved to") | Å (xyz format) | measured 2026-12-17 (two local probe runs, below) |
+| last `$Geometry` of `input.property.txt` | Bohr (unit literal) | in all 12 local research jobs and both probe runs |
 
-**UNDETERMINED:** whether the two hold the same coordinates, and the `.xyz` comment-line format.
-No job dir has both files (the `.xyz` was not collected before the artifact pattern below, and the
-uni server is down). The first remote SOLVATOR job run after `24c3b0e` brings both down; compare
-them then (same atom count and order, max |Δ| after Bohr→Å) and record the result here.
+The two hold the same cluster: same atom count and element order, max |Δ| after Bohr→Å
+1.7 × 10⁻⁸ Å and 3.3 × 10⁻⁸ Å (probe runs below). (The 12 research jobs still have no `.xyz`; they
+ran before the artifact pattern.)
+
+## The xyz files and the solvent split (measured 2026-12-17)
+
+Two local runs by the wave-3 prober, ORCA 6.1.1, GFN2-xTB, `%pal nprocs 4`: **methanol in
+`ALPB(water)`, `NSOLV 3`** (6 + 3 × 3 = 15 atoms, ~3 min) and **acetate (charge −1) in `ALPB(DMF)`,
+`NSOLV 2`** (7 + 2 × 12 = 31 atoms, ~2.5 min). Evidence:
+`~/orcastudio-probes/wave3-2026-12-17/p2a-methanol-water/`, `p2b-acetate-dmf/` (`analysis.txt`).
+Serves ADR-029 (B3, a SOLVATOR cluster with a chosen solvent subset as a geometry source).
+
+- **Files at the end:** `input.solvator.xyz`, `input.solvator.solventbuild.xyz`, `input.property.txt`,
+  plus `.gbw`, `.xtbrestart`, `.bibtex`. Transient `input.solvator.struc<k>.preopt16.*` files exist
+  only during the run.
+- **`input.solvator.xyz`:** one frame, N = n_solute + NSOLV × n_monomer; the comment line is only the
+  last docking iteration's energy in Eh (`-23.499404`), no charge or multiplicity; 20 decimals.
+- **`input.solvator.solventbuild.xyz`:** the growth sequence — frame k is the solute plus k solvent
+  molecules (comment `Energy <Eh>`, equal to the docking table's energy for that iteration). Its last
+  frame equals `input.solvator.xyz` exactly. **Earlier frames are not prefixes of the final cluster:**
+  solvent molecules placed earlier move when later ones are added (0.32–1.03 Å); the solute rows do not.
+- **Layout:** rows 0..n−1 are the solute in input order, unchanged (≤ 4.4 × 10⁻¹⁶ Å, default
+  `FIXSOLUTE`). The solvent follows as **contiguous blocks of exactly n_monomer atoms**, each in the
+  monomer's element order as `output.out` prints it under "Coordinates of solvent in Angstroem"
+  (water O H H; DMF C N C C O H×7).
+- **The molecule key is the fragment tag** in `input.property.txt` (`C(1)`, `O(2)`, …): the solute is
+  fragment 1, the added molecules 2, 3, … in order, and the tags equal the block layout in both runs
+  (`[1]×6 [2]×3 [3]×3 [4]×3`; `[1]×7 [2]×12 [3]×12`). `output.out` prints no per-molecule atom list —
+  only the `Iter Energy(Eh) Einter dE Time(min)` table.
+- **Bond perception agrees** (covalent radii × 1.2): the connected components of the cluster are exactly
+  [solute][block 1]…[block N], and no bond crosses a block boundary. **Negative control:** shifting the
+  block boundary by ±1 atom makes the check fail in both systems (3–8 crossing bonds). H-bonds seen
+  (O···H 1.6–2.0 Å) stay well above the 1.16 Å cutoff; a tightly packed cluster could in principle join
+  two molecules under × 1.2, so the fragment tag is the primary key and bond perception the
+  post-condition.
 
 ## How the app handles it
 

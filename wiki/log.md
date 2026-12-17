@@ -18178,3 +18178,88 @@ Awaiting Anton's chemistry verdict.
   `reaction-barriers.md`); `G_SENTENCE`; the multi-value `%freq` parser behaviour; the hover-only ⭳ export icon; the
   linear-polyatomic probe.
 - Unpushed: `2869290`, `f679cf9`, `7680f1c` and this commit (origin/main `3aa2b85`). Next: wave 3 (ADR-029) by Anton.
+
+## [2026-12-17] session | Wave 3 opened — geometry map, plan and probes for ADR-029
+- **Orchestrator plan for wave 3** (ROADMAP wave-3 line: ADR-029 geometry by operations, B14 with B2 → B3 → B1;
+  A2 `%DOCKER`; A9 memory). An explorer mapped the geometry surfaces at `369f7f8`. The key facts:
+  - The editor op log (ADR-017) is TypeScript. Of its geometry ops, only set-internal runs in the sidecar (ASE).
+    Translate and rotate are pure TypeScript, and xtb runs as its own binary.
+  - Rust (where MCP runs) has only the source resolver, `lineage::mode_displaced`, Kabsch, `measure` and `compare`.
+  - Missing: delete-atoms, mode/IRC/SOLVATOR-subset ops, near-donor placement, si/re builders.
+  - The plan, with nine ADR-029 forks and a lean on each, went to Anton.
+- **Anton:** run the probes first. A2 (an ADR-027 amendment) runs alongside the ADR-029 design.
+- Drift noted for the next lint:
+  - ADR-017 and `scene.md` list a `setFragmentCharge` path that has no caller.
+  - ADR-017:31 says all geometry ops run in ASE; only set-internal does.
+  - CLAUDE.md rule #10's mask/indices sentence is wider than the kernel: ASE precedence differs per method, and the
+    kernel never passes `mask`.
+  - Frame-seeded iterations are logged `text-adopt`.
+  - ADR-031 §10/§11 and ADR-027 line anchors are stale.
+  - `compare.rs` is a second bond perception (ADR-010 says one).
+  - Possible bug, for a live check: a multiplicity-only text edit is not adopted by the scene (`xyzMatchesScene`
+    compares atoms only).
+
+## [2026-12-17] probe | IRC endpoints, SOLVATOR solvent split, %DOCKER nested END (wave 3)
+Prober, local ORCA 6.1.1, GFN2-xTB, about 45 runs, one at a time. Evidence is in
+`~/orcastudio-probes/wave3-2026-12-17/`.
+- **IRC** → new [orca/irc.md](orca/irc.md):
+  - Files, as the manual names them: `_IRC_F/B.xyz`, `_trj`, and `_Full_trj` (= reversed B + TS + F).
+  - Not in the manual: `_IRC_F/B.property.txt`; its last `$Geometry` is the endpoint. All files are in Å, in the TS
+    atom order.
+  - **`final_geometry` of an IRC job is the TS.** So today `job:<IRC id>` silently gives the TS.
+  - **Endpoints are not guaranteed minima.** The default is `MaxIter 20`. The HCOH→H₂+CO B end stopped 0.72 Å and
+    2.9 kcal/mol off its minimum (0.24 Å with MaxIter 100), and ORCA still exited 0 with `TERMINATED NORMALLY`.
+    Only the per-direction banner tells.
+  - F/B is not reactant/product: the sign against the `.hess` mode flips between the two TSs.
+  - The remote collect misses `_IRC_F/B.xyz`, but the trj and property files carry the same endpoint.
+  - Controls: a ×1.889 scale gives the ratio signature; F vs B differ by 1.2–1.65 Å against the 10⁻⁶ Å identity
+    tolerance.
+- **SOLVATOR** → [orca/solvator.md](orca/solvator.md) § The xyz files and the solvent split. Runs: methanol/water
+  NSOLV 3 and acetate/DMF NSOLV 2.
+  - The solute stays rows 0..n−1, unchanged.
+  - The solvent follows as contiguous blocks of monomer size.
+  - The **fragment tags** in `input.property.txt` (1 = solute, 2.. = each molecule) equal the blocks.
+  - Bond perception agrees. Control: a ±1 boundary shift fails the check.
+  - `input.solvator.xyz` equals the property cluster (≤ 3.3 × 10⁻⁸ Å).
+  - `solventbuild.xyz` is a growth sequence. Its earlier frames are not prefixes of the final cluster.
+- **%DOCKER** → new [orca/docker.md](orca/docker.md):
+  - `GRIDCENTERATOMS {0} END` takes its own `END`, before the block's `END`. The one-line and multi-line forms give
+    the same echo.
+  - ORCA is strict. A missing inner `END`, an extra `END`, an unknown key and a bad value are all hard errors (the
+    controls).
+  - `GRIDCENTERATOMS` is 0-based, and an out-of-range index segfaults.
+  - The best structure is `input.docker.xyz` (host rows, then guest rows). The property file has **no `$Geometry`**.
+  - Manual errors: `%DOCK` and `RAMDOMSEED`.
+  - **Follow-up probe (`p4-docker-indices`, about 30 runs).** `BIAS { B i j }` has `i` = the guest atom (in SOLVATOR
+    mode, the solvent atom) and `j` = the host/solute atom, both 0-based.
+    - A guest index out of range is a clean exit 25.
+    - A host index in `[n, n + n_guest)` is **silently accepted**.
+    - In SOLVATOR mode `GRIDCENTERATOMS` indexes the solute, 0-based, and out of range it segfaults.
+    - A too-small grid, or `j = n`, places no solvent: `XX` rows and exit 0, with only `ORCA-SOLVATOR TERMINATED
+      NORMALLY`. The app's exact `ORCA TERMINATED NORMALLY` match marks such a job failed.
+    - Controls: the wrong-base and role-swapped pairs stay 2.5–3.1 Å apart, against 1.2–1.3 Å biased.
+- Next: the ADR-027 A2 amendment (drafted, `Draft` status) goes to verifier DESIGN. ADR-029 is drafted alongside.
+
+## [2026-12-17] decision | W3-D (`%DOCKER` in the MCP grammar) — DESIGN round 1 FAIL, revision 2, three forks by Anton
+- DESIGN round 1 on the ADR-027 amendment (research item A2, renamed unit **W3-D**): **FAIL** — 2 HIGH, 6 MED, 2 LOW.
+  - HIGH: the draft admitted a three-value BIAS (`alpha`), which no run used.
+  - HIGH: the completion-marker control would not bite, because x-k7's SOLVATOR banner lies outside the 5 KiB tail.
+  - MED/LOW: the shape rule had no test where it is the only guard; `{ }`, leading zeros, `a:a` and duplicates were
+    admitted; the NSOLV scope was overstated (every probe used NSOLV 1); the `parse_header` consumers (signature/P3,
+    profile, `reconstruct`) were missed; the wiki was placed in Part B.
+- Revision 1 applied every finding.
+- Revision 2 records Anton's forks, each on the orchestrator's lean:
+  - **F-a:** `GUEST` stays P2 (decision 6 unchanged).
+  - **F-b:** `%docker GRIDCENTER x, y, z` is **R2** (a model-written coordinate).
+  - **F-c:** the BIAS `alpha` value is refused (R6).
+- `wiki/orca/docker.md` was corrected for the same overstatements: `alpha` was never run, the silent failure is shown
+  with NSOLV 1 only, and only index = n was run.
+- DESIGN round 2: **PASS WITH FINDINGS**, 2 MED and 5 LOW, no new fork. All applied as **revision 3**:
+  - `GRIDCENTER` is detected by its leading identifier run, so `GRIDCENTER=…`, `GridCenter[0]` and `GRIDCENTER,…`
+    are caught too;
+  - the `reconstruct` tripwire test is aimed at the one-line `BIAS { B … } END` form;
+  - every test names its control;
+  - `GRIDCENTER` is marked as run;
+  - duplicate indices are checked after range expansion;
+  - BIAS is pinned to upper-case `B` and `\d+(\.\d+)?`.
+- **Accepted by Anton, 2026-12-17 (revision 3).** The probe pages and the amendment are committed as docs. Next: unit W3-D Part A.
