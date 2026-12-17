@@ -1732,10 +1732,10 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
               amendment, accepted 2026-12-06, rev. 1 mass-weighted cosine) ✅ `7972883` (live gate
               2026-12-07 from a research session);
               UI: job id shown/copyable, identical names told apart, tree search, charge after xyz import (W1-U ✅ `998fe20`, live gate 2026-12-06)
-        - [ ] **Wave 2 — job organization, design first:** projects (C1), placement (C3) + MCP
+        - [x] **Wave 2 — job organization, design first:** (complete 2026-12-17) projects (C1), placement (C3) + MCP
               move/rename (B7), molecules in the tree — **ADR-030 accepted 2026-12-07** (units U1 picker
               ✅ `ef33e27` (live gate 2026-12-07), U2 projects ✅ `3995bbb` (live gate 2026-12-10), U3 molecules ✅ `3c5ea7e` (live gate 2026-12-10), U4 MCP B7 ✅ `93e39bd` (live gate 2026-12-10; its **ADR-027 B7 amendment accepted 2026-12-10**) — ADR-030 complete); source chain (C5) → **ADR-031 accepted 2026-12-10** (units L1
-              grammar + resolvers ✅ `97bd2ae`, L2 schema ✅ `cd94353`, L3 writers + backfill ✅ `95dc279`, L4 card ✅ `5527e4a`, L5 MCP reads ✅ `f0090ab` — ADR-031 complete); real start/end times (A10) ✅ `b219fe2` (ADR-024 o28, schema v28; live gate 2026-12-12), SI export (B12) ✅ `2869290` (ADR-021 B12 amendment, schema v30; live + chemistry gate 2026-12-14), profile table (B11); A8 auto-retry ✅ `ec0fd01` (ADR-024 o29, schema v29; live gate 2026-12-13),
+              grammar + resolvers ✅ `97bd2ae`, L2 schema ✅ `cd94353`, L3 writers + backfill ✅ `95dc279`, L4 card ✅ `5527e4a`, L5 MCP reads ✅ `f0090ab` — ADR-031 complete); real start/end times (A10) ✅ `b219fe2` (ADR-024 o28, schema v28; live gate 2026-12-12), SI export (B12) ✅ `2869290` (ADR-021 B12 amendment, schema v30; live + chemistry gate 2026-12-14), profile table (B11) ✅ `7680f1c` (ADR-032 + Part B amendment, MCP `get_profile`, schema unchanged; chemistry gate 2026-12-17); A8 auto-retry ✅ `ec0fd01` (ADR-024 o29, schema v29; live gate 2026-12-13),
               B13 relay reconnect ✅ `c1587a8` (ADR-027 B13 amendment; live gate 2026-12-13); carried LOWs of U3/U4/L5 ✅ `aaa8351` + `b219fe2`
         - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
               A2 `%DOCKER` nested `END` (probe + ADR-027 amendment); A9 memory model (probe, before DLPNO)

@@ -261,3 +261,16 @@ control `ctl:gate_live_path`), then on the resolved path (symlinks). It also ref
 on a copy), wraps it in `DbState`, calls `get_profile_with` and prints the served answer or the refusal list as JSON
 (`--nocapture`). It asserts nothing about the chemistry; the gate is Anton's. The members' `output.out` head and tail
 are read from the `jobs.job_dir` the copy's rows hold — read-only, bounded, as `get_profile` always reads them.
+
+## Known residuals
+
+- **The linear line's placement.** The single-atom condition is checked where ORCA 6.1.1 prints the line for an atom —
+  inside the THERMOCHEMISTRY header block. A polyatomic member printing the exact line elsewhere in the section (after
+  the first blank line) is not refused. Linear polyatomics are UNDETERMINED in
+  [`orca/thermochemistry.md`](../orca/thermochemistry.md); a real CO₂/HCN Opt+Freq run settles where (and whether) the
+  line appears. Accepted by Anton 2026-12-17 (verifier LOW-A).
+- **The gate harness's live-path guard** compares paths: it canonicalises the live directory's parent, not
+  `~/.local/share/orcastudio` itself, so a symlinked live directory (or a hard link to the live database) would pass.
+  The real live directory is a plain directory; the harness is run by the orchestrator on a known copy (verifier LOW-B).
+- `MixedMethod`'s refusal compares each member with the first readable one; when that member is the odd one, the
+  others are named as differing (wording only; still refused).

@@ -18143,3 +18143,38 @@ a fresh scratch DB with two unknown jobs → the refusal list printed. Tests: `c
 42 ignored (2039 / 41 before: +2 tests, +1 ignored harness), `mcp_relay_bin` 7; `cargo check --all-targets` clean
 (vendored `tao` aside). Next: a light verifier CODE round; then the orchestrator runs the harness on
 `~/orcastudio-gate-b11/` for Anton's chemistry gate.
+
+## [2026-12-17] decision | B11 — round 3 verified (tree `eb2cd2e`); the reproduction gate run on a DB copy
+
+Verifier CODE on round 3 (delta `afac108` → `eb2cd2e`, tree re-confirmed after every restore): **PASS WITH FINDINGS**;
+lib 2041 / 0 / 42 ignored, `mcp_relay_bin` 7; `[ctl:linear_single_atom]` (both variants), `ctl:linear_line`,
+`[ctl:gate_live_path]` red; a fail-open probe sweep of the linear admission refused every header-block case. LOWs:
+**LOW-A** the single-atom condition is checked only in the header block — the exact line printed after the first blank
+line (an unmeasured placement) is not refused for a polyatomic member (not a regression vs `afac108`); **LOW-B** the
+harness guard canonicalises the live dir's parent, so a symlinked `~/.local/share/orcastudio` (or a hard link to the
+live DB) would pass — the real one is a plain directory (checked).
+
+**Reproduction gate** (harness on `~/orcastudio-gate-b11/orcastudio.db`, a backup-API copy of the live DB; requests
+`request-kplus.json`, `request-free-anion.json`; outputs `out-*.txt` there). Both profiles **served**, no refusal, no
+warning, method signature `CPCM(DMF) WB97X-3C`, answers ≈ 8.4 KB:
+- K⁺: ΔG (1 M) 0.00 / −5.79 / +11.38 / −1.55 / +10.98 / −12.73 / −8.90 — the published column of `results.md`
+  exactly; span **+17.17** (17.1721), TDTS TS C–C·K⁺, TDI anion·K⁺; TS C–O/H δ 16.7627 (published 16.77 from rounded
+  values, |Δ| 0.007).
+- Free anion: 0.00 / −5.93 / +7.01 / −4.32 / +14.09 / −12.44 / −17.74 — exact; span **+20.02** (20.0195), TDTS
+  TS C–O/H F1, TDI anion c046; TS C–C δ 12.94.
+- V_m = 24.46540 L/mol, RT ln V_m = 1.8943 kcal/mol (Δn = +1 at the last point of each).
+Awaiting Anton's chemistry verdict.
+
+## [2026-12-17] milestone | B11 — the profile table committed (`7680f1c`); wave 2 complete
+
+- `7680f1c` = verified tree `eb2cd2e` (bound before and after the commit). Anton's chemistry gate passed on a DB copy:
+  both research profiles reproduced exactly (K⁺ span 17.17, free anion 20.02; entry above).
+- ROADMAP: profile table (B11) ✅; the wave-2 line ticked — every wave-2 item is done (ADR-030, ADR-031, A10, A8,
+  B13, B12, B11, the carried LOWs).
+- Known residuals recorded in `modules/profile.md`: LOW-A (the linear line's placement — Anton: accept; a real
+  CO₂/HCN run settles it, rule #10), LOW-B (the harness guard and a symlinked live dir), the `MixedMethod` wording.
+- Follow-ups proposed (ADR-032 §11 and on the way): the TS `methodSignature` SMD(DMF)/SMD(THF) hole; the "ideal-gas
+  RRHO" labels and wiki lines (`compare.ts`, `CompareView.tsx`, `OptTsStudyView.tsx`, `reactions-ui.md`,
+  `reaction-barriers.md`); `G_SENTENCE`; the multi-value `%freq` parser behaviour; the hover-only ⭳ export icon; the
+  linear-polyatomic probe.
+- Unpushed: `2869290`, `f679cf9`, `7680f1c` and this commit (origin/main `3aa2b85`). Next: wave 3 (ADR-029) by Anton.
