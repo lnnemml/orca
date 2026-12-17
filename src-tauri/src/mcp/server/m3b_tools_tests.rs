@@ -309,7 +309,7 @@ fn the_instructions_name_the_m3b_tools() {
 }
 
 /// Every M3b tool's answer reaches the client as `respond` writes it: compact JSON (see the read
-/// tools' `every_tool_answers_through_respond`, which pins the fourteen read tools). Tag `RESPOND-M3B`.
+/// tools' `every_tool_answers_through_respond`, which pins the fifteen read tools). Tag `RESPOND-M3B`.
 #[test]
 fn every_m3b_tool_answers_through_respond() {
     let s = served("m3b-respond", project);

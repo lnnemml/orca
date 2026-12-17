@@ -42,6 +42,10 @@ mod orca_plot;
 mod output_search;
 mod parse;
 mod poller;
+// The profile table's pure core (ADR-032): member qualification on already-read rows, balances,
+// standard-state terms and the linear span. Its caller is the MCP read `get_profile`
+// (`mcp::tools::profile`).
+mod profile;
 // Unit 5.2 Part A lands the pure remote-job classifier (ADR-024 l) with its tests; its callers
 // (the snapshot collector in 5.2 Part B, SshBackend reconcile in 5.3/5.4) do not exist yet.
 // Scoped allow until 5.3/5.4 wires it, so the build stays warning-clean without a faked caller.

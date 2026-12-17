@@ -18,10 +18,10 @@
 //! - **The recovery sentence** ([`RECOVERY_SENTENCE`]) is in the server's instructions and in every
 //!   tool description, from one constant; the instructions add the full guidance (B13 amendment,
 //!   item 8).
-//! - **The tools** are `get_grant` (here), the fourteen read tools ([`super::read_tools`]),
+//! - **The tools** are `get_grant` (here), the fifteen read tools ([`super::read_tools`]),
 //!   `create_job` ([`super::create_job_tool`]), `cancel_job`, `create_group` and `wait_for_jobs`
 //!   ([`super::m3b_tools`]) and `move_jobs`, `rename_group` and `move_group`
-//!   ([`super::organize_tools`]), one router: twenty-two tools.
+//!   ([`super::organize_tools`]), one router: twenty-three tools.
 //!   A tool error's text is bounded on its way out ([`bound_errors`]): `rmcp`'s own argument error
 //!   quotes the caller's input, so it is cut like an echo.
 

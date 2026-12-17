@@ -13,10 +13,11 @@ cores** (M1b) are schema v24, the grant core, steps A and C, the crash reconcili
 takes `&DbState`. The **app wiring** (M1b Part B) is the grant's Tauri commands (`commands/mcp.rs`),
 the guard in the two commands that submit a job by hand, and `SidecarSmiles`, the resolver's SMILES
 call over HTTP. The **transport** (M2a, `server/`) is the lock, the socket, the `rmcp` server with
-22 tools (`get_grant`, the fourteen read tools below, `create_job`, `cancel_job`, `create_group`,
+23 tools (`get_grant`, the fifteen read tools below, `create_job`, `cancel_job`, `create_group`,
 `wait_for_jobs`, `move_jobs`, `rename_group` and `move_group`), the admission gate, the lifecycle that switches it on and off, and the
-`orcastudio --mcp` relay. The **read tools** (M2b; W1-M) are the ten read tools of decision 7 and the
-W1-M amendment's four (`compare_geometry`, `get_mode`, `list_molecules`, `get_goat_ensemble`): each core in
+`orcastudio --mcp` relay. The **read tools** (M2b; W1-M; ADR-032) are the ten read tools of decision 7, the
+W1-M amendment's four (`compare_geometry`, `get_mode`, `list_molecules`, `get_goat_ensemble`) and ADR-032's
+`get_profile` (its core over the pure `profile` module, [`profile.md`](profile.md)): each core in
 `tools/` is a function over a `&Connection` (or `&DbState`) with its character cap, and
 `server/read_tools.rs` registers it in the server with typed arguments, its lock and the mapping to
 what the client receives. `server/wiring.rs` connects the transport to the app: `lib.rs` setup and
@@ -79,6 +80,7 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `tools/compare.rs` | `compare_geometry(conn, a, b, atoms) -> CompareView` (the resolver's sources, without `get_geometry`'s whole-source cap) over the pure `compare_atoms(a, b, atoms) -> Comparison`, `compared_indices`; `PairChange`; `PERCEPTION_FACTOR` (1.2), `CHANGE_LIST_MAX` (50). Tests in `tools/compare_tests.rs` |
 | `tools/mode.rs` | `get_mode`'s core: the DB read `mode_job_conn -> ModeJob`, the file read `hess_masses`, `get_mode_of(ReadModeJob, …, compare) -> GetModeView`; the pure `mode_column`, `mode_view(freq, mode_index, groups, include_vector) -> ModeView`, `compare_modes(ModeSide { frequencies, final_geometry, mode_index, masses }, …, atoms) -> ModeComparison` (mass-weighted), `check_mass_weighted_orthogonality`, `outside_hess_frame(input)` (NEB / UseSym), `imaginary_mode_indices`; `MASS_WEIGHTED_ORTHOGONALITY_TOL` (1e-6), `MODE_NORM_TOL` (1e-6), `ATOM_SHARE_FLOOR` (0.001), `ATOM_SHARES_MAX` (100), `GROUPS_MAX` (20), `VECTOR_DECIMALS` (6). Tests in `tools/mode_tests.rs` |
 | `tools/goat.rs` | `get_goat_ensemble`'s core: `goat_job_conn` (the DB read), `goat_ensemble_at(job_id, dir, input, offset, limit)` (no lock) over `goat_ensemble_view`; `comment_members`, `scan_final_ensemble_block`, `check_against_block -> PopulationCheck`, the ports `delta_e_kcal` / `boltzmann_weights`, `named_unit_ratio`; `GoatRefusal`; `GOAT_MEMBERS_MAX` (200), `GAS_CONSTANT_KCAL_MOL_K`, `ROOM_TEMPERATURE_K`, the tolerances. Tests in `tools/goat_tests.rs` |
+| `tools/profile.rs` | `get_profile`'s core (ADR-032): `get_profile_with(db, &ProfileRequest, before_read) -> ProfileAnswer` (`Served(ProfileView)` or `Refused(RefusedView)`; `check_echo_bounds` — every over-long field, by position — and the core's `validate` first; the member rows in one statement under one hold, `member_rows_conn`; the guard dropped; `output_ends` reads each `output.out` head (`read_head`, capped forward read) and tail (`local_backend::read_tail`); `crate::profile::compute_profile`; `render` and `within_cap`); `refusal_of` (a `ProfileError` as a successful `RefusedView`: one `RefusalEntry` per problem, identity in `point_indices`/`job_ids` (≤ 8, `echo`), the reason alone in `problem` (≤ 600); `Internal` stays an app error), `refused_view` (the entry-boundary, maximal cut against the served envelope), `RefusedKind`, `REFUSAL_JOB_IDS_MAX` (8), `REFUSAL_ENTRY_MAX_BYTES` (2,400); `ProfileView` (with `refused: null`), `JobView`, `PointView`, `MemberRef`, `TABLE_HEADER`, `TITLE_MAX_BYTES` (60). Tests in `tools/profile_tests.rs` |
 | `tools/memory.rs` | `memory_estimate(db, meminfo, data_dir, header, target) -> MemoryEstimateView` (takes no lock of its own) |
 | `tools/groups.rs` | `list_groups(conn, &GroupsQuery { name_contains, name_equals, project, path_contains, offset, limit }) -> GroupsPage` over `list_groups_conn` and `group_tree`; `group_place_conn(conn, id) -> GroupPlace { path, path_truncated, subgroup_count }` (`create_job`'s report); `GROUPS_MAX` (50), `PROJECT_ID_MAX_BYTES` (64), `PATH_FILTER_MAX_CHARS` (200) |
 | `tools/molecules.rs` | `list_molecules(conn, name_contains, offset, limit) -> MoleculesPage`, `like_substring`, `hill_formula`; `MOLECULES_DEFAULT` (50), `MOLECULES_MAX` (80), `MOLECULE_NAME_MAX_BYTES` (120), `FORMULA_MAX_BYTES` (32). Tests in `tools/molecules_tests.rs` |
@@ -92,9 +94,9 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `server/lock.rs` | `try_acquire(path) -> Result<Acquire, LockError>` (`Acquired(McpLock)` / `HeldElsewhere`), `has_cloexec` |
 | `server/socket.rs` | `prepare_dir`, `bind(paths, own_uid, after_bind) -> BoundSocket { listener, identity }`, `check_modes`, `unlink_if_same(identity) -> Unlinked`; `DIR_MODE = 0o700`, `SOCKET_MODE = 0o600` |
 | `server/listener.rs` | `accept_loop`, the peer check (`PeerUid`, `kernel_peer_uid`, `own_uid`, `peer_allowed`), the per-start `Registry`, the read ledger's enter (at admission) and fold (after the drain), the `Transport` stream wrapper |
-| `server/reads.rs` | the read count: `TOOL_KINDS` (every tool, `Read`/`Write`), `READ_TOOL_COUNT` (16; the W1-M reads take read slots), `kind_of`; `ReadCounts` (a connection's atomics: `count`, `total`, `by_tool`); `ReadLedger` (`enter`, `fold`, `snapshot`); `McpReads { total, connections }`, `ConnectionReads { id, state, reads, by_tool }`, `ConnectionState` (`Open`/`Closing`). Tests in `server/reads_tests.rs` |
+| `server/reads.rs` | the read count: `TOOL_KINDS` (every tool, `Read`/`Write`), `READ_TOOL_COUNT` (17; the W1-M reads and `get_profile` take read slots), `kind_of`; `ReadCounts` (a connection's atomics: `count`, `total`, `by_tool`); `ReadLedger` (`enter`, `fold`, `snapshot`); `McpReads { total, connections }`, `ConnectionReads { id, state, reads, by_tool }`, `ConnectionState` (`Open`/`Closing`). Tests in `server/reads_tests.rs` |
 | `server/service.rs` | `McpService` (the `rmcp` `ServerHandler`: `get_grant`, the permit in `call_tool`, one router of `get_grant`, the read tools, `create_job` and the M3b tools), `ConnState { closed, permits, reads }`, `HostPaths { meminfo, data_dir }` (`production(data_dir)`); `OWN_PERMIT_TOOLS`, `takes_own_permit`; `bound_errors`/`bounded_error_text`, `ARGUMENT_ERROR_PREFIX`; `RECOVERY_SENTENCE`, `INSTRUCTIONS`, `BUSY` |
-| `server/read_tools.rs` | the fourteen read tools registered (`#[tool_router(router = read_tools_router)]`): their descriptions, argument structs (`ListJobsArgs`, `JobIdArgs`, `GeometryArgs`, `MeasureArgs`, `ReadOutputArgs`, `SearchManualArgs`, `MemoryEstimateArgs`, `ListGroupsArgs`, `CompareGeometryArgs`, `GetModeArgs` with `CompareToArgs`, `ListMoleculesArgs`, `GoatEnsembleArgs`, `NoArgs`; all `deny_unknown_fields`), `output_request`; `McpService::mode` / `goat` (the lock for the DB read only); the mapping `respond` → `served_text` (the cap at the boundary) / `error_text`; `on_blocking_pool`, `McpService::with_db` |
+| `server/read_tools.rs` | the fifteen read tools registered (`#[tool_router(router = read_tools_router)]`): their descriptions, argument structs (`ListJobsArgs`, `JobIdArgs`, `GeometryArgs`, `MeasureArgs`, `ReadOutputArgs`, `SearchManualArgs`, `MemoryEstimateArgs`, `ListGroupsArgs`, `CompareGeometryArgs`, `GetModeArgs` with `CompareToArgs`, `ListMoleculesArgs`, `GoatEnsembleArgs`, `ProfileArgs` with `ProfilePointArgs` / `ProfileMemberArgs` / `ProfileKindArg` / `ProfileRoleArg` (`into_request` → the core's `ProfileRequest`), `NoArgs`; all `deny_unknown_fields`), `output_request`; `McpService::mode` / `goat` / `profile` (the lock for the DB read only); the mapping `respond` → `served_text` (the cap at the boundary) / `error_text`; `on_blocking_pool`, `McpService::with_db` |
 | `server/gate.rs` | `AdmissionGate` (`open`, `close`, `spawn`, `task_count`, `wait_all`), `GateClosed` ("MCP is shutting down") |
 | `server/create_job_task.rs` | `create_job_call(&ConnState, &AdmissionGate, Arc<CreateJobEnv>, CreateJobArgs)`: the handler's side — the permit, the gated spawn of the one task, the await; `WriteSeams { smiles, step_b, emit, cancel }` (the write tools' seams, what the lifecycle environment carries) and `WriteWiring { gate, env, cancel }` (what each connection's service gets). Tests in `server/create_job_task_tests.rs` |
 | `server/create_job_tool.rs` | `create_job` registered (`#[tool_router(router = create_job_router)]`): `CREATE_JOB_DESCRIPTION`, `CreateJobToolArgs` (`deny_unknown_fields`). Tests in `server/create_job_tool_tests.rs` |
@@ -1039,7 +1041,8 @@ and a 3D `.dat` are refused, and `get_geometry` reads a 2D node.
   `%geom` holds a `Constraints` or `Scan` sub-block, or any key beyond `Calc_Hess`, `Recalc_Hess` and
   `MaxIter` (with `true`/`false`/integer values), has `opt_signature = None`, so a Freq from it is P3
   PROPOSED (`geom_leaves_a_stationary_point`). Any doubt about the `%geom` block makes the source
-  ineligible.
+  ineligible. The predicate is `pub(crate)`: the profile core (`profile.rs`, ADR-032 §2.1) uses the same
+  allowlist to qualify a member.
 - A molecule and a SMILES have `terminal_success`, `converged` and `opt_signature` all `None`; P1 sends
   them to Anton.
 
@@ -1284,11 +1287,11 @@ switch-off. A transition reads the row, asks the pure `decide`, and acts, all un
   when no stop runs.
 
 **The read count** (`reads.rs`; ADR-027 M4 amendment, item 2).
-- **What counts.** A call `call_tool` admits — after its permit is taken — to one of the sixteen read
-  tools: `get_grant`, the fourteen read tools and `wait_for_jobs`. A call that then fails argument parsing
+- **What counts.** A call `call_tool` admits — after its permit is taken — to one of the seventeen read
+  tools: `get_grant`, the fifteen read tools and `wait_for_jobs`. A call that then fails argument parsing
   still counts. A busy refusal, an unknown tool and the six write tools (`create_job`, `cancel_job`,
-  `create_group`, `move_jobs`, `rename_group`, `move_group`; audited instead) do not. `TOOL_KINDS` has 22
-  rows, the reads first (`READ_TOOL_COUNT` 16). One table, `TOOL_KINDS`, classifies every tool; a parity
+  `create_group`, `move_jobs`, `rename_group`, `move_group`; audited instead) do not. `TOOL_KINDS` has 23
+  rows, the reads first (`READ_TOOL_COUNT` 17). One table, `TOOL_KINDS`, classifies every tool; a parity
   test pins it equal to the service's tool list.
 - **Per connection**, `ReadCounts` in `ConnState`: a total and one counter per read tool, all atomics.
   Counting takes no lock on the call path.
@@ -1497,7 +1500,10 @@ characters is cut, not refused. A Cyrillic title therefore keeps about half as m
 ASCII one. **Field budgets stay in UTF-8 bytes** (decided by Anton, 2026-11-20).
 
 **Refusals** quote caller input cut to 200 bytes (`echo`), and every refusal message is cut to 600
-bytes (`ToolError::refused`), including a reused reader's error that quotes the input. A source
+bytes (`ToolError::refused`), including a reused reader's error that quotes the input. One exception is
+not a refusal message: a refused `get_profile` is a **result** carrying the refusal list (each entry's
+`problem` cut to 600, each id echoed, the list cut at an entry boundary under the result cap; the
+`get_profile` section below). A source
 reference (`get_geometry`, `measure`) longer than 200 bytes is refused before it is read, because the
 resolver's messages quote it whole; so no refusal quotes more than 200 bytes of one input.
 
@@ -1515,6 +1521,7 @@ resolver's messages quote it whole; so no refusal quotes more than 200 bytes of 
 | `get_mode` | the source refused above 600 atoms; at most 100 per-atom shares, 20 groups; the vector at 6 decimals on request |
 | `list_molecules` | 50 by default, at most 80; names cut to 120, formulas to 32 |
 | `get_goat_ensemble` | 200 members by default and at most; method level cut to 120; no coordinates |
+| `get_profile` | ADR-032 §1 limits (2–40 points, 1–8 members, `count` 1–4, labels 1–80 characters); each distinct job listed once; titles cut to 60 serialised bytes (`title_truncated`); over the cap → a `TooLarge` tool error with the size, never cut (measured with `refused: null`: 40 points × 3 members, 42 jobs, 80-character ASCII labels = 37,866 bytes, served; the same with 4-byte labels = 66,741, and 40 × 8 distinct jobs = 133,906, `TooLarge`); a refusal list: whole entries (≤ 2,400 bytes each) while the served envelope stays ≤ 40,000, `refusals_truncated` and the full `refusal_count` |
 | `memory_estimate` | fixed shape; header at most 20,000 characters |
 
 **`list_jobs`** is a filtered, paged query over `Job::COLUMNS` / `Job::from_row` (`status`, `origin`,
@@ -1781,7 +1788,7 @@ item 10):
 ### The W1-M reads (ADR-027 W1-M amendment)
 
 `compare_geometry`, `get_mode`, `list_molecules` and `get_goat_ensemble` are registered in
-`read_tools.rs` and take the read slots of `TOOL_KINDS` (sixteen reads; twenty-two tools with the B7 writes); `get_results`,
+`read_tools.rs` and take the read slots of `TOOL_KINDS` (seventeen reads with ADR-032's `get_profile`; twenty-three tools with the B7 writes); `get_results`,
 `read_output`, `get_grant`, `list_groups`, `create_job.target` and `memory_estimate.target` are the
 changed rows. Every result passes `within_cap` in its core and `served_text` at the boundary; the
 end-to-end tests read each at its cap with 36-byte ids (`the_largest_result_of_every_tool_fits_as_the_client_receives_it`).
@@ -1879,6 +1886,63 @@ end-to-end tests read each at its cap with 36-byte ids (`the_largest_result_of_e
 - **`get_grant` times (`grant.rs`).** `rfc3339_of_utc_text` and `expires_in_s` (the epoch seconds by
   `days_from_civil`, no date crate), `None` unless the status is `Active`.
 
+### `get_profile` (ADR-032; ADR-027 §7 amendment)
+
+The reaction-profile read (`tools/profile.rs`) over the pure core [`profile.md`](profile.md). It takes
+job ids, roles, counts and labels only — no coordinates, no input text — and keeps ADR-027's
+invariants: it writes nothing, sets no charge or multiplicity and starts nothing.
+
+- **Order.** `check_echo_bounds` first: **every** job id over 200 bytes and every label or zero over 80
+  characters is reported by position (point index in `point_indices`, member index or `zero` in
+  `problem`), none quoted; if it finds any, its entries are the whole `refused: "request"` list and
+  `validate` does not run. Then the core's `validate`, whose problems name the point where they were
+  found (at most two indices per entry). A malformed request is refused before anything is read.
+- **One hold, then the files (ADR-032 §5).** `member_rows_conn` reads every distinct member in **one**
+  statement under **one** hold of `DbState` (`jobs LEFT JOIN results`, `WHERE id IN (…)`), so no re-parse
+  writes between rows; the guard is dropped; then `output_ends` reads each `<job_dir>/output.out` — the
+  first ≤ 64 KB by a capped forward read (`read_head`, `File::take`) and the last ≤ 256 KB by
+  `local_backend::read_tail` (seek from the end), both lossy UTF-8. The job dir is `jobs.job_dir`, as
+  `read_output` takes it (a remote job's local copy after the fetch). A file that does not read is
+  `None`, which the core refuses as `NoOutputHead` / `NoOutputTail`, never `""`.
+- **The row, fail closed.** `jobs.title`, `status` (`JobStatus::from_db`; an unknown string is `None`),
+  `input_content`, `job_dir`; `results.free_energy_g_eh`, `imaginary_count`; from `data_json` by
+  `json_extract` (guarded by `json_valid`, so a corrupt blob reads as absent facts, each refusing the
+  member by name): `$.final_geometry.elements`, `$.converged`, `$.earlier_not_converged`,
+  `$.frequencies.scale_factor`, `$.thermochemistry.temperature_k` (the keys of
+  `results::ParsedResults`). A flag other than 1/0 is `None`; a scale factor that is not a number is
+  `NaN` (refused), never "absent" (admitted).
+- **The answer (`ProfileAnswer`, untagged).** A reader tests `refused`. A served profile is the
+  `ProfileView` with `refused: null` and no `profile` key; a refusal is the `RefusedView` below.
+  `ProfileView`: `table`: a header and one line per point with kcal/mol to 2 decimals,
+  then the span line; then the structured part at full precision: `zero`, `method_signature`, `basis`,
+  `constants`, `jobs` (each distinct job once: `job_id`, `title` cut to 60 serialised bytes with
+  `title_truncated`, `role`, `g_eh`, `imaginary_count`), `points` (label, kind, `members` as
+  `{job_index, count}`, `g_point_eh`, `dg_1atm_kcal`, `dn`, `dn_solv`, `corr_1m_kcal`, `corr_solv_kcal`,
+  `dg_kcal`, `imaginary_modes`, warnings) and `span` (the core's `SpanResult`). The `_kcal` names are
+  ADR-032 §4's (kcal/mol).
+- **Size.** `within_cap` in the core and `served_text` at the boundary: over 40,000 bytes the call is a
+  `TooLarge` tool error with the size, never cut mid-table (sizes measured in the caps table above). The
+  §1 limits do not bound the answer under the cap at their worst (labels of 4-byte characters, many
+  distinct jobs); that case is the `TooLarge` error (ADR-032 Part B amendment, item 1).
+- **Refusals (ADR-032 Part B amendment, item 2).** A refused request or profile is an ordinary
+  **successful** result through `served_text`, like `create_job`'s `disposition: refused`:
+  `{refused: "request" | "profile", profile: null, refusal_count, refusals: [entry…], refusals_truncated}`,
+  no profile number in it (`refusal_of`). An entry (`RefusalEntry`) is `{point_indices (0-based),
+  job_ids (≤ 8, each through echo), job_id_count, problem}`, arrays empty where none applies. `problem` is
+  the **reason alone** — it quotes no label, zero or job id — cut to 600 serialised bytes: a member's
+  `MemberProblem`; `MixedMethod`'s two signatures, each cut to 280 bytes (`[point, reference point]`,
+  `[job, reference job]`); the element deltas or the two charges of a balance (`[point, zero]`, no job);
+  the solvent formulas (their jobs in `job_ids`, no point); a request problem's reason (`JobId` names its
+  member position and carries no id; `Count`, `JobTwiceInPoint`, `JobTwoRoles` carry theirs in
+  `job_ids`). A core refusal's labels map to their single index (labels are unique once `validate`
+  passes); a request problem is never mapped back from a label. `refused_view` takes the entries in the
+  core's order while the next one keeps the served envelope — with its final `refusals_truncated` and
+  `refusal_count` — within 40,000 bytes: the cut is at an entry boundary and maximal, with
+  `refusals_truncated: true` and the full count. One entry is at most `REFUSAL_ENTRY_MAX_BYTES` (2,400;
+  measured worst 2,395), so the first always fits. **Tool errors are unchanged:** `rmcp`'s argument
+  errors, `TooLarge` and `ProfileError::Internal` (an app error) keep the 600-byte cut and the 200-byte
+  echo.
+
 ### Registration (`server/read_tools.rs`)
 
 Each tool is a thin shell: typed arguments, the core's call with its lock, and the mapping.
@@ -1898,6 +1962,7 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
 | `get_mode` | `source` (`job:<id>`, ≤ 200), `mode_index`, `groups` (≤ 20 lists of 0-based indices), `include_vector` (default false), `compare_to` `{source (≤ 200), mode_index, atoms (1–600)}` |
 | `list_molecules` | `name_contains` (≤ 200), `offset`, `limit` (1–80) |
 | `get_goat_ensemble` | `job_id` (≤ 200), `offset`, `limit` (1–200) |
+| `get_profile` | `points` (2–40) of `{label (1–80), kind min/ts, members (1–8) of {job_id (≤ 200), role solute/solvent, count (1–4, default 1)}}`, `zero` (1–80, optional), `solvent_concentration_m` (0–60, optional) |
 | `create_job` (`create_job_tool.rs`) | `header` (1–20,000), `source` (1–1,024), `target` (1–64), `group_id` (1–64), `title` (1–200): the core's bounds |
 
 - **Arguments.** Every argument struct has `deny_unknown_fields`, so its schema has
@@ -2038,7 +2103,7 @@ refresh).
 `every_m3b_tool_answers_through_respond`; the app's cancel world is pinned in `wiring_tests`); the exit flag's are `local_backend::tests`; the transport's are
 `mcp::server::`, the wiring's `mcp::server::wiring_tests`, the read tools' cores `mcp::tools::` and
 their registration end to end `mcp::server::read_tools_tests`, where `every_tool_answers_through_respond`
-pins that each of the fourteen tools is served as compact JSON (no whitespace outside string literals; the length comparison it used before broke on `get_mode`'s unrounded floats, which `serde_json` without `float_roundtrip` may re-print one ulp longer), the shape only `respond` writes), `cargo test -p orcastudio --lib commands::mcp`
+pins that each of the fifteen tools is served as compact JSON (no whitespace outside string literals; the length comparison it used before broke on `get_mode`'s unrounded floats, which `serde_json` without `float_roundtrip` may re-print one ulp longer), the shape only `respond` writes), `cargo test -p orcastudio --lib commands::mcp`
 the grant, switch and Settings → MCP commands' tests (the read count's are `mcp::server::reads_tests`,
 "Cancel Claude's jobs"' `mcp::claude_jobs_tests`, the audit view's `mcp::audit_view_tests`),
 `npx vitest run src/mcp` the Settings → MCP pure logic (the expiry under `TZ=Europe/Kyiv`, across both

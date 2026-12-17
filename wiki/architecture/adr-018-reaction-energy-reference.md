@@ -144,3 +144,10 @@ honest-or-absent null-guard) — an unrefined NEB TS is not a ΔG‡ source. An 
 pathway upgrades it** to a real located TS (a refine always wins over the estimate), retiring the
 estimate label and unlocking ΔG‡. Pure logic + bites: `reactions/compare.ts` (`nebMepCurve`,
 `normalizedScanCurve`, the `LocatedTs.isEstimate` flag), `reactions/pathway.ts` (`isNebJob`).
+
+### Amendment (2026-12-14) — ADR-032: the profile table applies the standard state (pointer)
+
+Decided in [ADR-032](adr-032-profile-table.md) §8 (F2, Anton 2026-12-14; accepted 2026-12-15).
+Fork A above stands for the Compare screen's barriers and ΣG. The profile table (`get_profile`) is the one place that
+applies a standard-state correction — `Δn · RT ln V_m` (1 atm → 1 M) and `Δn_solv · RT ln [S]` — only as the caller
+declared the points' composition, and term by term next to ORCA's 1 atm value.

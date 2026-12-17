@@ -17699,3 +17699,447 @@ in the ADR changed (B-Rust found no design issue). `tauri dev` not run; the real
   the SI run when the running activity is the dialog's re-parse; NFD Cyrillic in `slugify` (A1). Observation for a later
   UI pass: the export entry (⭳ in the group row) is hover-only and was not found at first.
 - Next in wave 2: B11 (profile table — new ADR, a prober for ORCA G / qRRHO, chemistry gate).
+
+## [2026-12-14] probe | B11 — ORCA 6.1.1 thermochemistry: pressure, qRRHO, keys, solvation
+- Probe for B11 (profile table), rule #10, water dimer `! HF-3c [Opt] Freq` on the laptop (E-core pin, 14 runs, ~3 min of ORCA
+  time in total, the first `Opt Freq` with `%pal 2` was 2.5 min, the rest 1-2 s serial). Page: `wiki/orca/thermochemistry.md`.
+- Settled: qRRHO **on by default** (ref 100.0 cm-1, cut-off 1.00 cm-1); `Pressure` is in **atm** (`%freq Pressure 2.0` raises
+  T·S_trans by RT ln 2 = 6.545e-4 Eh; the absolute T·S_trans is within 5e-8 Eh of Sackur–Tetrode at 1 atm and 1.2e-5 Eh from
+  the 1 bar value); `QuasiRRHO false` changes only S_vib (U_vib/ZPE/H identical; ΔG = -0.032 kcal/mol for the dimer);
+  `.property.txt` and `.hess` carry **no** qRRHO/ref/cut-off key (only the input and the `.out` header say); `Temp`/`T`,
+  `Pressure`/`P`, `QuasiRRHO`, `QRRHORefFreq`, `CutOffFreq` accepted, an unknown key is a hard error (rc 11); `CutOffFreq`
+  also removes modes from ZPE/U; `Temp a,b,c Pressure p,q` writes 6 `$THERMOCHEMISTRY_Energies` blocks, T outer P inner, so
+  the **last block = the last (T, P) pair** (`parse/property.rs:303-305` would store it); CPCM `elEnergy` = CPCM total, so G
+  includes it; ORCA's kB = 3.16689e-6 Eh/K (CODATA 3.16681e-6), RT = 0.5925, RT ln 24.46 = 1.894 reproduced (1 bar: 1.902).
+- UNDETERMINED: a molecule with modes < 100 cm-1, 16-value lists, a re-analysis from an existing `.hess`, SMD/DMF, linear / sn > 1.
+
+## [2026-12-14] decision | B11 — ADR-032 drafted (profile table); forks F1–F4 by Anton
+- Explorer map (`side-session-notes/…/b11-explorer-map.md`) + prober (`wiki/orca/thermochemistry.md`, the entry
+  above): ORCA 6.1.1's default G is quasi-RRHO (ref 100 cm⁻¹, cut-off 1 cm⁻¹), 298.15 K, **1 atm** (measured); nothing in
+  `.property.txt` records the variant or the pressure's unit; `%freq` keys change G; CPCM's `elEnergy` is the total.
+- Anton chose on the orchestrator's leans: **F1** a Rust core + MCP read `get_profile`, UI later; **F2** ADR-018 Fork A
+  amended — the profile applies 1 atm → 1 M and RT ln[S] explicitly, term by term, only as declared; Compare unchanged;
+  **F3** the caller declares each point's jobs and roles (solute/solvent), the app checks atom balance; **F4** linear
+  span (highest TS minus the deepest preceding intermediate), no cyclic ΔG_r.
+- Draft `wiki/architecture/adr-032-profile-table.md`: single level (each job's own G), refusals for mixed method
+  signature (Rust's strict one), any `%freq` thermochemistry key, T ≠ 298.15, unbalanced atoms; reproduction gate =
+  the research's K⁺ and free-anion profiles (spans +17.17 / +20.02). Found, not fixed: the TS signature can't tell
+  SMD(DMF) from SMD(THF); "ideal-gas RRHO" UI labels are wrong (qRRHO); multi-value `%freq Temp/Pressure` stores the last
+  block. Next: verifier DESIGN.
+
+## [2026-12-14] decision | B11 — ADR-032 DESIGN r1 FAIL → revision 1 (forks F5–F7 by Anton)
+- DESIGN round 1 **FAIL**: H1 — §2 refused only the seven probed `%freq` keys, so an untested key, isotopic masses,
+  σ > 1 or another ORCA version passed silently while the ADR called the basis a fact (fail-open, rule #9). MED: who
+  qualifies was only implied (non-converged / constrained / Freq-only members); the signature path and the block scanner
+  were unspecified; storage names wrong (`jobs.input_content`, `data_json.thermochemistry.temperature_k`,
+  `final_geometry.elements`, `results.imaginary_count`); no charge balance; ADR-018/027 had no pointer; equivalents
+  (2 DMF) inexpressible. Arithmetic and spans verified: 17.17 / 20.02 reproduce, DMF +3.41 reproduces.
+- Anton, on the orchestrator's leans: **F5** refuse any `%freq` block (a key is allowed only after a run shows it leaves
+  G unchanged; none today); **F6** optimised members only (converged, unconstrained Opt/OptTS+Freq; Freq-only returns
+  with the composite profile); **F7** a per-member `count` (1–4).
+- Revision 1: fail-closed qualification reusing the SI predicates; strict signature via `header_of_input` +
+  `of_level_text`; `%freq` detection on the same `ParsedHeader`; scale factor 1; plain atom lines; ORCA 6.1.0/6.1.1 from
+  the bounded `output.out` header; atom + charge balance (`locate_charge_mult`); one role per job, one solvent formula;
+  `GAS_CONSTANT_KCAL_MOL_K` reused, `V_m` pinned 24.4654; span ties at 0.01, per-TS δ, zero-invariance test; one read
+  transaction; pointer blocks in ADR-018 and ADR-027; `orca/thermochemistry.md` UNDETERMINED extended (other `%freq`
+  keys, isotopes, other versions) and its two uncited manual claims marked open. Next: DESIGN round 2 (a second FAIL
+  escalates to Anton).
+
+## [2026-12-14] decision | B11 — ADR-032 DESIGN r2 PASS WITH FINDINGS → revision 2 (forks F8–F9 by Anton)
+- Round 2: H1 partly closed (the `%freq` route fails closed; other routes stayed open), M1–M6 and L1–L8 closed.
+  New: MED-1 `has_geom_constraints` is a one-item denylist (`%geom OptimizeHydrogens` would pass); MED-2 the
+  thermochemistry can change without `%freq` (`! Mass2016`, manual `frequencies.md.txt:109-110`); MED-3 "plain atoms"
+  misses glued tags (`N(1)`, `H:`); LOW-1..11 (xyzfile already refused, `StoredView` needs the whole
+  `final_geometry`, `earlier_not_converged = None`, version regex + exact compare, lock vs file reads, tie tolerance,
+  one more stale "RRHO" place, sourceable manual claims, the 40 KB result cap, the Opt family, `kind` vs OptTS).
+  Arithmetic re-verified with `count`; the span is zero-invariant.
+- Anton: **F8** check each member's printed THERMOCHEMISTRY section in `output.out` (298.15 K, 1.00 atm, Quasi RRHO
+  True, cut-off 1.00, reference 100.0) by a bounded tail read, plus a block allowlist and no `Mass…` keyword; masses
+  stay UNDETERMINED. **F9** the whole `OPT_FAMILY` qualifies.
+- Revision 2 applies all of it: `geom_leaves_a_stationary_point` (fail-closed allowlist) and `OPT_FAMILY` / `FREQ_TYPE`
+  via `has_keyword`; `earlier_not_converged = Some(false)` required; block allowlist {pal, maxcore, scf, cpcm, geom};
+  element token through `z_of`; inline `* xyz` only; version by the first regex match, exact compare, 6.1.0 evidence
+  from the `xver` fixture; rows under one lock hold, files read after it is released; ties `|a−b| ≤ 0.005` for TDTS and
+  TDI; the 40,000-byte cap with clipped titles; `orca/thermochemistry.md` manual claims now cited from
+  `resources/manual/6.1/`. Awaiting Anton's acceptance.
+
+## [2026-12-15] decision | B11 — ADR-032 accepted (revision 2)
+- Anton accepted ADR-032 revision 2 (forks F1–F9; DESIGN r1 FAIL → r2 PASS WITH FINDINGS, all applied). Pointer blocks
+  in ADR-018 and ADR-027 now say accepted. Units: **Part A** the pure Rust core (`profile.rs`: qualification on
+  already-read rows and texts, balances, arithmetic, span) → **Part B** the MCP read `get_profile` (reads, lock scope,
+  file reads, registration, the reproduction gate on a DB copy). No schema change.
+
+## [2026-12-15] feat | B11 Part A — the profile core (ADR-032): fail-closed members, balances, standard-state terms, linear span
+- **What landed.** `src-tauri/src/profile.rs` (+ `profile/tests.rs`), the pure core of ADR-032. It does no database
+  work, reads no files and uses no MCP server types; its caller (`get_profile`) is Part B.
+  `compute_profile(&ProfileRequest, &HashMap<job_id, MemberFacts>) -> Result<Profile, ProfileError>`:
+  - checks the declaration (2–40 points, unique 1–80-char labels, 1–8 members, `count` 1..=4, a job at most once per
+    point and with one role everywhere, the zero, `[S]` required iff a solvent member and refused otherwise,
+    `0 < [S] ≤ 60`);
+  - qualifies each distinct job once against every condition of §2.1–2.6, each failure a `Refusal::Member` naming
+    every point that holds the job;
+  - checks the same strict method signature, one solvent Hill formula, and atom (`Σ count · elements`) and charge
+    (`Σ count · charge`) balance against the zero;
+  - gathers every refusal **before any number** is computed;
+  - computes `ΔG_1atm`, `Δn`, `Δn_solv`, `corr_1M = Δn·RT ln V_m`, `corr_solv = Δn_solv·RT ln [S]` and `ΔG`;
+  - computes the linear span (per-TS δ over the preceding `min` points only, ties at 0.005 kcal/mol for the TDTS and
+    the TDI, `None` with a reason).
+
+  The warnings (imaginary-mode totals, a `ts` point with no OptTS member) do not refuse. The output is serde-serialisable
+  with `BASIS_SENTENCE` and `SPAN_DEFINITION`. Module page: `modules/profile.md`.
+- **Why.** A profile number the researcher cites must be right or refused. Each slip of the hand-built profile
+  (`notes/results.md:1296-1325`) is now a refusal: a copied energy, a wrong Δn, a wrong charge state, a mixed level, or
+  a non-default thermochemistry.
+- **Reused, not copied.**
+  - `mcp::resolve`: `header_of_input`, `ident`, and `geom_leaves_a_stationary_point` (widened to `pub(crate)`,
+    `mcp-server.md` notes it).
+  - `MethodSignature::of_level_text`, `has_keyword`, `OPT_FAMILY`, `FREQ_TYPE`, `normalise_element`.
+  - `read_coordinate_block`, `locate_charge_mult`, `z_of`.
+  - `connection_test::parse_orca_version` (the `Program Version` regex; first match, exact compare).
+  - `hill_formula`, `HARTREE_TO_KCAL_MOL`, `GAS_CONSTANT_KCAL_MOL_K`.
+
+  New constants: `GAS_CONSTANT_J_MOL_K` = 8.314462618, pinned to the kcal one · 4184; `STANDARD_PRESSURE_PA` = 101,325
+  (1 atm, ORCA's measured unit); `V_m` = 24.4654 L/mol, pinned to 1e-4.
+- **Findings fixed in tests.**
+  - The header lexer never sees the app's `%maxcore N` as a block, because `header_of_input` sets it aside. On its own
+    the lexer reads it as a never-closing `%maxcore` block. `%pal … end` is a closed block `pal`.
+  - The printed-thermochemistry lines are pinned from the real 6.1.1 / 6.1.0 tails
+    `tests/fixtures/xver/opt_freq_water/v61{1,0}/mayer_tail.out` (identical to the probe's `r6_gas`, `orca/thermochemistry.md` §a).
+- **Arithmetic from the research** (G in Eh as printed in `results.md`, hand-built members). All published values are
+  reproduced with |Δ| ≤ 0.005:
+  - the K⁺ profile's ΔG (1 atm) and ΔG (1 M) columns, with span 17.172 (TDTS TS C–C·K⁺, TDI anion·K⁺);
+  - the free-anion ΔG (1 M) column, with span 20.019 (TDTS TS C–O/H, TDI anion) and TS C–C δ 12.94;
+  - a released DMF = 1.894 + 1.516 = +3.41, and K⁺(DMF)₂ → K⁺ + 2 DMF (`count` 2) = +6.82.
+
+  The span is the same for every choice of zero in both profiles.
+- **Negative controls.** 31 controls, each red at its tag. After each one `profile.rs` was restored byte-identical
+  (md5 `aadfbfea…`, the final file) and touched (`scratchpad/ctl-b11/run_controls.py`). Each entry gives the mutation, then the red
+  line.
+  - Member qualification:
+    - `ctl:status` (status check off): `left: []` vs `[Status(Some("completed"))]`.
+    - `ctl:converged`: "[ctl:converged] converged = None".
+    - `ctl:earlier_not_converged`: "… earlier_not_converged = None".
+    - `ctl:opt_family`: `left: []` vs `[NotOptimisation]`.
+    - `ctl:freq_type`: `left: []` vs `[NoFrequencies]`.
+    - `ctl:geom_stationary`: "… `%geom OptimizeHydrogens true end`".
+    - `ctl:freq_block`: `left: [BlockNotAllowed("freq")]` vs `[FreqBlock]`. The allowlist still refuses it, but not
+      as itself.
+    - `ctl:block_allowlist`: "… `%method Functional wB97X end`".
+    - `ctl:mass_keyword`: Mass2016 on every member, so only the mass check can refuse.
+    - `ctl:scale_factor` (0.97).
+    - `ctl:temperature` (310 K).
+    - `ctl:plain_atom`: "… `N(1)`", `left: []` vs `[AtomToken { atom: 3 }]`.
+    - `ctl:version_exact`: `left: []` vs `[UnmeasuredVersion("6.1.10")]`.
+    - `ctl:version_missing`: `left: []` vs `[NoVersion]`.
+    - `ctl:printed_thermo` (the tail check's result dropped): "… Pressure 2.00 atm", `left: []`.
+    - `ctl:last_section` (`rposition` → `position`): "a later 320 K section must decide", `left: Ok(())`.
+    - `ctl:reference_frequency`: `left: Ok(())` vs `ReferenceFrequency { found: ["50.0 cm-1"] }`.
+    - `ctl:charge_readable` (the charge refusal off): "the refusal names the charge: [Header(…)]". `header_of_input`
+      still refuses, so the refusal no longer names the charge.
+  - Cross-member checks:
+    - `ctl:same_method`: "ωB97X-3c vs r2SCAN-3c: Ok(Profile { … })".
+    - `ctl:atom_balance`: `left: []` vs `[AtomBalance { … C −4, H −10, O −1 }]`.
+    - `ctl:charge_balance`: `left: []` vs `[ChargeBalance { charge: -1, zero_charge: 0 }]`.
+    - `ctl:solvent_formula`: `left: []` vs `[SolventFormulas { C3H7NO, C2H6OS }]`.
+  - Declaration checks:
+    - `ctl:concentration_unused`.
+    - `ctl:one_role`.
+    - `ctl:job_twice`.
+  - Span:
+    - `ctl:span_no_preceding_min` (any preceding point counted): "`t1` is preceded by no min: … Some(-25.0)".
+    - `ctl:span_tie` (tolerance 0): "TDTS ties `left: []` vs `["t2"]`".
+    - `ctl:zero_invariance` (the δ floor seeded at the zero's 0): "zero `enolate·K+·MeOH + t-BuOH`: span 24.1109 … vs
+      17.1721".
+  - Constants and terms:
+    - `ctl:vm_pin` (1 bar): "V_m = 24.789570295567003 L/mol, not 24.4654".
+    - `ctl:dn_term` (`corr_1M` zeroed): "ΔG(1 M) of `enolate·K+ + MeOH + t-BuOH`: -10.7977 vs published -8.9".
+    - `ctl:solv_term` (`corr_solv` zeroed): "RT ln [S]: 0".
+- **Counts:**
+  - cargo lib `2011 passed; 0 failed; 41 ignored`: +43 over B12's 1968, all of them in `profile::tests`.
+  - `mcp_relay_bin` 7 passed.
+  - `cargo check --all-targets` is warning-clean except the vendored `tao`.
+  - No existing test changed.
+  - `job_delete_pin_tests` first failed because `#[cfg(test)] mod tests;` was not the last item of `profile.rs`
+    (its scanner cuts there). The declaration moved to the end, and the 31 controls were re-run on the final file.
+- **Next:** verifier CODE on Part A, then Anton's greenlight, then Part B: `mcp/tools/profile.rs` (the row reads under
+  one lock hold, the bounded head and tail read after the lock is released, rendering, the 40,000-byte cap, titles
+  clipped to 60 bytes), registration and parity counts (22 → 23 tools, 16 → 17 read tools), and the reproduction
+  gate on a copy of the database.
+
+## [2026-12-15] decision | B11 — Part A verified (PASS WITH FINDINGS); linear line admitted (Anton, option (b)); Part B greenlit
+
+Verifier CODE on tree `cea60ef`: lib 2011 passed / 0 failed / 41 ignored, `mcp_relay_bin` 7; 11 controls re-run red;
+spans 17.172 / 20.0195 and the released DMF +3.4104 recomputed by hand from the `results.md` G values; a fail-open
+probe sweep (`%Freq`, `% freq`, nested `%freq`, NBSP, glued `!Mass2016`, unclosed `%pal`, `$new_job`, …) all refused;
+239 real 6.1.1 outputs: no converged Opt/OptTS+Freq job refused. Findings, all failing safe:
+- **MED-1** — the solvent term is not pinned against `dn·RT ln[S]` or a zero holding solvent (both mutations pass all
+  43 tests) → two controls in Part B.
+- **MED-2** — a monatomic species prints `The molecule is recognized as being linear` inside the THERMOCHEMISTRY header
+  block (free K⁺ `b432ad63`), refused as `HeaderShape`. **Anton: option (b)** — admit exactly that line as a known
+  non-key line; measured and recorded in `orca/thermochemistry.md` ("A monatomic species prints an extra header line").
+  Linear polyatomics stay UNDETERMINED there.
+- **LOW-1** — tie the checked section's `Final Gibbs free energy` to the stored `free_energy_g_eh` (rule #9) → Part B.
+- **LOW-2** — the input element sequence vs `final_geometry.elements` (precedent `resolve::check_elements`) → Part B.
+- **LOW-3** — `MixedMethod` wording when the first member is the odd one — carried as a known LOW.
+Part B starts with MED-1, MED-2 (b), LOW-1, LOW-2, then the `get_profile` MCP read tool.
+
+## [2026-12-15] feat | B11 Part B — get_profile (MCP read tool 23); Part A findings (solvent-term controls, linear line, G tie, element sequence)
+- **What landed (B1, the Part A verifier's findings, in `profile.rs`).**
+  - **MED-1** — the solvent term is pinned by two tests: K⁺·DMF·MeOH → K⁺ + DMF (solvent) + MeOH (solute)
+    gives Δn = 2, Δn_solv = 1, so `2·RT ln V_m + 1·RT ln [S]` on a non-zero ΔG(1 atm); the same pair with the zero
+    on the released side gives the negated terms (Δn_solv = 0 − 1: the zero's solvent counts).
+  - **MED-2 (Anton, option (b))** — `check_printed_thermochemistry` admits exactly the line `The molecule is
+    recognized as being linear` (whitespace-normalised, at most once) inside the header block, as ORCA 6.1.1 prints
+    it for the free K⁺ `b432ad63` (`orca/thermochemistry.md`). A second copy is `DuplicateKey`, another `key ...
+    value` line in its place is `UnknownKey`, another prose line `HeaderShape`. A one-off probe (not kept) ran the
+    check on the real K⁺ `output.out` tail (the research's `export_test` copy, read only): `Ok(-28.14981153)`.
+  - **LOW-1 (rule #9)** — the checked section's `Final Gibbs free energy ... <G> Eh` is parsed (exactly a finite
+    number and `Eh`, else `FinalGibbsUnreadable`) and returned; `assess` ties it to `free_energy_g_eh` within
+    `PRINTED_G_TOL_EH` = 1e-8 Eh (8 printed decimals → rounding ≤ 5e-9), a mismatch being `PrintedGibbsMismatch {
+    printed, stored }`. The core tests' tails now print each member's own G (`printing_g`).
+  - **LOW-2 (rule #9)** — the input coordinate block's element sequence (normalised, in order) equals the stored
+    `final_geometry.elements`; `ElementSequence { index, input_atoms, stored_atoms }` names the first differing index.
+    `resolve::check_elements` takes a `Job` and `SourceAtom`s, so its comparison is cited, not reused.
+  - **LOW-3** (`MixedMethod` wording when the first member is the odd one) — carried, unchanged.
+  - `validate` is `pub(crate)` (the tool runs it before any read). No ADR change came out of B1.
+- **What landed (B2, the tool).** `mcp/tools/profile.rs` (+ `profile_tests.rs`), registered in `read_tools.rs`
+  (`ProfileArgs`: a schema'd, `deny_unknown_fields` mirror of `ProfileRequest`; description 669 bytes, under 700).
+  `get_profile_with(db, &request, before_read)`: `check_echo_bounds` (a job id over 200 bytes, a label or zero over
+  80 characters refused by position, unquoted) and `validate`, then the member rows in **one** statement under
+  **one** hold of `DbState` (`member_rows_conn`: `jobs LEFT JOIN results`, `data_json` through `json_extract`
+  guarded by `json_valid`), the guard dropped, then each `output.out` head (≤ 64 KB, `File::take`) and tail
+  (≤ 256 KB, `local_backend::read_tail`), an unreadable file `None`; the core; `render`; `within_cap`. The answer is
+  a text table (kcal/mol, 2 decimals) and the structured profile at full precision, each distinct job listed once
+  (title cut to 60 serialised bytes) and referenced by `job_index` from the points. A refusal is one tool error
+  with the count first, cut to 600 bytes. `TOOL_KINDS` 22 → 23, `READ_TOOL_COUNT` 16 → 17 (the read slots first);
+  `lib.rs` drops the `#[allow(dead_code)]` on `mod profile`.
+- **Key paths** (confirmed against `results::ParsedResults`, no serde rename): `$.final_geometry.elements`,
+  `$.converged`, `$.earlier_not_converged`, `$.frequencies.scale_factor`, `$.thermochemistry.temperature_k`; plus
+  `results.free_energy_g_eh`, `results.imaginary_count`, `jobs.title/status/input_content/job_dir`.
+- **Finding (size, for the orchestrator).** ADR-032 §4's "the limits of §1 are sized against [the cap] in a test
+  (40 points × 8 members, worst-case row)" does not hold: measured, 40 points × 3 members with 42 distinct jobs,
+  140-byte titles (clipped), 80-character ASCII labels and every warning = **37,851 bytes** (served); the same with
+  80-character labels of 4-byte characters = **66,726** and 40 × 8 distinct jobs with those labels = **133,891**
+  (both refused with the size, never cut). Labels are quoted by the point, the table and the span; every distinct
+  job costs ~190 bytes. The tests pin what fits and what is refused; whether to tighten §1 is Anton's.
+- **Negative controls** (each mutation applied, the named test red at its tag, the file restored byte-identical by
+  md5 and touched; `scratchpad/ctl-b11b/run_controls.py`, `run_b2.py`):
+  - `ctl:solv_dn` (`corr_solv = dn·RT ln [S]`): "one released solvent molecule, one RT ln [S]: 3.032… vs 1.516…".
+  - `ctl:solv_zero` (`dn_solv = n_solv`, the zero's solvent ignored): `left: (-2, 0)` vs `(-2, -1)`.
+  - `ctl:linear_line` (the admission dropped): `left: Err(HeaderShape("The molecule is recognized as being
+    linear"))` vs `Ok(-76.41517088)`.
+  - `ctl:g_tie` (the comparison skipped): `left: []` vs `[PrintedGibbsMismatch { printed: -166.34466613, stored:
+    -166.34456613047413 }]`.
+  - `ctl:g_unreadable` (`[number, ..]` for `[number, "Eh"]`): `left: Ok(-76.41517088)` vs
+    `Err(FinalGibbsUnreadable(… kcal/mol))`.
+  - `ctl:element_sequence` (the check off): `left: []` vs `[ElementSequence { index: 0, input_atoms: 24,
+    stored_atoms: 24 }]`.
+  - `ctl:profile_lock_free` (`drop(conn)` removed): "DbState was held while output.out was read: [false, false,
+    false]".
+  - `ctl:profile_tail_none` (`Some(read_tail(..).unwrap_or_default())`): "a missing file is None, not \"\"".
+  - `ctl:profile_writes_nothing` (an `UPDATE jobs SET title = title || ' '` under the hold): "rows or data_version
+    changed"; with a no-op `SET title = title` (SQLite leaves `data_version` alone, measured) it is red at "the
+    tool's connection wrote" (`total_changes`).
+  - `ctl:profile_cap` (`within_cap` dropped): "over the cap is refused with the size: Ok(40)".
+  - `ctl:profile_title_clip` (titles not clipped): "every 140-byte title is clipped to 60 serialised bytes".
+  - `ctl:profile_echo` (`check_echo_bounds` dropped): "job id: 537 bytes quoted".
+  - `ctl:profile_head_cap` (`take` dropped): `left == right` failed at "the head is the first 65536 bytes".
+  - `ctl:registered` (the tool renamed `get_profile_x`) and the parity test (`TOOL_KINDS` row renamed): red at
+    `[ctl:registered]` and "PARITY: the table diverges from the service's tool list".
+  - Part A's 31 controls re-run on the final `profile.rs` (md5 `6e68ee9a…`): all red at their tags (37 of 37 with B1's
+    six).
+- **Counts:** after B1: lib `2016 passed; 0 failed; 41 ignored` (+5 in `profile::tests`), `mcp_relay_bin` 7. Final:
+  lib `2030 passed; 0 failed; 41 ignored` (+14 in `mcp::tools::profile_tests`; the end-to-end read-tool tests now
+  include `get_profile` in their lists, small world, largest results, schema and refusal-echo cases),
+  `mcp_relay_bin` 7; `cargo check --all-targets` warning-clean but the vendored `tao`. Changed existing tests: the
+  core tests' tails print each member's G, three `Ok(())` asserts became `Ok(-76.41517088)` (the returned G), and the
+  read/parity lists count 23 / 17.
+- **Reproduction gate (Anton, a DB copy):** each member needs `jobs.job_dir` (its `output.out` read), `status =
+  parsed`, a results row with `free_energy_g_eh` and `imaginary_count`, and `data_json` carrying `converged = true`
+  and `earlier_not_converged = false`; a row parsed before parser v7 has no `earlier_not_converged` and is refused
+  until re-parsed. Research jobs with a `%freq` block, another block, or an unreadable charge are refused by design.
+- **Next:** verifier CODE on Parts A + B; the size finding to Anton; the reproduction gate on a DB copy.
+
+## [2026-12-15] decision | B11 — ADR-032 Part B amendment: size refusal (A) and the structured refusal list (Anton)
+
+Part B's implementer measured that ADR-032 §4's worst case does not fit the 40,000-byte cap (40 × 8, 320 jobs =
+133,891 bytes; 4-byte labels at 40 × 3 = 66,726) and that one refusal cut to 600 bytes shows only 2–3 of the core's
+refusals. Anton chose, on the orchestrator's leans: **(A)** keep the §1 limits and refuse an over-cap answer whole with
+its size; and **a structured refusal list** (`isError: true`; `refused`, `count`, `refusals[]`; echoes bounded; cut only
+at an entry boundary with `truncated: true` over the cap). Recorded as the ADR's "Amendment (2026-12-15) — Part B"
+block, §4 pointing at it. Next: verifier DESIGN on the amendment, then the implementer changes the refusal rendering,
+then verifier CODE on all of Part B.
+
+## [2026-12-15] decision | B11 — Part B amendment DESIGN r1 FAIL → revision 1 (a refused profile is an ordinary result; Anton)
+
+Verifier DESIGN on the amendment: **FAIL**. HIGH-1: every MCP error text is cut to 600 bytes three times
+(`ToolError::refused`, `error_text`, `bound_errors` — the echo guard for all tools), so an `isError` list would be cut
+and exempting it reopens an unbounded rmcp echo; the client's handling of a long error result is unmeasured (MED-3).
+HIGH-2: one refusal entry was unbounded (`ReferenceFrequency` found lines, `SolventFormulas` over 320 jobs,
+`MixedMethod` signatures). MED: id/label echo in serialised bytes, the entry shape, named controls, propagation;
+LOWs on wording. **Anton chose:** a refused profile is an **ordinary result** (`refused`, `profile: null`,
+`refusal_count`, `refusals[]`, `refusals_truncated`) through the table's measured path (49,000 characters inline,
+`mcp-transport-probe.md` §3), as `create_job`'s `disposition: refused` does — tool errors unchanged. Revision 1 of the
+amendment: entries `{point_indices, job_ids ≤ 8 via echo, job_id_count, problem clipped to 600}` (≤ ≈ 2.4 KB, so the
+first always fits), cut at an entry boundary under the cap, controls (a)–(g), propagation list, LOW fixes. Next:
+DESIGN round 2 (a second FAIL escalates to Anton).
+
+## [2026-12-15] decision | B11 — Part B amendment DESIGN r2 FAIL → escalated to Anton (two FAILs in a row)
+
+Verifier DESIGN round 2 on revision 1 (ADR sha256 `1259f748…`): **FAIL** (1 HIGH, 3 MED, 6 LOW). The design holds —
+round 1's HIGH-1, MED-2, MED-3 and LOW-1..6 are resolved; a refused profile as an ordinary result is consistent with
+ADR-027 item 7 and the M2 caps; the per-entry bound ≈ 2,397 B holds for core refusals. New: **HIGH-1** — the
+`problem` text is the `Refusal` Display, which puts the point labels first and the reason last, so the 600-byte clip can
+cut the reason away within the §1 limits (a spectator in 40 points with 80-character labels; ~33 research-style labels)
+→ `problem` must be the reason only, identity in the arrays. **MED-1** — request problems carry labels, not indices,
+and the schema's 40 is advisory, so a `DuplicateLabel` entry is unbounded → `InputProblem` carries the point's index.
+**MED-2** — propagation misses `profile.md` :211-219 and `mcp-server.md` :83. **MED-3** — control (f) does not bite
+on a control-character id (it becomes `JobId` without the id) → use a 200-byte `"` id via `UnknownJob`. LOWs: the §4
+pointer's "whole", code-doc/index/status propagation, the success-shape wording, control (g)'s swap of the existing
+test, control (d) maximality + a named per-entry bound constant, `check_echo_bounds` vs `validate` ordering. Per
+CLAUDE.md, the second FAIL goes to Anton; no third automatic round.
+
+## [2026-12-15] decision | B11 — Anton: revision 2 of the Part B amendment and a third DESIGN round
+
+Anton authorised revision 2 and one more DESIGN round. Revision 2: `problem` is the reason alone (identity only in
+`point_indices` / `job_ids`); `InputProblem` carries the point's 0-based index (≤ 2 indices per request entry);
+`check_echo_bounds` runs first and, if it finds anything, its entries are the whole request list; a named
+`REFUSAL_ENTRY_MAX_BYTES` = 2,400 and a maximal entry-boundary cut; the success shape stated (profile view +
+`refused: null`); controls (a)–(i) incl. the two new ones (Display-built `problem`; label mapped back to indices);
+the propagation list completed (`profile.md`, `mcp-server.md` file row, `tools/mod.rs` docs, `GET_PROFILE`, ADR-027 §7,
+the Status line and the index).
+
+## [2026-12-15] decision | B11 — Part B amendment DESIGN r3 PASS WITH FINDINGS → findings folded in
+
+Verifier DESIGN round 3 on revision 2 (sha256 `60ca3021…`): **PASS WITH FINDINGS**, every round-2 finding resolved,
+`REFUSAL_ENTRY_MAX_BYTES` = 2,400 confirmed a true bound (worst entry 2,398 B), controls (a)–(i) bite. Folded in:
+MED-1 — the request-side "reason alone" (no label, zero or id; `JobId` drops `ident`'s id-quoting message) gets control
+(j); LOW-1 core-refusal labels map to their single index; LOW-2 array order (`[point, zero]`, `[point, reference
+point]`, `[job, reference job]`); LOW-3 member index / zero named in `problem`; LOW-4 the cut measured on the served
+envelope (≤ the cap); LOW-5 each `MixedMethod` signature clipped to 280 bytes; LOW-6 propagation adds the `get_profile`
+Order bullet and the `check_echo_bounds` doc; LOW-7 (for CODE) the Status line and the index name the amendment now.
+Awaiting Anton's acceptance; then the implementer reworks the refusal rendering.
+
+## [2026-12-15] decision | B11 — ADR-032 Part B amendment accepted (Anton)
+
+Anton accepted the amendment (revision 2 + round-3 findings). Next: the implementer reworks `get_profile`'s refusal
+rendering and request problems to the amendment (controls (a)–(j)), then verifier CODE on all of Part B.
+
+## [2026-12-15] feat | B11 Part B round 2 — refusals as a bounded result list, request problems by index (ADR-032 Part B amendment)
+
+`get_profile` now serves a refusal as an ordinary **successful** result instead of one tool error cut to 600 bytes,
+which showed only two or three of the core's refusals (the accepted Part B amendment, item 2; item 1's `TooLarge`
+was already in place and is now pinned on `get_profile_with` itself).
+
+- **Core (`profile.rs`).** `InputProblem` names the point where it was found by its 0-based index (`DuplicateLabel
+  { index, first }`, `MemberCount`/`Count`/`JobTwiceInPoint`/`JobTwoRoles { index, … }`, `JobId { index, member }`,
+  `UnknownZero` with no payload); its Display is the reason alone (no label, zero or id); `JobId` no longer carries
+  `ident`'s message, which quotes the id. `point_indices()` (≤ 2) and `job_id()` expose the identity. `Refusal` gains
+  `point_labels()` (`[point, reference point]`, `[point, zero]`, a member's every point), `job_ids()` and `reason()`
+  (`MixedMethod` signatures each cut to `SIGNATURE_MAX_BYTES` = 280); its Display (labels first) stays for the core's
+  own error text.
+- **Rendering (`mcp/tools/profile.rs`).** `get_profile_with -> ProfileAnswer` (`Served(ProfileView)` with `refused:
+  null`, or `Refused(RefusedView)`: `{refused: "request" | "profile", profile: null, refusal_count, refusals,
+  refusals_truncated}`). `RefusalEntry { point_indices, job_ids (≤ 8, echo), job_id_count, problem (clip 600) }`.
+  `check_echo_bounds` reports every over-long id/label/zero by position and, if any, is the whole request list
+  (`validate` does not run). `refusal_of` maps a core refusal's labels to their single index (an unmapped label is an
+  `Internal` app error, never a dropped index). `refused_view` takes entries greedily while the next keeps the served
+  envelope — with its final `refusals_truncated` and `refusal_count` — ≤ 40,000 bytes: an entry-boundary, maximal
+  cut; `within_cap`/`served_text` stay the post-condition. `REFUSAL_ENTRY_MAX_BYTES` = 2,400 (measured worst entry
+  2,395 bytes). Tool errors are unchanged (`ToolError`, `error_text`, `bound_errors` untouched).
+- **`GET_PROFILE`** says how a refusal arrives (698 bytes, ≤ 700).
+
+**Negative controls** (each broken, red at its tag, restored byte-identical and touched):
+(a) `ctl:core_cap` — `within_cap` dropped from `get_profile_with` → the seeded 40 × 8 worst case is `Ok` → red in
+`the_limits_at_their_worst_are_over_the_cap` (and `ctl:profile_cap` in the 4-byte-label case).
+(b) `ctl:render_drops_points` — a render that drops the last point until the answer fits: dropping to the cap →
+both worst cases' `TooLarge` assertions red (the 37,866-byte research case already fits, nothing to drop); dropping
+to cap − 5,000 → additionally the research case's 40-point assertion red (35 points).
+(c) `ctl:refusal_list_whole` — the list cut against 600 bytes → `a_refused_profile_is_a_result_listing_every_refusal`
+(call_tool, 10 refusals) red (577 bytes); the list served as a tool error → red at "a refusal is a result".
+(d) `ctl:refusal_cut` — a fixed count (40) → "not maximal" red; the flag left false → red; the next entry cut
+mid-way to fill → "whole entries" red (`the_refusal_list_is_cut_whole_and_maximally_at_the_cap`: 62 of 300 entries,
+39,261 bytes served, 40,068 with the next; a list landing exactly on the cap with `false` is served whole, and one
+more entry flips the flag and leaves only that one out).
+(e) `ctl:refusal_entry_bound` — the `problem` clip removed → a 1,000-line `ReferenceFrequency` entry of 25,354 bytes,
+red; the 8-id cap removed → the 320-job `SolventFormulas` entry no longer fits the list, red. Plus
+`ctl:signature_clip` — `MixedMethod` signatures not cut to 280 → the reference's signature lost to the 600 cut, red.
+(f) `ctl:refusal_echo` — `echo` removed from `job_ids` → a 200-byte `"` id takes 400 serialised bytes, red.
+(g) `ctl:error_quotes_input` — `get_profile`'s case is now an unknown 10,000-byte argument field (a tool error ≤ 600,
+≤ 200 echoed); the old over-long-`job_id` case moved to `an_over_long_profile_job_id_is_a_request_refusal_quoting_nothing`
+(a `refused: "request"` result, longest run of the input 0). Break: `get_profile`'s argument error routed through the
+refusal shape in `call_tool` → red at "refused, not served" (the tag added to that assertion's message).
+(h) `ctl:reason_alone` — `problem` built from the `Refusal` Display → the spectator of 40 points × 80-character labels
+loses its `NotConverged` text, red.
+(i) `ctl:label_not_mapped_back` — `DuplicateLabel` mapped to every point with the label → an entry of 1,000 indices, red.
+(j) `ctl:request_reason_alone` — `JobId` carrying `ident`'s message → the entry quotes 200 U+0001, red.
+Re-run on touched code: `ctl:profile_echo` (now: every over-long field; break = only the first → red),
+`ctl:profile_tail_none`, and Part A's `ctl:one_role`, `ctl:job_twice` (`validate` changed) — each red, restored.
+
+Tests: `cargo test` — lib 2039 passed, 0 failed, 41 ignored (2030 before this round + 9 new); main 0; `mcp_relay_bin` 7 passed; doc-tests 0; `cargo check --all-targets` warning-clean (vendored `tao` aside). Propagated:
+`mcp-server.md` (the `get_profile` Order/answer/Size/Refusals bullets, the caps row, the `tools/profile.rs` row, the
+600-byte sentence's exception), `profile.md` (request problems, `Refusal` identity/reason, the tool paragraph),
+`tools/mod.rs` and `tools/profile.rs` module docs, `GET_PROFILE`, ADR-027 §7's row. Next: verifier CODE on all of
+B11 Part B; then the reproduction gate on a copy of the database.
+
+## [2026-12-15] decision | B11 — Part A + B verified (CODE PASS WITH FINDINGS, tree `afac108`)
+
+Verifier CODE on the whole B11 patch (HEAD `f679cf9` + `b11-b.patch` → tree `afac108`, re-confirmed after every
+restore): lib 2039 passed / 0 failed / 41 ignored, `mcp_relay_bin` 7, `cargo check` clean (vendored `tao` aside); 19
+controls re-run red (amendment (a), (c)–(h), (j); B1 `g_tie`, `linear_line`, `solv_dn`, `solv_zero`,
+`element_sequence`; B2 `profile_lock_free`, `profile_tail_none`, `profile_writes_nothing`); `ToolError` /
+`error_text` / `bound_errors` unchanged against HEAD; no Part A fail-closed path loosened; every declared deviation
+accepted. No HIGH/MED. LOWs: (1) `InputProblem::job_id` doc and the "invalid ids give `job_ids: []`" claim — true for
+`JobId`, but `Count` / `JobTwiceInPoint` / `JobTwoRoles` echo a non-id id (bounded by `echo`); (2) the linear line is
+admitted anywhere in the header block and for any member, not only a single atom in its measured position (settings
+still checked on their own lines; linear polyatomics UNDETERMINED); (3) stale counts at `reads.rs:56` and
+`tauri-core.md:41-42` (the latter stale before this unit); (4) `MemberProblem::Status` prints an `Option`'s Debug.
+Next: the reproduction gate on a DB copy (needs a harness over a copy — the app has no data-dir override).
+
+## [2026-12-15] decision | B11 — the linear line only for a single-atom member (Anton); LOW round + gate harness
+
+Anton narrowed option (b) on the CODE verifier's LOW-2: `The molecule is recognized as being linear` is admitted only
+for a member whose final geometry has one atom — the measured case (`orca/thermochemistry.md`); a polyatomic member
+printing it is refused (linear polyatomics stay UNDETERMINED). One small round follows: LOW-1 (the `job_id` doc /
+claim), LOW-2 (this narrowing, with a control), LOW-3 (`reads.rs:56`, `tauri-core.md:41-42` counts), LOW-4 (the
+`Status` text), and an `#[ignore]` harness running `get_profile` over a scratch DB copy for the reproduction gate
+(the app has no data-dir override); then a light verifier CODE round.
+
+## [2026-12-15] session | B11 — paused by Anton before the reproduction gate
+
+State at the pause: ADR-032 + its Part B amendment accepted; Part A + B verified at tree `afac108` (uncommitted);
+round 3 (single-atom linear line, LOW-1/3/4, the `#[ignore]` DB-copy harness) handed to the implementer. Gate prepared
+outside the repo: `~/orcastudio-gate-b11/` — the DB copy (SQLite backup API, live DB opened read-only, integrity ok,
+706 jobs) and two requests (`request-kplus.json`, `request-free-anion.json`; all 17 members parsed v7, converged,
+`earlier_not_converged` false). Next: verify round 3 (new tree hash), run the harness on the copy, Anton's chemistry
+gate (spans 17.17 / 20.02), commit with tree binding, the milestone and the ROADMAP B11 tick.
+
+## [2026-12-17] feat | B11 Part B round 3 — linear line only for a single atom; LOW fixes; the reproduction-gate harness
+
+The CODE verifier's four LOWs on B11 and the gate harness (resumed after the laptop stopped the first run mid-test).
+**LOW-2 (Anton's narrowing):** `check_printed_thermochemistry(tail, atoms)` takes the member's stored final-geometry
+atom count (`assess` passes `a.elements.as_ref().map(Vec::len)`; it stays pure) and admits `The molecule is recognized as
+being linear` only when it is `Some(1)`, so it fails closed: a polyatomic member or an unread geometry printing it is
+refused by name, `PrintedThermoProblem::LinearLineNotSingleAtom { atoms }` ("… for a member of 3 atoms; that line is
+admitted only for a single atom"); linear polyatomics stay UNDETERMINED. **LOW-1:** the `InputProblem::job_id` doc and
+`profile.md` now say what is true — `JobId` and over-long ids (`check_echo_bounds`, first, by position) carry no id;
+`Count`, `JobTwiceInPoint`, `JobTwoRoles` echo the caller's id through `echo` (≤ 200 bytes); no behaviour change.
+**LOW-3:** `reads.rs`'s W1-M comment no longer states a stale total (the ADR-032 line keeps "seventeen reads,
+twenty-three tools"); `tauri-core.md` names twenty-three tools, seventeen reads, six writes. **LOW-4:**
+`MemberProblem::Status` prints "status completed, not \`parsed\`" (absent → "status unknown"), not an `Option`'s Debug.
+**Harness:** `#[ignore]` `reproduction_gate_get_profile_on_a_db_copy` (`mcp/tools/profile_tests.rs`), env
+`ORCASTUDIO_PROFILE_DB_COPY` + `ORCASTUDIO_PROFILE_REQUEST`; refuses when either is unset, when the path lies under
+the live data directory (`dirs::data_dir()/orcastudio`, `~/.local/share/orcastudio`) — lexically before any filesystem
+access, then on the canonical path — or when it is not a file named `orcastudio.db`; opens it as `lib.rs` does
+(`db::init_db`, `DbState`), calls `get_profile_with`, prints the answer as JSON; asserts no chemistry. Run command in
+`modules/profile.md`.
+
+Controls (each red at its tag, restored byte-identical + touched): `ctl:linear_single_atom` — the atom-count condition
+dropped → water admitted → red (`… water`); a second variant, `assess` passing `Some(1)` → red (`… a water member
+printing the linear line is refused`); `ctl:gate_live_path` — `live_db_refusal`'s `starts_with` dropped → red.
+`ctl:linear_line` passes. Harness evidence: unset env → refusal; a path under a scratch `XDG_DATA_HOME`'s
+`orcastudio/` → refused at the lexical guard with **zero** file syscalls naming the path (`strace -e trace=%file`);
+a fresh scratch DB with two unknown jobs → the refusal list printed. Tests: `cargo test` — lib 2041 passed, 0 failed,
+42 ignored (2039 / 41 before: +2 tests, +1 ignored harness), `mcp_relay_bin` 7; `cargo check --all-targets` clean
+(vendored `tao` aside). Next: a light verifier CODE round; then the orchestrator runs the harness on
+`~/orcastudio-gate-b11/` for Anton's chemistry gate.

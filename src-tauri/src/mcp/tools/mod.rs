@@ -21,6 +21,7 @@
 //! | `get_mode` | [`mode::mode_job_conn`], [`mode::hess_masses`], [`mode::get_mode_of`] | `read_job_results`, `HessFile::masses_for`, [`superpose`] |
 //! | `list_molecules` | [`molecules::list_molecules`] | the `molecules` table, `XyzFile` (atom count, Hill formula) |
 //! | `get_goat_ensemble` | [`goat::goat_job_conn`], [`goat::goat_ensemble_at`] | `read_ensemble_text`, `XyzFile::frame_comments`, the streamed `output.out` |
+//! | `get_profile` | [`profile::get_profile_with`] (ADR-032) | one statement of member rows under one hold, the bounded head and `read_tail` after it, `crate::profile::compute_profile`; a refusal served as a result ([`profile::refused_view`]) |
 //!
 //! The changed rows (W1-M): `get_results` lists [`mode::imaginary_mode_indices`]; `list_groups` filters by
 //! name; `read_output`'s search window starts at its offset; `create_job.target` and
@@ -47,7 +48,10 @@
 //! [`clip`]) counts the bytes of the **serialised** text, JSON escapes included.
 //!
 //! **Refusal text** echoes caller input cut to [`ECHO_MAX_BYTES`] ([`echo`]), and every refusal
-//! message is cut to [`REFUSAL_MAX_BYTES`] ([`ToolError::refused`]).
+//! message is cut to [`REFUSAL_MAX_BYTES`] ([`ToolError::refused`]). One exception is not a refusal
+//! message: a refused `get_profile` is a successful **result** carrying the refusal list (ADR-032 Part
+//! B amendment; [`profile::refusal_of`]) — each entry's ids through [`echo`], its `problem` cut by
+//! [`clip`] to [`REFUSAL_MAX_BYTES`], the list cut at an entry boundary under [`RESULT_CAP_BYTES`].
 
 use serde::Serialize;
 use thiserror::Error;
@@ -65,6 +69,7 @@ pub mod memory;
 pub mod mode;
 pub mod molecules;
 pub mod output;
+pub mod profile;
 pub mod results;
 pub mod superpose;
 pub mod targets;
@@ -95,6 +100,8 @@ pub(crate) mod mode_tests;
 mod molecules_tests;
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+pub(crate) mod profile_tests;
 #[cfg(test)]
 mod results_tests;
 #[cfg(test)]

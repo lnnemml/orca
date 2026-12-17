@@ -1,4 +1,4 @@
-//! The fourteen read tools end to end (ADR-027 M2b Part B; the W1-M amendment's four): registered in the `rmcp` service, served on
+//! The fifteen read tools end to end (ADR-027 M2b Part B; the W1-M amendment's four; ADR-032's `get_profile`): registered in the `rmcp` service, served on
 //! `tauri::async_runtime` over the real socket, and read by a raw NDJSON client, so every assertion
 //! is on what the model would receive. The database is a scratch one seeded with the Part A
 //! fixtures (`tools::test_support`); the service reaches it through a recording `DbSource`.
@@ -27,6 +27,7 @@ use crate::mcp::tools::test_support::{
 };
 use crate::mcp::tools::compare_tests::six_hundred_atoms;
 use crate::mcp::tools::goat_tests::{dir as goat_dir, read as goat_read, synthetic as goat_synthetic};
+use crate::mcp::tools::profile_tests::{pair_args, research_shape_at_the_limits, seed_pair};
 use crate::mcp::tools::test_support::id36;
 use crate::mcp::tools::mode_tests::{saddle_frequencies, saddle_geometry, SADDLE_HESS};
 use crate::mcp::tools::{ToolError, ECHO_MAX_BYTES, REFUSAL_MAX_BYTES, RESULT_CAP_BYTES};
@@ -36,9 +37,9 @@ const SOON: Duration = Duration::from_secs(5);
 /// The B7 amendment's organization writes (`organize_tools`), listed beside the reads.
 const ORGANIZE_TOOLS: [&str; 3] = ["move_jobs", "rename_group", "move_group"];
 
-/// The fourteen read tools of decision 7 and the W1-M amendment (with `get_grant` and
-/// `wait_for_jobs`, the sixteen reads of `TOOL_KINDS`).
-const READ_TOOLS: [&str; 14] = [
+/// The fifteen read tools of decision 7, the W1-M amendment and ADR-032 (with `get_grant` and
+/// `wait_for_jobs`, the seventeen reads of `TOOL_KINDS`).
+const READ_TOOLS: [&str; 15] = [
     "list_jobs",
     "get_job",
     "get_results",
@@ -53,6 +54,7 @@ const READ_TOOLS: [&str; 14] = [
     "get_mode",
     "list_molecules",
     "get_goat_ensemble",
+    "get_profile",
 ];
 
 const MEMINFO: &str = "MemTotal:       15988408 kB\nMemFree:         2683044 kB\nMemAvailable:    9000000 kB\n";
@@ -119,6 +121,7 @@ fn small_world(db: &TestDb) {
     db.conn.execute("INSERT INTO groups (id, name) VALUES ('g', 'study')", []).unwrap();
     store_saddle(db, "m", SADDLE_INPUT);
     goat_fixture_job(db, "goat", "c6a2c1b4");
+    seed_pair(&db.conn, &db.dir);
 }
 
 /// An input whose `!` line is a plain OptTS + Freq (inside the measured `.hess` frame).
@@ -164,6 +167,7 @@ fn small_calls() -> Vec<(&'static str, Value)> {
         ("get_mode", json!({ "source": "job:m", "mode_index": 6 })),
         ("list_molecules", json!({})),
         ("get_goat_ensemble", json!({ "job_id": "goat" })),
+        ("get_profile", pair_args()),
     ]
 }
 
@@ -205,7 +209,7 @@ fn longest_run(text: &str, c: char) -> usize {
 
 // ----- registration -----
 
-/// `tools/list` lists `get_grant` and exactly the fourteen read tools; each description carries the
+/// `tools/list` lists `get_grant` and exactly the fifteen read tools; each description carries the
 /// recovery sentence, and the descriptions state what the brief requires. NEGATIVE CONTROLS: a tool
 /// left out of the registration (`ctl:registered`) or a description without the sentence
 /// (`ctl:recovery`) → red.
@@ -246,6 +250,12 @@ fn the_read_tools_are_listed_with_the_recovery_sentence() {
     assert!(description("list_molecules").contains("reagents included") && description("list_molecules").contains("at most 80"));
     assert!(description("list_groups").contains("name_equals") && description("get_results").contains("imaginary_mode_indices"));
     assert!(description("memory_estimate").contains("profile name"));
+    // ADR-032 §4: the profile's terms, units, limits and refusals.
+    let profile = description("get_profile");
+    assert!(profile.contains("dg_1atm_kcal") && profile.contains("RT ln V_m") && profile.contains("RT ln [S]") && profile.contains("(mol/L)"));
+    assert!(profile.contains("2-40") && profile.contains("1-8") && profile.contains("count 1-4") && profile.contains("linear span"));
+    assert!(profile.contains("298.15 K, 1 atm") && profile.contains("every refusal listed"));
+    assert!(profile.contains("refused request|profile") && profile.contains("profile null") && profile.contains("point_indices"));
 }
 
 /// The per-tool description cap: 700 bytes, but the two job tools, which carry the target, lineage and
@@ -382,6 +392,8 @@ fn the_schemas_bound_strings_and_integers() {
     assert_eq!(prop("get_mode", "groups")["maxItems"], json!(20));
     assert_eq!(prop("list_molecules", "limit")["maximum"], json!(80));
     assert_eq!(prop("get_goat_ensemble", "limit")["maximum"], json!(200));
+    assert_eq!((prop("get_profile", "points")["minItems"].clone(), prop("get_profile", "points")["maxItems"].clone()), (json!(2), json!(40)));
+    assert_eq!(prop("get_profile", "solvent_concentration_m")["maximum"], json!(60.0));
 }
 
 // ----- size, as the client receives it -----
@@ -391,6 +403,7 @@ fn the_schemas_bound_strings_and_integers() {
 /// above 600 atoms comes back as a bounded tool error.
 #[test]
 fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
+    let mut profile_args = Value::Null;
     let s = served("rt-largest", |db| {
         largest_get_job(&db.conn, "big");
         largest_list_jobs(&db.conn);
@@ -404,6 +417,7 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
         largest_profiles(&db.conn);
         largest_groups(&db.conn);
         largest_w1m(db);
+        profile_args = research_shape_at_the_limits().seed(&db.conn, &db.dir);
     });
     let mut c = s.client();
     let calls: Vec<(&str, Value, &str)> = vec![
@@ -428,6 +442,7 @@ fn the_largest_result_of_every_tool_fits_as_the_client_receives_it() {
         ),
         ("list_molecules", json!({ "limit": 80 }), "/molecules/0/name_truncated"),
         ("get_goat_ensemble", json!({ "job_id": id36("goat240") }), "/method_level_truncated"),
+        ("get_profile", profile_args, "/jobs/41/title_truncated"),
     ];
     let mut seen: Vec<&str> = Vec::new();
     for (i, (name, args, flag)) in calls.into_iter().enumerate() {
@@ -606,6 +621,9 @@ fn a_refusal_quotes_at_most_an_echo_of_the_input() {
     let a = "A".repeat(100_000);
     let mut unknown = json!({});
     unknown["B".repeat(10_000)] = json!(1);
+    // `get_profile`'s argument error stays a tool error: an unknown 10,000-byte field.
+    let mut profile_unknown = pair_args();
+    profile_unknown["G".repeat(10_000)] = json!(1);
     let cases: Vec<(&str, Value, char)> = vec![
         ("get_job", json!({ "job_id": a }), 'A'),
         ("get_geometry", json!({ "source": format!("job:{a}") }), 'A'),
@@ -615,10 +633,11 @@ fn a_refusal_quotes_at_most_an_echo_of_the_input() {
         ("read_output", json!({ "job_id": "out", "query": "D".repeat(10_000) }), 'D'),
         ("memory_estimate", json!({ "header": "E".repeat(30_000), "target": "local" }), 'E'),
         ("search_manual", json!({ "query": "F".repeat(1_000) }), 'F'),
+        ("get_profile", profile_unknown, 'G'),
     ];
     for (i, (name, args, c_in)) in cases.into_iter().enumerate() {
         let (text, is_error) = c.call_and_wait(10 + i as u64, name, args);
-        assert!(is_error, "{name}: refused, not served: {}", &text[..text.len().min(300)]);
+        assert!(is_error, "[ctl:error_quotes_input] {name}: refused, not served: {}", &text[..text.len().min(300)]);
         assert!(text.len() <= REFUSAL_MAX_BYTES, "[ctl:error_quotes_input] {name}: {} bytes", text.len());
         assert!(longest_run(&text, c_in) <= ECHO_MAX_BYTES, "[ctl:error_quotes_input] {name}: {} bytes of input quoted", longest_run(&text, c_in));
     }
@@ -628,6 +647,56 @@ fn a_refusal_quotes_at_most_an_echo_of_the_input() {
     for secret in WATER_COORDS {
         assert!(!text.contains(secret), "{text}");
     }
+}
+
+/// A refused profile is an ordinary **result**, not a tool error, and lists every refusal — ten
+/// here, far over the 600 bytes a tool error keeps — each entry present as the client receives it.
+/// NEGATIVE CONTROL (`ctl:refusal_list_whole`): the list cut back to 600 bytes, or served as a tool
+/// error → red.
+#[test]
+fn a_refused_profile_is_a_result_listing_every_refusal() {
+    let s = served("rt-profile-refusals", |db| {
+        seed_pair(&db.conn, &db.dir);
+        db.conn.execute("UPDATE results SET imaginary_count = NULL, free_energy_g_eh = NULL", []).unwrap();
+        db.conn.execute("UPDATE jobs SET status = 'completed' WHERE id IN ('pa', 'pts', 'ph2')", []).unwrap();
+    });
+    let mut c = s.client();
+    let mut args = pair_args();
+    args["points"][1]["members"].as_array_mut().unwrap().push(json!({ "job_id": "ghost", "role": "solute" }));
+    let (text, is_error) = c.call_and_wait(2, "get_profile", args);
+    assert!(!is_error, "[ctl:refusal_list_whole] a refusal is a result: {}", &text[..text.len().min(300)]);
+    assert!(text.len() > REFUSAL_MAX_BYTES, "[ctl:refusal_list_whole] {} bytes: {text}", text.len());
+    let v = json_of(&text);
+    assert_eq!((v["refused"].clone(), v["profile"].clone()), (json!("profile"), Value::Null));
+    assert!(v.get("points").is_none() && v.get("span").is_none(), "no profile number in a refusal");
+    let entries = v["refusals"].as_array().unwrap();
+    assert_eq!((v["refusal_count"].clone(), entries.len(), v["refusals_truncated"].clone()), (json!(10), 10, json!(false)), "[ctl:refusal_list_whole] {text}");
+    let has = |job: &str, problem: &str| entries.iter().any(|e| e["job_ids"] == json!([job]) && e["problem"] == json!(problem));
+    for job in ["pa", "pts", "ph2"] {
+        for problem in ["status completed, not `parsed`", "no stored G", "no stored imaginary-mode count"] {
+            assert!(has(job, problem), "[ctl:refusal_list_whole] {job}: {problem}: {text}");
+        }
+    }
+    assert!(has("ghost", "no such job, or its row was not read"), "[ctl:refusal_list_whole] {text}");
+}
+
+/// The over-long job id that used to be a tool error is a `refused: "request"` result that quotes
+/// nothing of it (the longest run of the input in the result is 0); its position is named.
+#[test]
+fn an_over_long_profile_job_id_is_a_request_refusal_quoting_nothing() {
+    let s = served("rt-profile-long-id", |_| {});
+    let mut c = s.client();
+    let args = json!({ "points": [{ "label": "a", "kind": "min", "members": [{ "job_id": "G".repeat(10_000), "role": "solute" }] },
+                                  { "label": "b", "kind": "ts", "members": [{ "job_id": "out", "role": "solute" }] }] });
+    let (text, is_error) = c.call_and_wait(2, "get_profile", args);
+    assert!(!is_error, "{}", &text[..text.len().min(300)]);
+    assert_eq!(longest_run(&text, 'G'), 0, "{text}");
+    let v = json_of(&text);
+    assert_eq!((v["refused"].clone(), v["profile"].clone(), v["refusal_count"].clone()), (json!("request"), Value::Null, json!(1)));
+    assert_eq!(
+        v["refusals"],
+        json!([{ "point_indices": [0], "job_ids": [], "job_id_count": 0, "problem": "member 0: a job id is at most 200 bytes" }])
+    );
 }
 
 /// The mapping's own size post-condition: a value over the cap is a tool error, never served (the

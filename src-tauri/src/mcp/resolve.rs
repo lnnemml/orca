@@ -227,7 +227,8 @@ const STATIONARY_GEOM_KEYS: [&str; 3] = ["calc_hess", "recalc_hess", "maxiter"];
 /// nothing but [`STATIONARY_GEOM_KEYS`] and their `true`/`false`/integer values. A `Constraints` or
 /// `Scan` sub-block, or any other key (`OptimizeHydrogens`, a fragment option, anything unrecognised),
 /// makes the source ineligible: any doubt about the `%geom` block is not eligible (fail closed).
-fn geom_leaves_a_stationary_point(header: &ParsedHeader) -> bool {
+/// Shared with the profile table's member qualification (`profile.rs`, ADR-032 §2.1).
+pub(crate) fn geom_leaves_a_stationary_point(header: &ParsedHeader) -> bool {
     header.blocks.iter().filter(|b| b.name == "geom").all(|b| {
         b.items.iter().all(|item| match item {
             BlockItem::SubBlock(_) => false,

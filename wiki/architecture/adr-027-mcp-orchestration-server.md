@@ -488,6 +488,8 @@ stands in for it.
 `move_group` — and changed rows for `create_group` (`parent_id` required), `list_groups` (path,
 `project`, `path_contains`, page 50) and `create_job` (the stored group's path); a group's rename is
 now exposed.)*
+*(Qualified by ADR-032 §9, 2026-12-15: one new read tool, `get_profile` — the row below; 23 tools, 17
+reads.)*
 
 | tool | kind | reuses | notes |
 |---|---|---|---|
@@ -506,6 +508,7 @@ now exposed.)*
 | `cancel_job` | write | `cancel_job_core` | **only `origin = 'mcp'` jobs** (any other → refused) |
 | `create_group` | write | groups core | spends nothing |
 | `wait_for_jobs` | read | DB re-read | decision 8 |
+| `get_profile` | read | `profile::compute_profile` (ADR-032), `local_backend::read_tail` | caller-declared points (job ids, role, count, labels; no coordinates, no input text) → ΔG at 1 atm, the standard-state terms and the linear span; member rows under one lock hold, the bounded `output.out` head/tail after it; writes nothing, starts nothing; a refusal is a successful result (`refused` request/profile, `profile: null`, every refusal in `refusals[]` — identity in `point_indices`/`job_ids`, the reason alone in `problem` — cut only at an entry boundary with `refusals_truncated`), an answer over the cap a `TooLarge` tool error (ADR-032 Part B amendment) |
 
 **Not exposed in Stage 1:**
 - delete, rename and retry;
@@ -2643,3 +2646,11 @@ line on a new connection is always a request.** (I4) **stdout has one writer and
     item 5's rule is unchanged. Test: a reconnect with one held long `wait_for_jobs` and no server reply for > 60 s
     (time injected) → no give-up, the call later answered once (control: forward held requests before the replay → gives
     up → red).
+
+## Amendment (2026-12-14) — ADR-032: the `get_profile` read tool (pointer)
+
+Decided in [ADR-032](adr-032-profile-table.md) §9 (accepted 2026-12-15). One read tool,
+`get_profile`: caller-declared points (job ids, role solute/solvent, count), relative G with the standard-state
+corrections term by term and the linear energetic span. Tool count 22 → 23, read tools 16 → 17. It takes no
+coordinates or input text, writes nothing and starts no ORCA run; decision 7's table changes when the unit lands.
+Landed with B11 Part B (2026-12-15): the row is in decision 7's table.

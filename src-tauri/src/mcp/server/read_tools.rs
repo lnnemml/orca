@@ -1,7 +1,7 @@
-//! The fourteen read tools registered in the `rmcp` service (ADR-027 decision 7; M2 amendment, items
+//! The fifteen read tools registered in the `rmcp` service (ADR-027 decision 7; M2 amendment, items
 //! 1, 7 and 8; unit M2b Part B; the W1-M amendment's `compare_geometry`, `get_mode`, `list_molecules`
-//! and `get_goat_ensemble`). With `get_grant` (`service.rs`) and `wait_for_jobs` (`m3b_tools.rs`) they
-//! are the sixteen reads of `reads::TOOL_KINDS`. Each tool is a thin shell over its core in [`crate::mcp::tools`]: typed
+//! and `get_goat_ensemble`; ADR-032's `get_profile`). With `get_grant` (`service.rs`) and
+//! `wait_for_jobs` (`m3b_tools.rs`) they are the seventeen reads of `reads::TOOL_KINDS`. Each tool is a thin shell over its core in [`crate::mcp::tools`]: typed
 //! arguments, the core's call with the right lock, and [`respond`].
 //!
 //! **Arguments.** Each tool takes one struct with `deny_unknown_fields`, so a misspelt or unknown
@@ -21,7 +21,8 @@
 //!   own commands that read them do. That is allowed: only an `.await` under the lock is forbidden;
 //! - `get_mode` reads the jobs' stored results under the lock and each job's `input.hess` masses after
 //!   it is released; `get_goat_ensemble` reads the job row under the lock and the ensemble and the
-//!   streamed `output.out` after it.
+//!   streamed `output.out` after it; `get_profile` reads every member's row in one statement under one
+//!   hold and each member's bounded `output.out` head and tail after it is released.
 //!
 //! **What the client receives** ([`respond`]). A result is the core's value as compact JSON, every
 //! field kept (`withheld_fields`, the truncation flags), and checked once more against
@@ -50,6 +51,7 @@ use crate::mcp::tools::jobs::{get_job, list_jobs, JobFilter};
 use crate::mcp::tools::manual::search_manual;
 use crate::mcp::tools::memory::memory_estimate;
 use crate::mcp::tools::output::{output_path, read_output_at, OutputRequest};
+use crate::mcp::tools::profile::{get_profile_with, ProfileAnswer};
 use crate::mcp::tools::results::get_results;
 use crate::mcp::tools::targets::list_run_targets;
 use crate::mcp::tools::{clip, result_text, size_of_text, ToolError, REFUSAL_MAX_BYTES, RESULT_CAP_BYTES};
@@ -225,6 +227,17 @@ const GET_GOAT_ENSEMBLE: &str = concat!(
     "298.15 K over the whole ensemble (electronic energy, not a free-energy population), converged, ",
     "ORCA's degeneracy_count, and the method level. Each call checks the energies' unit against ",
     "output.out and is refused if the check fails or cannot run. Pages of at most 200, next_offset. ",
+    recovery_sentence!()
+);
+
+const GET_PROFILE: &str = concat!(
+    "Reaction profile of parsed jobs. points (2-40, ordered): {label, kind min|ts, members (1-8): {job_id, ",
+    "role solute|solvent, count 1-4}}; zero: a label (default first); solvent_concentration_m [S] (mol/L), ",
+    "required iff a member is a solvent. Per point: dg_1atm_kcal (ORCA), corr_1m_kcal = dn*RT ln V_m, ",
+    "corr_solv_kcal = dn_solv*RT ln [S], dg_kcal; linear span. Members: converged Opt/OptTS+Freq, one ",
+    "method, ORCA 6.1.0/6.1.1 default thermochemistry (298.15 K, 1 atm), balancing the zero (atoms, charge). ",
+    "Else a result: refused request|profile (null if served), profile null, every refusal listed in refusals ",
+    "[{point_indices, job_ids, problem}]. ",
     recovery_sentence!()
 );
 
@@ -439,6 +452,102 @@ pub struct GoatEnsembleArgs {
     pub limit: Option<u32>,
 }
 
+/// A profile point's kind (ADR-032 §1).
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(crate = "rmcp::schemars")]
+pub enum ProfileKindArg {
+    /// An intermediate.
+    Min,
+    /// A transition state.
+    Ts,
+}
+
+/// A profile member's role (ADR-032 §1).
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(crate = "rmcp::schemars")]
+pub enum ProfileRoleArg {
+    /// A solute.
+    Solute,
+    /// An explicit solvent molecule (its release earns RT ln [S]).
+    Solvent,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ProfileMemberArgs {
+    /// A parsed job's id (from list_jobs).
+    #[schemars(length(max = 200))]
+    pub job_id: String,
+    pub role: ProfileRoleArg,
+    /// Equivalents of this job in the point (default 1, at most 4).
+    #[schemars(range(min = 1, max = 4))]
+    pub count: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ProfilePointArgs {
+    /// A unique label, 1 to 80 characters.
+    #[schemars(length(min = 1, max = 80))]
+    pub label: String,
+    pub kind: ProfileKindArg,
+    /// 1 to 8 members; a job at most once per point (use count).
+    #[schemars(length(min = 1, max = 8))]
+    pub members: Vec<ProfileMemberArgs>,
+}
+
+/// `get_profile`'s arguments: the core's [`crate::profile::ProfileRequest`] with a schema and
+/// `deny_unknown_fields` (the core carries no MCP types, ADR-032 §7).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ProfileArgs {
+    /// The points in reaction-coordinate order, 2 to 40.
+    #[schemars(length(min = 2, max = 40))]
+    pub points: Vec<ProfilePointArgs>,
+    /// The reference point's label (default: the first point).
+    #[schemars(length(min = 1, max = 80))]
+    pub zero: Option<String>,
+    /// [S] in mol/L, in (0, 60]: required when any member is a solvent, refused otherwise.
+    #[schemars(range(min = 0.0, max = 60.0))]
+    pub solvent_concentration_m: Option<f64>,
+}
+
+impl ProfileArgs {
+    /// The core's request (`count` defaults to 1, as the core's own deserialisation does).
+    pub fn into_request(self) -> crate::profile::ProfileRequest {
+        use crate::profile::{MemberSpec, PointKind, PointSpec, ProfileRequest, Role};
+        let points = self
+            .points
+            .into_iter()
+            .map(|p| PointSpec {
+                label: p.label,
+                kind: match p.kind {
+                    ProfileKindArg::Min => PointKind::Min,
+                    ProfileKindArg::Ts => PointKind::Ts,
+                },
+                members: p
+                    .members
+                    .into_iter()
+                    .map(|m| MemberSpec {
+                        job_id: m.job_id,
+                        role: match m.role {
+                            ProfileRoleArg::Solute => Role::Solute,
+                            ProfileRoleArg::Solvent => Role::Solvent,
+                        },
+                        count: m.count.unwrap_or(1),
+                    })
+                    .collect(),
+            })
+            .collect();
+        ProfileRequest { points, zero: self.zero, solvent_concentration_m: self.solvent_concentration_m }
+    }
+}
+
 /// `read_output`'s request: the tail without `query`, a search with it. A search-only argument with
 /// no `query`, or `lines` with one, is refused rather than ignored.
 pub fn output_request(a: &ReadOutputArgs) -> Result<OutputRequest, ToolError> {
@@ -586,6 +695,14 @@ impl McpService {
         .await
     }
 
+    /// `get_profile`: every member's row in one statement under one hold of the lock, then each
+    /// member's bounded `output.out` head and tail after it is released (ADR-032 §5).
+    async fn profile(&self, a: ProfileArgs) -> Result<ProfileAnswer, ToolError> {
+        let request = a.into_request();
+        let db = self.db.clone();
+        on_blocking_pool(move || get_profile_with(db.db(), &request, &|| {})).await
+    }
+
     /// `memory_estimate`: no lock here; the core locks `DbState` itself.
     async fn estimate(&self, a: MemoryEstimateArgs) -> Result<crate::mcp::tools::memory::MemoryEstimateView, ToolError> {
         let (db, host) = (self.db.clone(), self.host.clone());
@@ -680,5 +797,10 @@ impl McpService {
     #[tool(description = GET_GOAT_ENSEMBLE)]
     async fn get_goat_ensemble(&self, Parameters(a): Parameters<GoatEnsembleArgs>) -> Result<CallToolResult, ErrorData> {
         Ok(respond("get_goat_ensemble", self.goat(a).await))
+    }
+
+    #[tool(description = GET_PROFILE)]
+    async fn get_profile(&self, Parameters(a): Parameters<ProfileArgs>) -> Result<CallToolResult, ErrorData> {
+        Ok(respond("get_profile", self.profile(a).await))
     }
 }

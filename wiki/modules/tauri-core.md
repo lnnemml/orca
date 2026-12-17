@@ -38,8 +38,8 @@ never runs a binary). The runtime mechanics of running ORCA live in
 - `mcp/` — the MCP orchestration server's core (ADR-027): the classifier, input assembly, grant core,
   steps A/C, reconciliation, source resolver, memory preflight and `SidecarSmiles` (the sidecar's
   SMILES call), the read tools' cores (`mcp/tools/`), and the transport (`mcp/server/`: the lock, the
-  socket, the server with nineteen tools — `get_grant`, the fourteen read tools and `wait_for_jobs` (the
-  sixteen reads of `TOOL_KINDS`) and the three write tools — the lifecycle, the relay; `wiring.rs`
+  socket, the server with twenty-three tools — `get_grant`, the fifteen read tools and `wait_for_jobs`
+  (the seventeen reads of `TOOL_KINDS`) and the six write tools — the lifecycle, the relay; `wiring.rs`
   connects it to setup, `ExitRequested` and `main.rs`). Its commands are the grant
   commands and the switch's `mcp_status`/`mcp_set_enabled` in `commands/mcp.rs`. See
   `modules/mcp-server.md`.
