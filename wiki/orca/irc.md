@@ -44,7 +44,7 @@ Compute numerically`). The longer variant added `%irc MaxIter 100  InitHess read
 ## `final_geometry` of an IRC job is the TS (M)
 
 `input.property.txt` of a plain `! IRC` run holds **one** `$Geometry` — the input TS (0.0 Å at 6 decimals,
-`&Units "Bohr"`). It is 0.72 Å from the F end and 0.57 Å from the B end (HCOH case). With `! OptTS IRC` it holds the
+`&Units "Bohr"`). It is 1.11 Å from the F end and 1.33 Å from the B end (max \|Δd\|, HCOH case; recomputed in ADR-029 DESIGN round 2). With `! OptTS IRC` it holds the
 optimization cycles (12 blocks) and the last is the optimized TS. So the app's `final_geometry` (last `$Geometry`
 of `input.property.txt`) is **the TS, never an endpoint**; the endpoints exist only in the `_IRC_*` files.
 
@@ -87,10 +87,58 @@ identify the ends by comparison with known geometries (connectivity, energy).
 
 ## Negative controls (M)
 
-- Unit check: the TS scaled ×1.889 gives the 1.889 ratio signature; the real files give 0.94–1.07.
-- Identity tolerance: F vs B ends differ by 1.20 / 1.65 Å (max \|Δd\|) against the 10⁻⁶ Å "identical" tolerance;
-  each end is 0.9–1.0 Å from the TS.
+- Unit check: the TS scaled ×1.889 gives the 1.889 ratio signature. The real **first** frames and blocks give
+  0.997–1.005. The **last** ones give 0.95–1.50 (table below), which is why the witness is the first.
+- Identity tolerance: F vs B ends differ by 1.20 / 1.65 Å (max \|Δd\|) against the 10⁻⁶ Å "identical" tolerance.
+  Each end lies **0.9–1.9 Å** (max \|Δd\|) from the TS. For HCOH the F end lies 1.11 Å from it, and the B end 1.33 Å (MaxIter 20) or 1.89 Å (MaxIter 100).
+
+## The first `$Geometry` of an `_IRC_*.property.txt` is the unit witness (M, DESIGN round 1 of ADR-029, 2026-12-18)
+
+*(The app takes the same principle from the trj file, not this property file: DFT runs do not write it. See the
+next section and ADR-029 E5.)*
+
+Recomputed over all 14 direction files of the probe runs (pure Python over `p1*`; pairs > 0.9 Å, the `mo`-reader rule):
+
+| Block | max \|Δd\| from the TS | Median distance ratio to the TS |
+|---|---|---|
+| The **last** block (the endpoint) | 0.9–1.9 Å | **0.95–1.50** (HCOH B: 1.50; m100 run: 1.48) |
+| The **first** block | **≤ 0.089 Å** (0.066–0.089) | **0.997–1.005** |
+
+So an endpoint compared with the TS cannot tell Bohr from Å. A skipped conversion of the HCOH B end gives
+1.50 × 1.889 = 2.84, while the real end already sits at 1.50. The first block of the same file can: it is close to
+the TS, and it shares the file's unit literal. ADR-029 §2 uses it.
 - The unconverged-endpoint row above is the "plausible-but-wrong frame" case: 0.72 Å off a minimum with exit 0.
+
+## DFT IRC runs: no `_IRC_*.property.txt` (M, the two research jobs, read 2026-12-18)
+
+The layout above is that of **xTB** runs. The two research DFT IRC job dirs hold only:
+- `input_IRC_F_trj.xyz` (and `_B_trj.xyz` when both directions ran);
+- `input_IRC_Full_trj.xyz` (when both directions ran);
+- `input.property.txt` (one `$Geometry`, the TS);
+- `input_atom*.property.txt`.
+
+There is **no `input_IRC_F|B.property.txt`**. The absence of `_IRC_F|B.xyz` is explained by the collect filter
+(§ Artifact collection), not by ORCA. The jobs:
+- `71eb295a` — r2SCAN-3c, both directions;
+- `a7ae475b` — wB97X-3c, `Direction forward`.
+
+The `*.property.txt` pattern did pull other property files into the same dirs, so the IRC ones were most likely
+never written (I: an xTB sub-job artifact). Measured from the trj files against the TS (`input.inp`'s `* xyz`; pairs
+> 0.9 Å):
+
+| Job | Direction | Frames | First frame: max \|Δd\|, median ratio | Last frame: max \|Δd\|, median ratio |
+|---|---|---|---|---|
+| `71eb295a` | F | 19 | 0.294 Å, 0.9986 | 0.675 Å, 0.9946 |
+| `71eb295a` | B | 20 | 0.294 Å, 1.0022 | 0.455 Å, 1.0022 |
+| `a7ae475b` | F | 6 | 0.453 Å, 1.0014 | 0.457 Å, 1.0010 |
+
+- **The first DFT step is larger than xTB's:** 0.29–0.45 Å, against ≤ 0.089 Å. So a unit witness must be
+  **ratio-only**. A Δ threshold would refuse a real DFT run.
+- **A one-direction IRC** (`Direction forward`, `a7ae475b`) writes the `FORWARD IRC` heading and its banner only,
+  `F_trj` only, and no `Full_trj`.
+- **The banners and headings** (`FORWARD IRC` / `BACKWARD IRC`, then `THE IRC HAS CONVERGED` or
+  `MAXIMUM NUMBER OF ITERATIONS REACHED`) are the same on both DFT outputs as on xTB.
+- **So the trj last frame is the one endpoint source present for xTB and DFT alike** (ADR-029 E5).
 
 ## Contradictions with the manual
 

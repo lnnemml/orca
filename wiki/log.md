@@ -18365,3 +18365,114 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
      13.7 GiB), while MCP's local create fitted 1600. Not verified; it does not block.
 - Not exercised live: `BIAS { B i j } END` through MCP (unit-tested and probe-measured only).
 
+## [2026-12-18] decision | ADR-029 forks D1–D12 decided by Anton; ADR-029 drafted
+- The orchestrator refined the wave-3 forks with the probe facts (`irc.md`, `solvator.md`) and checked them against
+  the code:
+  - `molecules` already holds xyz, charge and multiplicity;
+  - `molecule:` is always P1 (`classify.rs:666`);
+  - δ = 0.5 Å is measured (`connectivity.md`).
+- Anton accepted every lean (D1–D12, listed in the ADR). In short:
+  - two layers;
+  - `irc:F|B` from the last property `$Geometry`, with the per-direction verdict;
+  - a bare `job:<IRC>` is refused;
+  - `solvator[:k,…]` is keyed by fragment tags;
+  - `mode:` is opened, and any δ other than 0.5 Å is PROPOSED;
+  - the engine is Rust plus the sidecar's ASE;
+  - a built geometry is a `molecules` row with its journal, through P1;
+  - parameter provenance is recorded, not gated;
+  - deletion is of whole components only;
+  - every op has post-conditions;
+  - the v1 op set is fixed;
+  - New Job lineage is a later unit.
+- `wiki/architecture/adr-029-geometry-by-operations.md`, **Draft**.
+  - Values left open for DESIGN review: the clash factor (0.5 × the covalent sum) and the `build_geometry` cap.
+  - New in the draft, beyond the forks: the `solvent_shell` read tool, a P6 row for a non-default δ, and R4 reasons
+    `IrcEndNotConverged`, `IrcJobIsTs`, `SolvatorSplitMismatch` and `SolventNotClosedShell`.
+- The direction ↔ banner association was checked in the probe output: a `FORWARD IRC` / `BACKWARD IRC` heading
+  precedes each banner (`p1c-h2co-irc/output.out:716-769`).
+- Next: verifier DESIGN on ADR-029.
+
+## [2026-12-18] decision | ADR-029 DESIGN round 1 FAIL; E1–E4 by Anton; revision 1 narrowed to Part I
+- **DESIGN round 1: FAIL**, 2 HIGH, 8 MED, 7 LOW. Both HIGHs were confirmed on real files.
+  1. **The IRC endpoint's unit check did not separate Bohr from Å.** The endpoint's median distance ratio to the TS
+     is 0.95–1.50 over the 14 probe files, so a skipped conversion of the HCOH B end (1.50 × 1.889) would pass.
+     The first `$Geometry` of the same file is ≤ 0.089 Å from the TS, with a ratio of 0.997–1.005: that is the
+     witness.
+  2. **The × 1.2 perception merges K⁺ with a DMF O** (2.23–2.34 Å) on all ten 75-atom research K⁺ clusters. So
+     `solvator:<k>` would have been R4 on nearly every real cluster.
+- **Anton, on the orchestrator's leans:**
+  - **E1:** narrow ADR-029 to Part I (derived sources, G1–G3). The operations engine is a later amendment.
+  - **E2:** cation contacts are not bonds (the W1-M F2 rule). The split check is: each solvent block is one
+    component, and no non-cation bond crosses a tag boundary.
+  - **E3:** `irc:TS` is added, and a bare `job:<IRC id>` is refused everywhere (in `resolve_db_conn`).
+  - **E4:** a SOLVATOR source behaves like `job:`, with no P1.
+- **Revision 1 also fixes the Part I MEDs and LOWs:**
+  - the `check_elements` bypass for clusters;
+  - `mode:` moves into `SourceRef` (ADR-031 §2 amendment), because two parallel types would silently stamp MCP jobs
+    Unrecorded;
+  - the IRC verdict is stored at parse (`ParsedResults.irc`, PARSER_VERSION 8), never streamed under the DB lock;
+  - a streaming first-and-last property reader;
+  - an absent end is R4;
+  - the fragment tags are required, with no layout fallback;
+  - canonical input only;
+  - opus for G1 and G2;
+  - the tool counts;
+  - named amendment pointers.
+- The Part II questions are listed in ADR-029 §8.
+- `orca/irc.md` corrected: the endpoint-to-TS distance is 0.9–1.9 Å, not 0.9–1.0. The first-block witness table was
+  added.
+- Next: DESIGN round 2, the last automatic round.
+
+
+## [2026-12-18] decision | ADR-029 DESIGN round 2 FAIL (second in a row) → Anton: E5, E6, and a narrow round 3
+- **DESIGN round 2: FAIL**, 1 HIGH, 6 MED, 6 LOW. That was the second FAIL in a row, so it was escalated to Anton.
+- **The HIGH: the research's DFT IRC jobs have no `_IRC_F|B.property.txt`.** Checked by hand: `71eb295a`
+  (r2SCAN-3c) and `a7ae475b` (wB97X-3c, forward only) hold only `_IRC_*_trj.xyz`. The orchestrator had generalised
+  the xTB probe layout without a DFT run — a rule-#10 lapse, recorded in `orca/irc.md` § DFT IRC runs.
+- **Anton decided:**
+  - **E5:** the endpoint is the last frame of `_IRC_F|B_trj.xyz`. The unit witness is the first frame's median
+    distance ratio against the TS, in [0.92, 1.08], ratio only. The DFT first step is 0.29–0.45 Å from the TS, so a Δ
+    threshold would refuse real runs.
+  - **E6:** `get_mode` and `mode:` on an IRC job use its TS (an internal `job_ts_geometry`). E3's refusal applies to
+    geometry sources only.
+  - **Allowed:** revision 2 and a narrow round 3.
+- **Revision 2 also fixes the MEDs:**
+  - the ratio-only rule, with no `classify_geometry` Δ branch;
+  - `get_mode` keeps its own parse (E6);
+  - `mode_displaced` uses the TS resolver, pinned by a Connectivity test;
+  - `IrcEnd`, `SolvatorCluster` and `ModeFrame` carry `converged` / `opt_signature` None, so P3 holds;
+  - a typed `ResolveError` carries the named R4 reasons to classify;
+  - SOLVATOR requires exactly one `$Geometry` and tags that agree with the cluster.
+- **And the LOWs:**
+  - the 64 MB xyz cap, not a "per-block guard";
+  - no second witness;
+  - an unperceived pair is refused;
+  - the v8 re-parse wording;
+  - the one-direction IRC recorded as measured;
+  - `orca/irc.md`'s 0.72/0.57 → max |Δd| 1.11/1.33, and the 0.94–1.07 line;
+  - 12 → 13 research SOLVATOR jobs;
+  - `DeltaAng` newtype for `Eq`.
+- Next: a narrow DESIGN round 3, then Anton's acceptance.
+
+
+## [2026-12-18] decision | ADR-029 DESIGN round 3 (narrow) PASS WITH FINDINGS; revision 3
+- **Round 3, allowed by Anton after two FAILs: PASS WITH FINDINGS.** All 13 round-2 findings are fixed in the text, and
+  no new fail-open path appeared. The verifier recomputed the numbers:
+  - first-frame ratios: 0.9965–1.0053 (xTB, 14 direction files) and 0.9986–1.0022 (DFT); ×1.889 and ×0.529 scalings
+    fail the [0.92, 1.08] window;
+  - the trj atom order equals the TS's, the permuted probe included;
+  - the last trj frame equals `_IRC_*.xyz` to ≤ 5e-7 Å;
+  - `job_ts_geometry` is the TS on all seven IRC jobs and on `OptTS IRC`;
+  - `ResolveError` and `DeltaAng` are implementable as written.
+- **Revision 3 applies the four LOWs:**
+  - every `ResolveError` site is named, and the ratio is stored as text (`SourceProblem` derives `Eq`);
+  - `IrcVerdictMissing` reasons are told apart by the stored `parser_version`, and `irc` is always `Some` on a v8
+    IRC parse;
+  - the verdict enum is renamed `IrcEndVerdict`;
+  - text slips ("three checks", anchors, `orca/irc.md`'s HCOH distances and its `.xyz` collect-filter note).
+- **From the INFO notes:** `irc:*` on a non-IRC job → R4 `NotAnIrcJob`. The tag-versus-cluster check is vacuous on 12
+  of the 13 research jobs, because they have no `input.solvator.xyz`; recorded as an open question.
+- **Chemistry note for Anton:** on `71eb295a` the B end is `MaxIterations` (20 frames), so `irc:B` there is a source
+  only for an Opt-family job.
+- **Accepted by Anton, 2026-12-18 (revision 3).** Committed as docs, without the concurrent M4d session's changes.
+  Next: unit G1 (B2, IRC), after M4d is committed (both touch `src-tauri/src/mcp/`).
