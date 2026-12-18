@@ -18590,3 +18590,17 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
   `busy` → red) pins it.
 - Next: verifier CODE on Part B, then Anton's live gate (item 11: uni PROPOSED draft retargeted to Local while uni's
   run target is off; the reasons, Run, `get_job`'s `requested_target`, and Settings → MCP's `app:retarget` row).
+
+## [2026-12-18] milestone | M4d committed — live gate passed (retarget a PROPOSED draft)
+- **Commit.** `73e8eec`, tree `95c73e4`, on `13fb8c9`. Bound to the verified tree by the tree-hash protocol:
+  `git add -A` + `write-tree` matched before the commit, and `HEAD^{tree}` matched after it. Not pushed.
+- **Verification.**
+  - Part A: CODE PASS WITH FINDINGS (tree `074cebe`).
+  - Part A + B: PASS WITH FINDINGS (tree `27b75e5`). The two LOW findings were fixed: a stale `runSlot`
+    comment, and every row's select is now disabled while a retarget is in flight.
+  - Narrow re-verify: PASS (`95c73e4`; vitest 2,198 passed, 0 skipped; cargo green at `27b75e5`, with no
+    `.rs` change since).
+- **Live gate, passed by Anton (ADR-027 M4d item 11).** A uni-targeted PROPOSED draft was retargeted to Local
+  while uni was not a run target, then run locally.
+- **Left from the W3-D live check:** finding 1 (the R6 message "0..27" reads as if 27 were admitted) and finding
+  3 (New Job's estimate reads the inherited `%maxcore 2000`). Each is a separate follow-up.
