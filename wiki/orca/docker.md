@@ -100,8 +100,9 @@ Measured on the solute HC5N–K⁺ (8 atoms) with one water, `ALPB(Water)`:
   job failed. The cluster reader's post-condition (`parse/solvator.rs`, known elements) would also refuse the `XX`
   rows.
 - `GRIDCENTERATOMS` with index = n (the count) segfaults in both modes; larger indices were not run. `BIAS` out of
-  range never segfaulted (4 runs). Whether a partial placement (one molecule of NSOLV > 1 failing) ends the same way
-  is UNDETERMINED.
+  range never segfaulted (4 runs). A partial placement (one molecule of NSOLV > 1 failing) has not been seen. The
+  research's NSOLV-4 run below placed all four molecules, so the failure mode of a partial placement stays
+  UNDETERMINED.
 - `ALLOWMETALCOORD TRUE` had no observable effect in these runs (UNDETERMINED). Non-default `CLUSTERMODE` was not run.
 
 ## Several sub-blocks (M)
@@ -141,3 +142,23 @@ run before the app's grammar admits it.
 
 The app's use of these facts (grammar, R6 ranges, the forks on `GUEST` and `GRIDCENTER`) is the ADR-027 W3-D
 amendment ([adr-027](../architecture/adr-027-mcp-orchestration-server.md)).
+
+## A real NSOLV-4 run through MCP (M, 2026-12-18, the W3-D live check)
+
+Job `b40ce1af…`, Local, 8 ranks, `%maxcore 1600`:
+- **Source:** the research TS C–C·K⁺ (`job:d316e31a…`, 27 atoms, atom 26 = K⁺).
+- **Header:** `! XTB ALPB(DMF)`, `%SOLVATOR NSOLV 4 END`,
+  `%DOCKER GRIDCENTERATOMS {26} END ALLOWMETALCOORD TRUE END`.
+- **The `%DOCKER` line reached ORCA unchanged.**
+
+Results:
+- `output.out` adds 4 molecules: the four docking rows have Einter −6.16 / −16.33 / −8.00 / −8.92 kcal/mol.
+- Both terminators are present: `ORCA-SOLVATOR TERMINATED NORMALLY` and `ORCA TERMINATED NORMALLY`. `.exit_code` 0,
+  446 s.
+- `input.solvator.xyz` has 75 atoms = 27 + 4 × 12, with no `XX` rows.
+
+**Reproducibility.** It matches the 2026-12-02 uni run of the same input (`5029c937…`, built by hand then): the same
+four Einter and the same final energy, −113.53787257065 Eh.
+
+**A warning.** ORCA prints `WARNING: DOCKER requires XTB acc parameter to be at most 0.2!` (`output.out` line 195).
+The numbers above are unaffected; what the warning changes is UNDETERMINED.

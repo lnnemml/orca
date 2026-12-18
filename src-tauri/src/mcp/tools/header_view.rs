@@ -13,7 +13,7 @@
 //! | a key on the **display-only** list ([`DISPLAY_INTEGER_KEYS`]: `%pal nprocs`, `%scf MaxIter`, `%neb NImages`, `%geom Recalc_Hess`) with exactly one integer value | the key and the value; any other value: `# value not shown`. M1a's SUBMITTED allowlist is unchanged |
 //! | a `%geom Constraints` entry `{T i … [v] [C]}` (T = B/A/D/C with its index count, ASCII-digit indices, an optional finite number, an optional `C`) | re-emitted from its parsed parts |
 //! | any other key, in any block | its name only (an identifier), `# values not shown` |
-//! | any other entry or sub-block | `# … not shown` with its line |
+//! | any other entry or sub-block (`Scan`, a `%docker` `GRIDCENTERATOMS` or `BIAS` list) | `# … not shown` with its line |
 //! | a geometry block (`%coords`, `%pointcharges`), a block holding a nested `%` opener, a `*` line | a marker naming the kind and the line |
 //! | a second job (`$…` line) | a marker; nothing after it is read |
 //! | a line the parser refuses | a marker: the parser's reason kind and the line, never the line |
@@ -25,8 +25,11 @@
 //! constraint line and a `=` line skipped), [`Field::Text`] for everything else (nothing skipped).
 //!
 //! **Known limitation.** The shared grammar (`header.rs`) knows only `Constraints` and `Scan` as
-//! `%geom` sub-blocks, so `TS_Mode {B 0 1} end` closes `%geom` at that `end`: the key is named without
-//! its value and the later `end` becomes a refused-line marker. M1a's grammar is not changed for it.
+//! `%geom` sub-blocks (and `GRIDCENTERATOMS` and `BIAS` as `%docker` ones, ADR-027 W3-D), so
+//! `TS_Mode {B 0 1} end` closes `%geom` at that `end`: the key is named without its value and the later
+//! `end` becomes a refused-line marker. M1a's grammar is not changed for it. A `%docker` list
+//! sub-block is a non-allowlisted block's sub-block, shown as a name-only marker, so no list value
+//! reaches the header (and a one-line `BIAS { B 0 8 2.0 200 } END` never reaches [`coordinate_row`]).
 
 use crate::mcp::allowlist::{atom_count, brace_inner, parse_index, value_rule};
 use crate::mcp::header::{parse_header, Block, BlockItem, ParsedHeader, SubBlock, Token, TokenKind, Violation};

@@ -1,6 +1,6 @@
 //! Tests for the decision-6 block-key allowlist.
 
-use super::allowlist::{allowlist_findings, constraint_entries, parse_index, P2Finding};
+use super::allowlist::{allowlist_findings, constraint_entries, docker_list_entries, parse_index, DockerList, P2Finding};
 use super::header::parse_header;
 
 fn findings(text: &str) -> Vec<P2Finding> {
@@ -140,4 +140,47 @@ fn a_key_and_its_value_on_separate_lines_are_not_admitted() {
         assert!(f[0].detail.ends_with("key and value on separate lines (not recorded)"), "{text:?}");
     }
     assert_eq!(findings("%geom\n  Calc_Hess true\n  MaxIter 200\nend\n"), vec![]);
+}
+
+// --- `%docker` (ADR-027 W3-D) ---------------------------------------------------------------------
+
+#[test]
+fn a_docker_block_is_one_block_level_finding_whatever_it_holds() {
+    for text in [
+        "%docker GRIDCENTERATOMS {26} END ALLOWMETALCOORD TRUE END\n",
+        "%docker BIAS { B 4 17 } END END\n",
+        "%docker GRIDCENTERATOMS {0} END BIAS { B 0 1 2.0 200 } END GUEST \"g.xyz\" END\n",
+    ] {
+        let f = findings(text);
+        assert_eq!(
+            f,
+            vec![P2Finding { block: "%docker".into(), key: None, detail: "block %docker is not on the allowlist".into() }],
+            "{text:?}"
+        );
+    }
+}
+
+/// The collector reads every `%docker` list, as written and in order, and nothing from `%geom`.
+#[test]
+fn docker_list_entries_read_both_lists_as_written() {
+    let h = parse_header("%docker GRIDCENTERATOMS {0:2 5} END BIAS { B 2 4 1.0 1000 } END END\n%geom Constraints {C 3 C} end end\n");
+    let entries = docker_list_entries(&h);
+    let got: Vec<(DockerList, &str, Vec<&str>)> =
+        entries.iter().map(|e| (e.list, e.text.as_str(), e.items.iter().map(String::as_str).collect())).collect();
+    assert_eq!(
+        got,
+        [
+            (DockerList::GridCenterAtoms, "{0:2 5}", vec!["0:2", "5"]),
+            (DockerList::Bias, "{ B 2 4 1.0 1000 }", vec!["B", "2", "4", "1.0", "1000"]),
+        ]
+    );
+    assert_eq!(docker_list_entries(&parse_header("%geom Constraints {C 3 C} end end\n%scf MaxIter 5 end\n")), vec![]);
+}
+
+/// A list inside a sub-block the shape rule refuses is still collected: R1 does not hide it from R6.
+#[test]
+fn docker_list_entries_keep_every_list_of_a_malformed_sub_block() {
+    let e = docker_list_entries(&parse_header("%docker GRIDCENTERATOMS {0} {99} ALLOWMETALCOORD TRUE END END\n"));
+    let texts: Vec<&str> = e.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["{0}", "{99}"]);
 }

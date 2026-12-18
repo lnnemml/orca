@@ -1878,6 +1878,38 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// A no-solvent SOLVATOR run is Failed (ADR-027 W3-D, item 5; `wiki/orca/docker.md`): it exits 0
+    /// and prints `ORCA-SOLVATOR TERMINATED NORMALLY` but not `ORCA TERMINATED NORMALLY`, so the
+    /// completion check for the exact marker never matches. The synthetic tail is x-k7's real tail (its
+    /// `XX` rows and xtb error) with the SOLVATOR banner moved into the window as the last line,
+    /// because x-k7's real tail does not hold the banner, so a control on it would not bite; the real
+    /// tail of s-k7 (marker at line 635) is Completed. NEGATIVE CONTROL (`ctl:marker_prefix`): match
+    /// `TERMINATED NORMALLY` without `ORCA ` → the synthetic tail is Completed → red.
+    #[test]
+    fn a_no_solvent_solvator_run_is_failed_and_a_real_one_completed() {
+        let data = scratch("solvator-completion");
+        let stderr = data.join("stderr.log");
+        std::fs::write(&stderr, "").unwrap();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp/docker/");
+
+        let synthetic = data.join("no_solvent.out");
+        std::fs::copy(format!("{dir}solvator_x_k7_tail_with_banner.out"), &synthetic).unwrap();
+        let text = std::fs::read_to_string(&synthetic).unwrap();
+        assert!(text.trim_end().ends_with("****ORCA-SOLVATOR TERMINATED NORMALLY****"), "the banner is the last line");
+        assert!(text.len() < TAIL_BYTES as usize, "the whole fixture is inside the 5 KiB window");
+        let (status, _) = detect_completion(&synthetic, &stderr, Some(0));
+        assert_eq!(status, JobStatus::Failed, "[ctl:marker_prefix] exit 0 with only the SOLVATOR banner");
+
+        let real = data.join("real.out");
+        std::fs::copy(format!("{dir}solvator_s_k7_tail.out"), &real).unwrap();
+        assert!(std::fs::read_to_string(&real).unwrap().contains("****ORCA TERMINATED NORMALLY****"));
+        assert_eq!(detect_completion(&real, &stderr, Some(0)).0, JobStatus::Completed);
+        // The marker alone is not enough: a non-zero exit is still Failed.
+        assert_eq!(detect_completion(&real, &stderr, Some(1)).0, JobStatus::Failed);
+
+        std::fs::remove_dir_all(&data).ok();
+    }
+
     // --- remote jobs never leak into the local queue (ADR-024 o item 1) ---
 
     fn migrated_db(tag: &str) -> (Connection, PathBuf) {

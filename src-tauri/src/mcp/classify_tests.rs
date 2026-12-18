@@ -3,7 +3,7 @@
 
 use super::charge_mult::{ChargeMult, ChargeMultError};
 use super::classify::{
-    classify_mcp_job, ClassifyInput, Disposition, GrantProblem, GrantSnapshot, GrantStatus, MemoryVerdict,
+    classify_mcp_job, is_gridcenter_word, ClassifyInput, Disposition, GrantProblem, GrantSnapshot, GrantStatus, MemoryVerdict,
     ProposedReason, RefusedReason, ResolvedSource, SourceAtom, SourceKind, SourceProblem, Target,
 };
 use super::header::parse_header;
@@ -269,7 +269,7 @@ fn r6_an_out_of_range_constraint_index() {
     let d = Case::submitted().header(&format!("{STUDY}%geom Constraints {{C 8 C}} end end\n")).run();
     assert_eq!(
         refused(&d),
-        vec![RefusedReason::ConstraintIndex { entry: "{C 8 C}".into(), bad: vec!["8".into()], atom_count: 8 }]
+        vec![RefusedReason::AtomIndex { list: "constraint", entry: "{C 8 C}".into(), bad: vec!["8".into()], atom_count: 8 }]
     );
     // Every entry is checked, including one P2 would only propose.
     let d = Case::submitted().header(&format!("{STUDY}%geom Constraints {{B 3 17 C}} end end\n")).run();
@@ -480,4 +480,289 @@ fn p2_unrecorded_layouts_are_never_submitted() {
     // The verifier's repro: Calc_Hess with its value on the next line.
     let d = Case::submitted().header(&format!("{STUDY}%geom\n  Calc_Hess\n  true\nend\n")).run();
     assert_eq!(rows_p(&d), ["P2"]);
+}
+
+// --- `%docker` list sub-blocks, R6 atom lists and R2 GRIDCENTER (ADR-027 W3-D) -------------------
+//
+// Each test names its NEGATIVE CONTROL as `[ctl:…]` in the assertion message, so a red run says which
+// guard bit. The sources are synthetic: `he_source(n)` is n helium atoms (an even electron count at
+// any n, so R5 never interferes), `k_solute()` a 27-atom source with a K last, the shape of the
+// research's S4-23 solute (`GRIDCENTERATOMS {26}`).
+
+fn he_source(n: usize) -> ResolvedSource {
+    ResolvedSource { atoms: (0..n).map(|i| atom("He", i as f64, 0.0, 0.0)).collect(), ..converged_job() }
+}
+
+/// 13 C, 13 H and one K last: 27 atoms, 110 electrons at charge 0.
+fn k_solute() -> ResolvedSource {
+    let mut atoms: Vec<SourceAtom> = (0..13).map(|i| atom("C", i as f64, 0.0, 0.0)).collect();
+    atoms.extend((0..13).map(|i| atom("H", i as f64, 1.0, 0.0)));
+    atoms.push(atom("K", 6.0, 3.0, 0.0));
+    assert_eq!(atoms.len(), 27);
+    ResolvedSource { atoms, ..converged_job() }
+}
+
+/// `%docker` with one list sub-block `kw`, on one line.
+fn docker_list(kw: &str, list: &str) -> String {
+    format!("{STUDY}%docker {kw} {list} END END\n")
+}
+
+fn classify_docker(header: &str, source: ResolvedSource) -> Disposition {
+    Case::submitted().header(header).source(source).run()
+}
+
+/// The research's forms (ADR item 1) on a 27-atom K-last source: PROPOSED, the `%solvator` and
+/// `%docker` blocks each one P2, never REFUSED and never SUBMITTED. NEGATIVE CONTROL
+/// (`ctl:docker_keywords`): remove `docker` from `sub_block_keywords` → R1 → red.
+#[test]
+fn p2_the_research_docker_headers_are_proposed() {
+    let one_line = format!("{STUDY}%SOLVATOR NSOLV 4 END\n%DOCKER GRIDCENTERATOMS {{26}} END ALLOWMETALCOORD TRUE END\n");
+    let multi_line = format!(
+        "{STUDY}%solvator NSOLV 4 end\n%docker\n  GRIDCENTERATOMS {{26}} END\n  BIAS {{ B 4 17 }} END\n  ALLOWMETALCOORD TRUE\nEND\n"
+    );
+    let bias_first = format!("{STUDY}%docker BIAS {{ B 4 17 }} end GRIDCENTERATOMS {{0:2 26}} end end\n");
+    let lower = format!("{STUDY}%docker gridcenteratoms {{26}} end bias {{ B 4 17 1.0 1000 }} end end\n");
+    for (header, rows) in [
+        (one_line, vec!["P2", "P2"]),
+        (multi_line, vec!["P2", "P2"]),
+        (bias_first, vec!["P2"]),
+        (lower, vec!["P2"]),
+    ] {
+        let d = classify_docker(&header, k_solute());
+        assert!(matches!(d, Disposition::Proposed(_)), "[ctl:docker_keywords] {header:?}: {d:?}");
+        assert_eq!(rows_p(&d), rows, "{header:?}");
+    }
+    let p = proposed(&classify_docker(&format!("{STUDY}%docker BIAS {{ B 4 17 }} END END\n"), k_solute()));
+    assert_eq!(p[0].message(), "%docker: block %docker is not on the allowlist");
+}
+
+/// `GRIDCENTERATOMS {26} ALLOWMETALCOORD TRUE END END`: the user forgot the inner `END`, the extra
+/// `END` closes the block, so the block closes and the shape rule is the only guard: exactly R1.
+/// NEGATIVE CONTROL (`ctl:docker_shape`): drop the shape rule → PROPOSED, not `[R1]` → red.
+#[test]
+fn r1_a_forgotten_inner_end_is_refused_by_the_shape_rule() {
+    let d = classify_docker(&docker_list("GRIDCENTERATOMS", "{26} ALLOWMETALCOORD TRUE"), k_solute());
+    assert_eq!(rows_r(&d), ["R1"], "[ctl:docker_shape] {d:?}");
+}
+
+/// The R1 cases of ADR item 7. NEGATIVE CONTROLS: `{ }` and two brace tokens → `ctl:docker_shape`;
+/// a repeated `GRIDCENTERATOMS` → `ctl:docker_repeat` (drop the repeat rule → PROPOSED → red).
+#[test]
+fn r1_malformed_docker_list_sub_blocks() {
+    for (name, header) in [
+        ("empty braces", docker_list("GRIDCENTERATOMS", "{ }")),
+        ("two brace tokens", docker_list("GRIDCENTERATOMS", "{0} {1}")),
+        ("a word inside", docker_list("BIAS", "{ B 0 1 } extra")),
+        ("a repeat", format!("{STUDY}%docker GRIDCENTERATOMS {{0}} END GRIDCENTERATOMS {{1}} END END\n")),
+        ("a repeated BIAS", format!("{STUDY}%docker BIAS {{ B 0 1 }} END BIAS {{ B 0 2 }} END END\n")),
+        ("a missing inner END", format!("{STUDY}%docker GRIDCENTERATOMS {{26}} ALLOWMETALCOORD TRUE END\n")),
+        ("an extra END", format!("{STUDY}%docker GRIDCENTERATOMS {{26}} END END ALLOWMETALCOORD TRUE END\n")),
+    ] {
+        let d = classify_docker(&header, k_solute());
+        assert!(rows_r_or_p(&d).contains(&"R1"), "[ctl:docker_shape][ctl:docker_repeat] {name}: {d:?}");
+    }
+}
+
+/// A `{…}` that does not become a list sub-block skips R6's range check, and an out-of-range
+/// `GRIDCENTERATOMS` index segfaults ORCA (measured, `wiki/orca/docker.md`): item 11 refuses it as R1
+/// on the grammar, exactly `[R1]` on a 6-atom source. NEGATIVE CONTROL (`ctl:docker_toplevel_list`):
+/// drop the rule → PROPOSED (P2 alone) → red.
+#[test]
+fn r1_a_braced_list_outside_a_docker_sub_block_is_refused() {
+    for body in [
+        "GRIDCENTERATOMS= {99} END",
+        "GRIDCENTERATOMS[0] {99} END",
+        "{99} END",
+        "NREPEATGUEST {99} END",
+        "Constraints {C 0 C} end",
+    ] {
+        let d = classify_docker(&format!("{STUDY}%docker {body}\n"), he_source(6));
+        assert!(rows_r_or_p(&d) == ["R1"], "[ctl:docker_toplevel_list] {body}: {d:?}");
+        assert!(matches!(d, Disposition::Refused(_)), "{body}: {d:?}");
+    }
+}
+
+/// The rows of a REFUSED disposition, or of a PROPOSED one, so a control that flips the outcome
+/// reads as a failed `contains` rather than a panic in `refused`.
+fn rows_r_or_p(d: &Disposition) -> Vec<&'static str> {
+    match d {
+        Disposition::Refused(r) => r.iter().map(RefusedReason::row).collect(),
+        Disposition::Proposed(p) => p.iter().map(ProposedReason::row).collect(),
+        Disposition::Submitted => vec![],
+    }
+}
+
+/// `GRIDCENTERATOMS` indices at or past the atom count are R6: an index equal to n segfaults ORCA
+/// (measured, `wiki/orca/docker.md`). NEGATIVE CONTROL (`ctl:docker_skip`): skip the docker lists in
+/// R6 → `{6}` is PROPOSED → red; (`ctl:docker_range`): drop the `< n` test → `{6}` and `{0:6}` pass → red.
+#[test]
+fn r6_grid_center_atoms_out_of_range_or_unreadable() {
+    for list in ["{6}", "{0:6}", "{7}", "{4294967295}", "{0,1}", "{-1}", "{a}", "{0:1:2}", "{0:}", "{:3}", "{1.0}", "{0:2 6}"] {
+        let d = classify_docker(&docker_list("GRIDCENTERATOMS", list), he_source(6));
+        assert!(rows_r_or_p(&d) == ["R6"], "[ctl:docker_skip][ctl:docker_range] {list}: {d:?}");
+        let r = refused(&d);
+        let [RefusedReason::AtomIndex { list: which, atom_count: 6, .. }] = &r[..] else { panic!("{list}: {d:?}") };
+        assert_eq!(*which, "%docker GRIDCENTERATOMS list");
+    }
+}
+
+/// `a < b` is required of a range: `a:a` and `a > b` were not run. NEGATIVE CONTROL
+/// (`ctl:docker_order`): accept `a >= b` → PROPOSED → red.
+#[test]
+fn r6_a_grid_center_atoms_range_needs_a_below_b() {
+    for list in ["{3:1}", "{2:2}", "{5:0}"] {
+        let d = classify_docker(&docker_list("GRIDCENTERATOMS", list), he_source(6));
+        assert!(rows_r_or_p(&d) == ["R6"], "[ctl:docker_order] {list}: {d:?}");
+    }
+}
+
+/// A duplicate is R6, after range expansion. NEGATIVE CONTROL (`ctl:docker_dup`): drop the duplicate
+/// check → PROPOSED → red; (`ctl:docker_dup_expand`): check duplicates on the tokens as written, not
+/// after expansion → `{0:2 1}` passes → red.
+#[test]
+fn r6_a_grid_center_atoms_duplicate_after_range_expansion() {
+    for list in ["{0 0}", "{0:2 1}", "{0:2 1:3}", "{3 0:3}"] {
+        let d = classify_docker(&docker_list("GRIDCENTERATOMS", list), he_source(6));
+        assert!(rows_r_or_p(&d) == ["R6"], "[ctl:docker_dup][ctl:docker_dup_expand] {list}: {d:?}");
+        assert!(refused(&d)[0].message().contains("appears twice"), "{list}");
+    }
+}
+
+/// A leading zero is not an index form a run recorded, though `07` is in range at n = 27. NEGATIVE
+/// CONTROL (`ctl:docker_zero`): drop the recorded-form test → PROPOSED → red.
+#[test]
+fn r6_a_grid_center_atoms_leading_zero_is_not_a_recorded_form() {
+    for list in ["{07}", "{0:07}", "{00}", "{01:5}"] {
+        let d = classify_docker(&docker_list("GRIDCENTERATOMS", list), k_solute());
+        assert!(rows_r_or_p(&d) == ["R6"], "[ctl:docker_zero] {list}: {d:?}");
+        assert!(refused(&d)[0].message().contains("not an index form recorded by a run"), "{list}: {d:?}");
+    }
+}
+
+#[test]
+fn a_grid_center_atoms_list_in_range_is_proposed() {
+    for (list, n) in [("{0:2 5}", 6), ("{0}", 1), ("{5}", 6), ("{26}", 27), ("{0:26}", 27), ("{ 3 1 2 }", 6), ("{0:1 2:3}", 6)] {
+        let d = classify_docker(&docker_list("GRIDCENTERATOMS", list), he_source(n));
+        assert_eq!(rows_p(&d), ["P2"], "{list} on {n} atoms");
+    }
+}
+
+/// BIAS's `j` is a host/solute atom: ORCA does not refuse `j` in `[n, n + n_guest)`. Plain DOCKER
+/// accepts it with exit 0, and SOLVATOR places no solvent, exit 0 (`wiki/orca/docker.md`). NEGATIVE
+/// CONTROL (`ctl:bias_j`): check only `i` → `{ B 0 6 }` passes → red.
+#[test]
+fn r6_a_bias_j_outside_the_host_is_refused() {
+    for list in ["{ B 0 6 }", "{ B 0 7 }", "{ B 0 6 1.0 1000 }", "{ B 0 x }", "{ B 0 -1 }", "{ B 0 4294967296 }"] {
+        let d = classify_docker(&docker_list("BIAS", list), he_source(6));
+        assert!(rows_r_or_p(&d) == ["R6"], "[ctl:bias_j] {list}: {d:?}");
+        assert!(matches!(&refused(&d)[..], [RefusedReason::AtomIndex { list: "%docker BIAS list", atom_count: 6, .. }]), "{list}");
+    }
+}
+
+/// BIAS is exactly `{ B i j }` or `{ B i j Rmin E }`: the forms run (0 or 2 trailing values, upper-case
+/// `B`, plain decimals). NEGATIVE CONTROLS: the letter test (`ctl:bias_letter`), the value count
+/// (`ctl:bias_count`), the number form (`ctl:bias_number`) and `i`'s index form (`ctl:bias_i`) each
+/// removed → that case is PROPOSED → red.
+#[test]
+fn r6_a_bias_outside_the_recorded_forms_is_refused() {
+    for (list, ctl) in [
+        ("{ B 0 1 2.0 }", "ctl:bias_count"),
+        ("{ B 0 1 2.0 200 0.5 }", "ctl:bias_count"),
+        ("{ B 0 1 2.0 200 0.5 9 }", "ctl:bias_count"),
+        ("{ B 0 }", "ctl:bias_count"),
+        ("{ B }", "ctl:bias_count"),
+        ("{ A 0 1 }", "ctl:bias_letter"),
+        ("{ b 0 1 }", "ctl:bias_letter"),
+        ("{ D 0 1 2 3 }", "ctl:bias_letter"),
+        ("{ B 0 1 x 200 }", "ctl:bias_number"),
+        ("{ B 0 1 -2.0 200 }", "ctl:bias_number"),
+        ("{ B 0 1 2e0 200 }", "ctl:bias_number"),
+        ("{ B 0 1 2.0 +200 }", "ctl:bias_number"),
+        ("{ B 0 1 2. 200 }", "ctl:bias_number"),
+        ("{ B 0 1 .5 200 }", "ctl:bias_number"),
+        ("{ B x 1 }", "ctl:bias_i"),
+        ("{ B -1 1 }", "ctl:bias_i"),
+        ("{ B 07 1 }", "ctl:bias_i"),
+        ("{ B 0 01 }", "ctl:bias_i"),
+    ] {
+        let d = classify_docker(&docker_list("BIAS", list), he_source(6));
+        assert!(rows_r_or_p(&d) == ["R6"], "[{ctl}] {list}: {d:?}");
+    }
+}
+
+/// `i` is the guest's atom, checked for its form only: the guest's atom count is not known before the
+/// run, and an `i` past it is a clean ORCA error (exit 25), so a large `i` is not R6.
+#[test]
+fn a_bias_i_is_not_range_checked_and_the_recorded_forms_pass() {
+    for list in ["{ B 0 1 }", "{ B 2 4 1.0 1000 }", "{ B 99 5 }", "{ B 4 17 }", "{ B 0 0 0.5 10 }"] {
+        let d = classify_docker(&docker_list("BIAS", list), he_source(18));
+        assert_eq!(rows_p(&d), ["P2"], "{list}");
+    }
+}
+
+/// `GRIDCENTER x, y, z` is a Cartesian position the model would write: R2, whatever follows the
+/// keyword (F-b). Our lexer splits words on space, tab and `#` only and the manual allows `=` and an
+/// array index, so every spelling is one word with the `gridcenter` run first. NEGATIVE CONTROL
+/// (`ctl:gridcenter`): drop the rule → PROPOSED → red; (`ctl:gridcenter_whole_word`): match the word
+/// `GRIDCENTER` exactly → `GRIDCENTER=1.0,2.0,3.0` escapes → red.
+#[test]
+fn r2_a_docker_gridcenter_position_in_every_spelling() {
+    for body in [
+        "GRIDCENTER 1.0, 2.0, 3.0",
+        "gridcenter 1 2 3",
+        "GRIDCENTER",
+        "GRIDCENTER=1.0,2.0,3.0",
+        "GridCenter[0] 1.0",
+        "GRIDCENTER,1,2,3",
+        "ALLOWMETALCOORD TRUE GRIDCENTER 1 2 3",
+    ] {
+        let header = format!("{STUDY}%docker {body} END\n");
+        let d = classify_docker(&header, k_solute());
+        assert!(rows_r_or_p(&d).contains(&"R2"), "[ctl:gridcenter][ctl:gridcenter_whole_word] {body}: {d:?}");
+        let r = refused(&d);
+        assert!(r.iter().any(|r| matches!(r, RefusedReason::Coordinates { line: 2, excerpt } if excerpt == "%docker GRIDCENTER")), "{body}: {r:?}");
+    }
+}
+
+/// `GRIDCENTERATOMS` is the same place by reference, and is not R2; a `GRIDCENTER` in another block
+/// is not this rule's concern. In a `%docker` block `GRIDCENTERATOMS` is always a sub-block keyword, so
+/// the classifier never sees it as a plain word; the detector is therefore also pinned directly on the
+/// words it must and must not match. NEGATIVE CONTROL (`ctl:gridcenter_prefix`): match on a prefix
+/// (`starts_with("gridcenter")`) → `GRIDCENTERATOMS` and `GRIDCENTERS` are matched → red.
+#[test]
+fn gridcenteratoms_is_not_a_position() {
+    let d = classify_docker(&format!("{STUDY}%docker GRIDCENTERATOMS {{0}} END END\n"), k_solute());
+    assert_eq!(rows_p(&d), ["P2"], "{d:?}");
+    let d = classify_docker(&format!("{STUDY}%scf GRIDCENTER 1 end\n"), k_solute());
+    assert_eq!(rows_p(&d), ["P2"], "{d:?}");
+    // A longer identifier is a different word: its leading run is not `gridcenter`.
+    let d = classify_docker(&format!("{STUDY}%docker GRIDCENTERS 1 END\n"), k_solute());
+    assert_eq!(rows_p(&d), ["P2"], "[ctl:gridcenter_prefix] {d:?}");
+    for word in ["GRIDCENTERATOMS", "gridcenteratoms", "GRIDCENTERS", "GRIDCENTER_X", "XGRIDCENTER", "GRID", "ALLOWMETALCOORD", ""] {
+        assert!(!is_gridcenter_word(word), "[ctl:gridcenter_prefix] {word:?}");
+    }
+    for word in ["GRIDCENTER", "gridcenter", "GridCenter[0]", "GRIDCENTER=1.0,2.0,3.0", "GRIDCENTER,1,2,3", "GRIDCENTER:1"] {
+        assert!(is_gridcenter_word(word), "{word:?}");
+    }
+}
+
+/// F-a: `GUEST "file"` stays P2: one block-level finding, not refused (decision 6's file-path rule
+/// shows Anton the path). NEGATIVE CONTROL (`ctl:guest_quoted`): treat a quoted path as R2 → red.
+#[test]
+fn p2_a_docker_guest_path_is_proposed_not_refused() {
+    let d = classify_docker(&format!("{STUDY}%docker GUEST \"g.xyz\" END\n"), k_solute());
+    assert_eq!(rows_p(&d), ["P2"], "[ctl:guest_quoted] {d:?}");
+    assert_eq!(proposed(&d).len(), 1);
+}
+
+/// The grant path (item 6): a `%docker` create whose method level a grant covers is PROPOSED with the
+/// P2 block finding alone, never SUBMITTED. NEGATIVE CONTROL (`ctl:docker_admit`): let
+/// `allowlist_findings` pass the `docker` block → SUBMITTED → red.
+#[test]
+fn a_docker_create_under_a_matching_grant_is_p2_not_submitted() {
+    let d = classify_docker(&docker_list("GRIDCENTERATOMS", "{26}"), k_solute());
+    assert_eq!(rows_p(&d), ["P2"], "[ctl:docker_admit] {d:?}");
+    // The control inside the test: the same job without the block is SUBMITTED under that grant, so
+    // the only thing between it and SUBMITTED is the `%docker` finding.
+    assert_eq!(classify_docker(STUDY, k_solute()), Disposition::Submitted);
 }

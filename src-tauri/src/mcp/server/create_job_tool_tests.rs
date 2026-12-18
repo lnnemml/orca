@@ -106,7 +106,7 @@ fn tools(c: &mut Client) -> Vec<Value> {
     c.response(2).unwrap()["result"]["tools"].as_array().unwrap().clone()
 }
 
-/// `create_job` is listed; its description carries the recovery sentence, stays ≤ 700 bytes and says
+/// `create_job` is listed; its description carries the recovery sentence, stays ≤ 800 bytes and says
 /// what the brief requires; its schema refuses unknown properties and carries the core's bounds.
 /// NEGATIVE CONTROLS: the router left out of the service (`REGISTERED`), the description without the
 /// sentence (`RECOVERY`) → red.
@@ -121,9 +121,12 @@ fn create_job_is_listed_with_its_description_and_schema() {
     let description = tool["description"].as_str().unwrap();
     assert!(description.contains(RECOVERY_SENTENCE), "RECOVERY: create_job's description lacks the recovery sentence: {description}");
     assert_eq!(description, CREATE_JOB_DESCRIPTION);
-    assert!(description.len() <= 700, "{} bytes", description.len());
-    assert_eq!(description.len(), 651, "the measured length with the 55-byte recovery sentence (B13 amendment, item 8)");
-    for says in ["assembles the input from the source", "No coordinates are accepted", "SUBMITTED", "PROPOSED", "REFUSED", "with its reasons", "A grant Anton made governs spending"] {
+    // 800, not the 700 of the other write tools: the `%docker` sentence (142 bytes, W3-D item 8) does not
+    // fit under 700 (651 + 142); `move_jobs` keeps 800 the same way.
+    assert!(description.len() <= 800, "{} bytes", description.len());
+    assert_eq!(description.len(), 793, "the measured length with the 55-byte recovery sentence (B13 amendment, item 8; W3-D item 8)");
+    // NEGATIVE CONTROL (`ctl:desc_docker`): drop the `%docker` sentence → this list and the length go red.
+    for says in ["%docker takes GRIDCENTERATOMS {…} END and BIAS { B i j } END lists", "0-based over the source's atoms", "such a job is proposed, not submitted", "assembles the input from the source", "No coordinates are accepted", "SUBMITTED", "PROPOSED", "REFUSED", "with its reasons", "A grant Anton made governs spending"] {
         assert!(description.contains(says), "the description says `{says}`: {description}");
     }
     let schema = &tool["inputSchema"];

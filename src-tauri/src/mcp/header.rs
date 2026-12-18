@@ -4,10 +4,13 @@
 //! classifier can list all REFUSED reasons at once.
 //!
 //! **The scanner (C7).** Each line is lexed with `#` comments stripped and `"…"` strings and
-//! `{…}` constraint entries kept as single tokens, so a quoted `"end"` or a `# end` comment never
-//! closes a block. Depth is tracked: inside `%geom`, `Constraints` and `Scan` open a sub-block
-//! that its own `end` closes (the sub-block set of `src/scene/geomBlock.ts`). A first-`end`
-//! scanner would read `%geom Constraints … end end` wrongly.
+//! `{…}` entries kept as single tokens, so a quoted `"end"` or a `# end` comment never closes a
+//! block. Depth is tracked: inside `%geom`, `Constraints` and `Scan` open a sub-block that its own
+//! `end` closes (the `%geom` set of `src/scene/geomBlock.ts`); inside `%docker`, `GRIDCENTERATOMS`
+//! and `BIAS` do the same (ADR-027 W3-D; the `%docker` set is Rust-only, `wiki/orca/docker.md`). A
+//! first-`end` scanner would read `%geom Constraints … end end` wrongly. A `%docker` list sub-block
+//! holds exactly one non-empty `{…}` list, and each list keyword appears once per block; anything
+//! else is a [`Violation`], and so is a `{…}` anywhere else in a `%docker` block (item 11).
 //!
 //! **Fail closed.** The lexer refuses what it cannot read unambiguously: an unterminated quote or
 //! brace, a `#` inside a quoted string or a brace (ORCA's reading of it has no run record), text
@@ -21,7 +24,8 @@ pub enum TokenKind {
     Word,
     /// A `"…"` string; [`Token::text`] keeps the quotes.
     Quoted,
-    /// A `{…}` group (a `%geom Constraints` entry); [`Token::text`] keeps the braces.
+    /// A `{…}` group (a `%geom Constraints` entry, a `%docker` atom list); [`Token::text`] keeps
+    /// the braces.
     Braced,
 }
 
@@ -47,7 +51,8 @@ pub struct KeywordLine {
     pub tokens: Vec<String>,
 }
 
-/// A sub-block inside a block (`Constraints … end` or `Scan … end` inside `%geom`).
+/// A sub-block inside a block (`Constraints … end` or `Scan … end` inside `%geom`,
+/// `GRIDCENTERATOMS {…} end` or `BIAS {…} end` inside `%docker`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubBlock {
     /// Lowercased, e.g. `constraints`.
@@ -109,12 +114,36 @@ impl ParsedHeader {
     }
 }
 
-/// The sub-block keywords of a block: only `%geom` has any here (`src/scene/geomBlock.ts`).
+/// The sub-block keywords of a block: `%geom` (`src/scene/geomBlock.ts`) and `%docker`, whose two
+/// brace-list keywords are the ones a run recorded (`wiki/orca/docker.md`; Rust-only, the editor does
+/// not parse `%docker`).
 fn sub_block_keywords(block: &str) -> &'static [&'static str] {
     match block {
         "geom" => &["constraints", "scan"],
+        "docker" => &["gridcenteratoms", "bias"],
         _ => &[],
     }
+}
+
+/// Why a `%docker` list sub-block that is not exactly one non-empty `{…}` list is refused (R1). It
+/// is the only guard for `GRIDCENTERATOMS {26} ALLOWMETALCOORD TRUE END END`: the extra `END` closes
+/// the block, so the block closes and the stray words sit inside the sub-block.
+const DOCKER_LIST_SHAPE: &str = "a `%docker` list sub-block holds exactly one non-empty `{…}` list";
+
+/// Why a repeated `%docker` list sub-block is refused (R1): ORCA's reading of a repeat is unmeasured
+/// (rule #10), and the allowlist's "appears twice" check does not run for a non-allowlisted block.
+const DOCKER_LIST_REPEATED: &str =
+    "a `%docker` list sub-block appears twice in one block (ORCA's reading of a repeat is unmeasured)";
+
+/// Why a `{…}` that is a direct item of `%docker` is refused (R1). Only the two list sub-blocks were
+/// run (`wiki/orca/docker.md`), and the R6 range check reads only those: a list behind `=`, `[i]`, a
+/// bare one or after another keyword would skip R6, and an out-of-range `GRIDCENTERATOMS` index
+/// segfaults ORCA (ADR-027 W3-D, item 11).
+const DOCKER_LIST_OUTSIDE: &str = "a `{…}` list outside a `%docker` list sub-block";
+
+/// True for a `%docker` list sub-block holding exactly one `{…}` token with something inside.
+fn is_one_nonempty_list(sub: &SubBlock) -> bool {
+    matches!(sub.tokens.as_slice(), [t] if t.kind == TokenKind::Braced && !t.text.trim_matches(['{', '}']).trim().is_empty())
 }
 
 /// A short excerpt of a line for a reason string.
@@ -317,6 +346,9 @@ pub fn parse_header(text: &str) -> ParsedHeader {
             };
             if tok.is_word("end") {
                 if let Some(sub) = cur.sub.take() {
+                    if cur.block.name == "docker" && !is_one_nonempty_list(&sub) {
+                        h.violations.push(outside(DOCKER_LIST_SHAPE));
+                    }
                     cur.block.items.push(BlockItem::SubBlock(sub));
                 } else if let Some(Open { mut block, .. }) = open.take() {
                     block.closed = true;
@@ -335,13 +367,23 @@ pub fn parse_header(text: &str) -> ParsedHeader {
                 if cur.sub.is_some() {
                     h.violations.push(outside("a sub-block inside a sub-block"));
                 } else {
-                    cur.sub = Some(SubBlock { name: tok.text.to_ascii_lowercase(), line: line_no, tokens: Vec::new() });
+                    let name = tok.text.to_ascii_lowercase();
+                    let repeated = |b: &Block| b.items.iter().any(|i| matches!(i, BlockItem::SubBlock(s) if s.name == name));
+                    if cur.block.name == "docker" && repeated(&cur.block) {
+                        h.violations.push(outside(DOCKER_LIST_REPEATED));
+                    }
+                    cur.sub = Some(SubBlock { name, line: line_no, tokens: Vec::new() });
                 }
                 continue;
             }
             match cur.sub.as_mut() {
                 Some(sub) => sub.tokens.push(tok.clone()),
-                None => cur.block.items.push(BlockItem::Token(tok.clone())),
+                None => {
+                    if cur.block.name == "docker" && tok.kind == TokenKind::Braced {
+                        h.violations.push(outside(DOCKER_LIST_OUTSIDE));
+                    }
+                    cur.block.items.push(BlockItem::Token(tok.clone()));
+                }
             }
         }
     }

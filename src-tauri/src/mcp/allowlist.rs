@@ -8,7 +8,9 @@
 //! | `%cpcm` | `smd true`, `SMDsolvent "<name>"` | `wiki/orca/solvation.md` (form 2) |
 //!
 //! Anything else — another block, key, sub-block or value, any `Scan`, a constraint with a value,
-//! a bond/angle/dihedral constraint, a file path — is a [`P2Finding`] naming the block and key. Each
+//! a bond/angle/dihedral constraint, a file path — is a [`P2Finding`] naming the block and key. That
+//! includes `%docker`: its two list sub-blocks parse (`header.rs`, ADR-027 W3-D) and R6 range-checks
+//! their atom indices ([`docker_list_entries`]), but the block stays one block-level finding. Each
 //! admitted value is the form a run recorded (rule #10): `Calc_Hess true`, not `false`; `smd true`;
 //! a quoted solvent name. A key that appears twice, and a block that appears twice, are findings
 //! too, because which one ORCA honours has no run record.
@@ -43,6 +45,23 @@ pub struct ConstraintEntry {
     /// once a trailing `C` flag is set aside (as `parseConstraintToken` in `constraints.ts`). A token
     /// that is not an index is kept, never dropped: [`parse_index`] refuses it and R6 refuses the job.
     pub index_tokens: Vec<String>,
+}
+
+/// Which `%docker` list sub-block an entry belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockerList {
+    GridCenterAtoms,
+    Bias,
+}
+
+/// The `{…}` list of one `%docker` list sub-block, for R6 (ADR-027 W3-D, item 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerListEntry {
+    pub list: DockerList,
+    /// The list as written, e.g. `{0:2 5}`.
+    pub text: String,
+    /// The whitespace-separated tokens inside the braces, as written, none dropped.
+    pub items: Vec<String>,
 }
 
 /// An atom index as ORCA's `%geom` writes it: ASCII digits only, within `u32`. Anything else —
@@ -94,10 +113,32 @@ pub fn constraint_entries(header: &ParsedHeader) -> Vec<ConstraintEntry> {
     out
 }
 
+/// Every list of every `%docker` block's `GRIDCENTERATOMS` and `BIAS` sub-blocks, as written. Every
+/// `{…}` token of a sub-block is read, so a sub-block the shape rule already refused (R1) cannot hide a
+/// list from R6.
+pub fn docker_list_entries(header: &ParsedHeader) -> Vec<DockerListEntry> {
+    let mut out = Vec::new();
+    for block in header.blocks.iter().filter(|b| b.name == "docker") {
+        for item in &block.items {
+            let BlockItem::SubBlock(sub) = item else { continue };
+            let list = match sub.name.as_str() {
+                "gridcenteratoms" => DockerList::GridCenterAtoms,
+                "bias" => DockerList::Bias,
+                _ => continue,
+            };
+            for tok in sub.tokens.iter().filter(|t| t.kind == TokenKind::Braced) {
+                let items = brace_inner(tok).into_iter().map(str::to_string).collect();
+                out.push(DockerListEntry { list, text: tok.text.clone(), items });
+            }
+        }
+    }
+    out
+}
+
 /// True for an index written the way the recorded runs wrote one: `0`, or digits not starting with
 /// `0`. `007` reads as 7 in any integer parser, but no run recorded how ORCA reads it, so the
 /// allowlist does not admit it (R6 still range-checks its value).
-fn is_recorded_index_form(token: &str) -> bool {
+pub(crate) fn is_recorded_index_form(token: &str) -> bool {
     token == "0" || !token.starts_with('0')
 }
 

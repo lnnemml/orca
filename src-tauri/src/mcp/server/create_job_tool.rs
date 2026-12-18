@@ -21,7 +21,8 @@ use super::read_tools::respond;
 use super::service::{recovery_sentence, McpService};
 use crate::mcp::create_job::CreateJobArgs;
 
-/// `create_job`'s description: what the app does with the call, the three results, and the grant.
+/// `create_job`'s description: what the app does with the call, the three results, the grant, and the
+/// `%docker` lists (ADR-027 W3-D, item 8).
 pub const CREATE_JOB_DESCRIPTION: &str = concat!(
     "Create an ORCA job. The app assembles the input from the source: your header (the ! lines and % ",
     "blocks, without %maxcore) plus the source's geometry, charge and multiplicity. No coordinates are ",
@@ -30,6 +31,8 @@ pub const CREATE_JOB_DESCRIPTION: &str = concat!(
     "SUBMITTED (handed to the target), PROPOSED (a draft Anton runs) or REFUSED, each with its ",
     "reasons. A grant Anton made governs spending: without an active grant covering the target and ",
     "the method, nothing is submitted. ",
+    "%docker takes GRIDCENTERATOMS {…} END and BIAS { B i j } END lists, 0-based over the source's atoms; ",
+    "such a job is proposed, not submitted. ",
     recovery_sentence!()
 );
 

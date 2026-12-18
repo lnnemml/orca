@@ -9,9 +9,12 @@
 
 use serde::Serialize;
 
-use super::allowlist::{allowlist_findings, constraint_entries, parse_index, P2Finding};
+use super::allowlist::{
+    allowlist_findings, constraint_entries, docker_list_entries, is_recorded_index_form, parse_index, DockerList,
+    DockerListEntry, P2Finding,
+};
 use super::charge_mult::{ChargeMult, ChargeMultError};
-use super::header::{BlockItem, ParsedHeader, Violation};
+use super::header::{BlockItem, ParsedHeader, TokenKind, Violation};
 use super::signature::{has_keyword, is_pal_token, method_signature, MethodSignature};
 use crate::parse::elements::z_of;
 
@@ -142,7 +145,7 @@ pub enum SourceProblem {
 pub enum RefusedReason {
     /// R1: lines outside the closed grammar; the first is quoted, `more` counts the rest.
     OutsideGrammar { line: usize, excerpt: String, why: String, more: usize },
-    /// R2: coordinates in the text (a `*` line or a `%coords` block).
+    /// R2: coordinates in the text (a `*` line, a `%coords` block or a `%docker GRIDCENTER` position).
     Coordinates { line: usize, excerpt: String },
     /// R3: compute shape set by the model (`%pal`, `%maxcore`, `! PALn`).
     ComputeShape { what: String },
@@ -155,9 +158,13 @@ pub enum RefusedReason {
     /// R5: a charge or multiplicity so large that the electron count overflows (checked
     /// arithmetic; a wrapped count could pass the parity test by accident).
     ChargeMultOutOfRange { charge: i64, multiplicity: i64 },
-    /// R6: a constraint atom index that is not an integer in `[0, atom_count)`; `bad` holds the
-    /// tokens as written (an unreadable one included, never dropped).
-    ConstraintIndex { entry: String, bad: Vec<String>, atom_count: usize },
+    /// R6: an atom index of `list` (`constraint`, or a `%docker` `GRIDCENTERATOMS` or `BIAS` list)
+    /// that is not an integer in `[0, atom_count)`; `bad` holds the tokens as written (an unreadable
+    /// one included, never dropped).
+    AtomIndex { list: &'static str, entry: String, bad: Vec<String>, atom_count: usize },
+    /// R6: an atom list whose form is not one a run recorded (`07`, `a:a`, a duplicate, a `BIAS` with
+    /// an unrun shape); `why` names the form.
+    AtomListForm { list: &'static str, entry: String, why: String },
     /// R7: a `%geom Scan` without an Opt-family token.
     ScanWithoutOpt,
     /// R8: too many open proposals.
@@ -179,7 +186,7 @@ impl RefusedReason {
             RefusedReason::UnknownElement { .. }
             | RefusedReason::ParityImpossible { .. }
             | RefusedReason::ChargeMultOutOfRange { .. } => "R5",
-            RefusedReason::ConstraintIndex { .. } => "R6",
+            RefusedReason::AtomIndex { .. } | RefusedReason::AtomListForm { .. } => "R6",
             RefusedReason::ScanWithoutOpt => "R7",
             RefusedReason::TooManyProposals { .. } => "R8",
             RefusedReason::Neb { .. } => "R9",
@@ -220,10 +227,13 @@ impl RefusedReason {
             RefusedReason::ChargeMultOutOfRange { charge, multiplicity } => format!(
                 "charge {charge} and multiplicity {multiplicity} are outside any electron count"
             ),
-            RefusedReason::ConstraintIndex { entry, bad, atom_count } => format!(
-                "constraint `{entry}` names atom index {}, not an integer in 0..{atom_count} (0-based)",
+            RefusedReason::AtomIndex { list, entry, bad, atom_count } => format!(
+                "{list} `{entry}` names atom index {}, not an integer in 0..{atom_count} (0-based)",
                 bad.join(", ")
             ),
+            RefusedReason::AtomListForm { list, entry, why } => {
+                format!("{list} `{entry}` is not a form recorded by a run: {why}")
+            }
             RefusedReason::ScanWithoutOpt => {
                 "a %geom Scan needs an Opt-family keyword; without one ORCA runs a single point".into()
             }
@@ -335,7 +345,18 @@ pub(crate) fn normalise_element(symbol: &str) -> String {
     }
 }
 
-/// R1 and R2 from the parser's violations, plus R2/R3 from block names and R3/R9 from keywords.
+/// True for a `%docker` word that is, or begins as, the `GRIDCENTER` keyword (F-b): its leading
+/// `[A-Za-z0-9_]` run, ASCII case-folded, is `gridcenter`. Our lexer splits words on space, tab and
+/// `#` only, and the manual allows an optional `=` and an array index, so `GRIDCENTER=1,2,3`,
+/// `GridCenter[0] 1.0` and `GRIDCENTER,1,2,3` are one word each. `GRIDCENTERATOMS` has the run
+/// `gridcenteratoms` and is not matched.
+pub(crate) fn is_gridcenter_word(text: &str) -> bool {
+    let run: String = text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    run.eq_ignore_ascii_case("gridcenter")
+}
+
+/// R1 and R2 from the parser's violations, plus R2/R3 from block names, R2 from a `%docker
+/// GRIDCENTER` position and R3/R9 from keywords.
 fn header_rows(header: &ParsedHeader, out: &mut Vec<RefusedReason>) {
     let mut outside: Vec<(usize, &str, &str)> = Vec::new();
     for v in &header.violations {
@@ -359,6 +380,17 @@ fn header_rows(header: &ParsedHeader, out: &mut Vec<RefusedReason>) {
             "coords" => out.push(RefusedReason::Coordinates { line, excerpt: "%coords".into() }),
             "pal" | "maxcore" => out.push(RefusedReason::ComputeShape { what: format!("%{name}") }),
             _ => {}
+        }
+    }
+    // `GRIDCENTER x, y, z` is a Cartesian position the model would write (ADR-027 W3-D, F-b);
+    // `GRIDCENTERATOMS` names the same place by reference.
+    for block in header.blocks.iter().filter(|b| b.name == "docker") {
+        for item in &block.items {
+            if let BlockItem::Token(t) = item {
+                if t.kind == TokenKind::Word && is_gridcenter_word(&t.text) {
+                    out.push(RefusedReason::Coordinates { line: t.line, excerpt: "%docker GRIDCENTER".into() });
+                }
+            }
         }
     }
     for k in header.keywords() {
@@ -438,9 +470,123 @@ fn source_rows(header: &ParsedHeader, source: &Result<ResolvedSource, String>, o
             .filter(|t| parse_index(t).is_none_or(|i| i as usize >= n))
             .collect();
         if !bad.is_empty() {
-            out.push(RefusedReason::ConstraintIndex { entry: entry.text, bad, atom_count: n });
+            out.push(RefusedReason::AtomIndex { list: "constraint", entry: entry.text, bad, atom_count: n });
         }
     }
+    // R6 (ADR-027 W3-D): the `%docker` atom lists, against the same count. n is the source's atom
+    // count in both modes: the main `* xyz` is the host in plain DOCKER and the solute in SOLVATOR.
+    for entry in docker_list_entries(header) {
+        docker_list_rows(&entry, n, out);
+    }
+}
+
+/// What is wrong with one `%docker` list: `bad` are tokens that are not an integer in `[0, n)`
+/// (unreadable or out of range); `forms` are the ways a readable one is not a form a run recorded.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ListFindings {
+    bad: Vec<String>,
+    forms: Vec<String>,
+}
+
+/// The R6 reasons of one `%docker` list entry, if any.
+fn docker_list_rows(entry: &DockerListEntry, n: usize, out: &mut Vec<RefusedReason>) {
+    let (list, found) = match entry.list {
+        DockerList::GridCenterAtoms => ("%docker GRIDCENTERATOMS list", grid_center_atoms_findings(&entry.items, n)),
+        DockerList::Bias => ("%docker BIAS list", bias_findings(&entry.items, n)),
+    };
+    if !found.bad.is_empty() {
+        out.push(RefusedReason::AtomIndex { list, entry: entry.text.clone(), bad: found.bad, atom_count: n });
+    }
+    if !found.forms.is_empty() {
+        out.push(RefusedReason::AtomListForm { list, entry: entry.text.clone(), why: found.forms.join("; ") });
+    }
+}
+
+/// `GRIDCENTERATOMS`: every token is an index or a range `a:b` (`a < b`), each end an index
+/// [`parse_index`] reads in a recorded form, all in `[0, n)`, and no index twice after the ranges are
+/// expanded. Measured: an index equal to n segfaults ORCA (`wiki/orca/docker.md`). Anything else — a
+/// comma, a sign, a letter, a third `:` — is `bad`; ranges are expanded only once their ends are
+/// in range, so a huge `0:4294967295` is never walked.
+fn grid_center_atoms_findings(items: &[String], n: usize) -> ListFindings {
+    let mut f = ListFindings::default();
+    if items.is_empty() {
+        f.forms.push("an empty list".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for token in items {
+        let ends: Vec<&str> = token.split(':').collect();
+        let parsed: Option<Vec<u32>> = if ends.len() <= 2 { ends.iter().map(|e| parse_index(e)).collect() } else { None };
+        let Some(parsed) = parsed.filter(|p| p.iter().all(|i| (*i as usize) < n)) else {
+            f.bad.push(token.clone());
+            continue;
+        };
+        if let Some(e) = ends.iter().find(|e| !is_recorded_index_form(e)) {
+            f.forms.push(format!("`{e}` is not an index form recorded by a run"));
+            continue;
+        }
+        let covered = match parsed.as_slice() {
+            [a, b] if a >= b => {
+                f.forms.push(format!("the range `{token}` needs a < b (`a:a` and `a > b` were not run)"));
+                continue;
+            }
+            [a, b] => *a..=*b,
+            [a] => *a..=*a,
+            _ => continue, // unreachable: `ends` has one or two parts
+        };
+        for i in covered {
+            if !seen.insert(i) {
+                f.forms.push(format!("index {i} appears twice (a duplicate, after range expansion, was not run)"));
+            }
+        }
+    }
+    f
+}
+
+/// True for `\d+(\.\d+)?` over ASCII digits: the form of every `Rmin` and `E` a run used (no sign,
+/// no exponent).
+fn is_plain_decimal(text: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match text.split_once('.') {
+        Some((whole, frac)) => digits(whole) && digits(frac),
+        None => digits(text),
+    }
+}
+
+/// `BIAS`: exactly `{ B i j }` or `{ B i j Rmin E }` (the forms run: 0 or 2 trailing values), with an
+/// upper-case `B`, `i` an index form, `j` an index form in `[0, n)` (ORCA does not refuse a `j` in
+/// `[n, n + n_guest)`: plain DOCKER accepts it, SOLVATOR places no solvent, exit 0), and `Rmin` and
+/// `E` plain decimals. `i` is not range-checked: the guest's atom count is not known before the run,
+/// and an `i` past it is a clean ORCA error (exit 25). The manual's third value `alpha` was never run,
+/// so a list holding one is refused.
+fn bias_findings(items: &[String], n: usize) -> ListFindings {
+    const FORMS: &str = "`{ B i j }` or `{ B i j Rmin E }`";
+    let mut f = ListFindings::default();
+    let (i, j, values) = match items {
+        [_, i, j] => (i, j, &items[3..]),
+        [_, i, j, _, _] => (i, j, &items[3..]),
+        _ => {
+            f.forms.push(format!("a `BIAS` list is {FORMS}, not {} token(s)", items.len()));
+            return f;
+        }
+    };
+    if items[0] != "B" {
+        f.forms.push(format!("the first token is `{}`, not an upper-case `B`", items[0]));
+    }
+    if parse_index(i).is_none() || !is_recorded_index_form(i) {
+        f.forms.push(format!("`i` (`{i}`) is not an index form recorded by a run"));
+    }
+    match parse_index(j) {
+        Some(x) if (x as usize) < n => {
+            if !is_recorded_index_form(j) {
+                f.forms.push(format!("`j` (`{j}`) is not an index form recorded by a run"));
+            }
+        }
+        _ => f.bad.push(j.clone()),
+    }
+    for v in values.iter().filter(|v| !is_plain_decimal(v)) {
+        f.forms.push(format!("`{v}` is not a plain decimal (no sign, no exponent) as `Rmin` and `E` were run"));
+    }
+    f
 }
 
 /// True when the header has a `%geom` block with a `Scan` sub-block.

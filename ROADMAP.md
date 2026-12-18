@@ -1739,7 +1739,7 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
               B13 relay reconnect ✅ `c1587a8` (ADR-027 B13 amendment; live gate 2026-12-13); carried LOWs of U3/U4/L5 ✅ `aaa8351` + `b219fe2`
         - [ ] **Wave 3 — geometry:** ADR-029 geometry by operations (B14; first units B2 → B3 → B1);
               A2 `%DOCKER` nested `END` (probe ✅ 2026-12-17 `wiki/orca/docker.md`; ADR-027 **W3-D amendment accepted
-              2026-12-17**; unit W3-D next); A9 memory model (probe, before DLPNO); probes IRC + SOLVATOR split ✅ 2026-12-17
+              2026-12-17**; unit W3-D ✅ — live check 2026-12-18, NSOLV 4 through MCP); A9 memory model (probe, before DLPNO); probes IRC + SOLVATOR split ✅ 2026-12-17
               (`wiki/orca/irc.md`, `solvator.md`)
         - B8 (allowlist widened by a grant) only on the M5 journal's metrics
       - **Candidates after M5** (from the external review of 2026-11-24, `wiki/log.md`; ideas only,

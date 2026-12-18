@@ -663,6 +663,21 @@ mod tests {
         assert_eq!(outcome(&snap), failed(FailReason::NoNormalTermination));
     }
 
+    /// The remote row 6 for a no-solvent SOLVATOR run (ADR-027 W3-D, item 5): exit 0 and the
+    /// `ORCA-SOLVATOR TERMINATED NORMALLY` banner as the last line of the tail is `NoNormalTermination`;
+    /// the real tail of a finished SOLVATOR run is `Completed`. Same fixtures and the same control
+    /// (`ctl:marker_prefix`) as `local_backend`'s test.
+    #[test]
+    fn row6_a_solvator_banner_without_the_orca_marker_fails() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp/docker/");
+        let mut snap = dead(running());
+        snap.exit_code = Some(b"0\n".to_vec());
+        snap.output_tail = std::fs::read(format!("{dir}solvator_x_k7_tail_with_banner.out")).unwrap();
+        assert_eq!(outcome(&snap), failed(FailReason::NoNormalTermination), "[ctl:marker_prefix]");
+        snap.output_tail = std::fs::read(format!("{dir}solvator_s_k7_tail.out")).unwrap();
+        assert_eq!(outcome(&snap), Outcome::Completed { late_cancel: false });
+    }
+
     #[test]
     fn row6_nonzero_exit_fails() {
         let mut snap = finished_cleanly(running());

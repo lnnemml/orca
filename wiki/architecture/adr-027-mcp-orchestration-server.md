@@ -240,19 +240,24 @@ The disposition comes from **`classify_mcp_job`**, a pure function. Its inputs a
 **The header grammar is closed.** Every line is one of: a `!` line, a `%` block through its `end`,
 a `#` comment, or blank. Nothing else is accepted.
 
+*(W3-D, 2026-12-17: `%docker` gains two list sub-blocks, `GRIDCENTERATOMS` and `BIAS`, and the grammar stays
+closed — see "Amendment (2026-12-17) — W3-D" below, items 2 and 3.)*
+
 **REFUSED rows.** These mirror or exceed what the human path refuses (ADR-014's amendment: the AI
 path refuses where the human path warns):
 
 - **R1** — a line outside the grammar. This includes `$new_job` and any second job.
 - **R2** — coordinates in the text: any `*` geometry block (`* xyz`, `* int`, `* gzmt`,
-  `* xyzfile`), or a `%coords` block.
+  `* xyzfile`), or a `%coords` block. W3-D adds a `%docker GRIDCENTER` position
+  (amendment item 4, F-b).
 - **R3** — `%pal`, `%maxcore` or a `! PAL<n>` token. Compute shape belongs to the app (ADR-025;
   ADR-024 o26). ADR-025 records as unmeasured which of `! PALn` and `%pal` ORCA honours.
 - **R4** — the source does not resolve, is not terminal-successful, or is an optimization with
   `converged == Some(false)` (`results.rs:252`).
 - **R5** — the source's charge and multiplicity are parity-impossible.
 - **R6** — a constraint atom index is out of range for the source. This mirrors
-  `NewJobScreen.tsx:1394–1400`, where a draft "would be an un-runnable landmine".
+  `NewJobScreen.tsx:1394–1400`, where a draft "would be an un-runnable landmine". W3-D widens it to every atom
+  index list: `%docker GRIDCENTERATOMS` and the `j` of `BIAS` (amendment item 3).
 - **R7** — a `%geom Scan` without an Opt-family token. This mirrors `scan.ts:367` and
   `NewJobScreen.tsx:1402–1406`.
 - **R8** — 50 open MCP proposals already exist, so Jobs cannot fill with unrun drafts.
@@ -2657,7 +2662,8 @@ Landed with B11 Part B (2026-12-15): the row is in decision 7's table.
 
 ## Amendment (2026-12-17) — W3-D: `%DOCKER` brace-list sub-blocks in the header grammar (research item A2)
 
-**Status:** **Accepted** (Anton, 2026-12-17), revision 3. Anchors at `369f7f8`. Unit W3-D not started.
+**Status:** **Accepted** (Anton, 2026-12-17), revision 3, with **item 11** added by Anton on 2026-12-18. Anchors at
+`369f7f8`. Unit W3-D: Part A + B verified (CODE, PASS WITH FINDINGS, tree `2e8467c`); live check passed 2026-12-18 (`log.md`).
 - DESIGN round 2: **PASS WITH FINDINGS** — 2 MED, 5 LOW, no new fork. All applied in revision 3:
   - MED: `GRIDCENTER` could be dodged by a one-token spelling;
   - MED: the `reconstruct` tripwire test was aimed at a line the tripwire skips;
@@ -2800,8 +2806,9 @@ The change is that such a job can be **proposed** at all. Today it is REFUSED (R
    Failed both locally (`detect_completion`) and remotely (row 6, `NoNormalTermination`).
 
    **Open question:** whether a **partial** placement (molecule k of NSOLV > 1 fails) behaves the same. Every
-   SOLVATOR probe used NSOLV 1; the research uses 4. The `j < n` check is conservative either way. The first real
-   NSOLV-4 run with a bias settles it, and its result is recorded in docker.md.
+   SOLVATOR probe used NSOLV 1; the research uses 4. The `j < n` check is conservative either way.
+   - *2026-12-18, live check:* the first real NSOLV-4 run through MCP placed all four molecules (docker.md). A
+     partial failure has still not been seen, so the question stays open.
 
 6. **Other readers of `parse_header` (they now see `%docker` with no violation).**
    - **The signature, `signature.rs` `of_level_text` and `opt_signature_of` (`resolve.rs:214`, P3).** `%docker` is
@@ -2879,8 +2886,9 @@ The change is that such a job can be **proposed** at all. Today it is REFUSED (R
      - The "R1–R9" mentions (`mcp/mod.rs:14`, `steps.rs:75`, `classify_tests.rs:1`) stay as they are, because no row
        is added.
    - **Part B:**
-     - `CREATE_JOB_DESCRIPTION` (`create_job_tool.rs:24-33`) gains one sentence, within the existing description
-       cap: "`%docker` takes `GRIDCENTERATOMS {…} END` and `BIAS { B i j } END` lists, 0-based; such a job is
+     - `CREATE_JOB_DESCRIPTION` (`create_job_tool.rs:24-33`) gains one sentence. Its cap rises from 700 to
+       800 bytes, as `move_jobs` already keeps (793 measured; the sentence is 142 bytes and did not fit under 700,
+       found in Part B): "`%docker` takes `GRIDCENTERATOMS {…} END` and `BIAS { B i j } END` lists, 0-based; such a job is
        proposed, not submitted."
      - The live check.
    - **Live check.** From a research session, propose the S4-23 header on a real K⁺ solute through MCP. It must
@@ -2895,3 +2903,24 @@ The change is that such a job can be **proposed** at all. Today it is REFUSED (R
 10. **Left open, not refused.** The grammar admits a key, its `{…}` list and its `END` on separate lines. No run used
     that layout. ORCA hard-errors on malformed `%docker` input (measured, docker.md), so a misreading fails loudly at
     Run, never silently. The job is PROPOSED in any case.
+
+11. **A `{…}` at the top level of `%docker` is R1** (added 2026-12-18 on the Part A CODE review; Anton chose option
+    (i) over a second leading-run detector).
+    - **The gap.** The verifier found that a list which does not become a sub-block skips R6 and is only P2:
+      `GRIDCENTERATOMS= {99} END`, `GRIDCENTERATOMS[0] {99} END`, a bare `{99} END`, `NREPEATGUEST {99} END`, and
+      `Constraints {C 0 C} end`. Each of these lexes as a plain word followed by a `Braced` token.
+    - **The rule.** Any `Braced` token that is a direct item of a `%docker` block, not inside a list sub-block, is R1:
+      "a `{…}` list outside a `%docker` list sub-block".
+    - **Why it is enough.** No run used such a form. The only brace lists ORCA's `%docker` was seen to take are the two
+      sub-blocks. A list behind `=` or `[i]` would need its own record before it is admitted.
+    - **Test:** each of the five forms is exactly `[R1]`. Control: drop the rule → P2 → red.
+
+12. **Accepted residual: a brace-less list spelling** (Anton, 2026-12-18, option (a), on the A+B CODE review).
+    - **What passes.** `GRIDCENTERATOMS=99 END`, `GRIDCENTERATOMS= 99 END`, `GRIDCENTERATOMS[0]=99 END` and
+      `GRIDCENTERATOMS= "{99}" END` lex as plain words or a quoted string, not as a list sub-block. They come back P2,
+      with no R6.
+    - **What is not known.** No run shows whether ORCA reads any of them as an atom list.
+    - **Why it is accepted.** The job is only PROPOSED, so Anton sees the block before Run. Nothing reaches ORCA
+      without him.
+    - **Rejected:** (b), R1 for any top-level `%docker` word whose leading run is `gridcenteratoms` or `bias`.
+      Reopen it if a run shows ORCA accepting such a spelling.

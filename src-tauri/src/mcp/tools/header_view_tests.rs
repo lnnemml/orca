@@ -338,3 +338,28 @@ fn ts_mode_is_named_and_the_stray_end_is_a_marker() {
     assert!(h.contains("  TS_Mode  # values not shown"), "{h}");
     assert!(h.contains("outside the header grammar"), "{h}");
 }
+
+/// A one-line `%docker … BIAS { B 0 8 2.0 200 } END END` reconstructs with no list value: a
+/// non-allowlisted block shows a sub-block as a name-only marker (`header_view.rs`), so no `{` reaches
+/// the model and no line trips the tripwire's `coordinate_row` (`B 0 8 2.0` is a label and three
+/// numbers). The tripwire skips a line that *starts* with `{`, and this line does not.
+/// NEGATIVE CONTROL (`ctl:docker_raw`): render the sub-block's tokens joined on one line instead of
+/// the marker → a `{` in the output and `coordinate_row` true → red.
+#[test]
+fn a_docker_list_reconstructs_as_a_name_only_marker() {
+    let input = format!("{W}%docker GRIDCENTERATOMS {{26}} END BIAS {{ B 0 8 2.0 200 }} END ALLOWMETALCOORD TRUE END\n{T}");
+    let shown = reconstruct(&input).unwrap();
+    assert!(!shown.contains('{') && !shown.contains('}'), "[ctl:docker_raw] {shown}");
+    for line in shown.lines() {
+        assert!(!coordinate_row(line, Field::Header), "[ctl:docker_raw] a line trips the tripwire: {line:?}");
+    }
+    assert_eq!(
+        shown,
+        "! B3LYP def2-SVP Opt\n%docker\n  # a gridcenteratoms sub-block at line 2, values not shown\n  # a bias sub-block at line 2, values not shown\n  ALLOWMETALCOORD  # values not shown\nend"
+    );
+    // The same header through `get_job`: nothing of the list and no withheld header.
+    let db = TestDb::new("tools-header-docker");
+    let out = served(&db, "docker_list", &input);
+    assert!(!out.contains("B 0 8") && !out.contains("2.0 200"), "{out}");
+    assert!(out.contains("a bias sub-block"), "{out}");
+}

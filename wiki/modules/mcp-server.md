@@ -47,9 +47,9 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | File | Contents |
 |---|---|
 | `mod.rs` | module docs and the submodule list |
-| `header.rs` | `parse_header` → `ParsedHeader { keyword_lines, blocks, nested_openers, violations }`; `Block`, `SubBlock`, `BlockItem`, `Token` (`Word`/`Quoted`/`Braced`), `Violation` (`OutsideGrammar`, `Coordinates`) |
+| `header.rs` | `parse_header` → `ParsedHeader { keyword_lines, blocks, nested_openers, violations }`; `Block`, `SubBlock`, `BlockItem`, `Token` (`Word`/`Quoted`/`Braced`), `Violation` (`OutsideGrammar`, `Coordinates`); `sub_block_keywords` (`%geom`: `Constraints`, `Scan`; `%docker`: `GRIDCENTERATOMS`, `BIAS`) |
 | `signature.rs` | `MethodSignature { keywords, solvation }` with `of_input` and `display`; `method_signature`; `NON_METHOD`; `is_pal_token` |
-| `allowlist.rs` | `allowlist_findings` → `Vec<P2Finding { block, key, detail }>`; `constraint_entries` → `Vec<ConstraintEntry { text, index_tokens }>`; `parse_index` (ASCII digits within `u32`) |
+| `allowlist.rs` | `allowlist_findings` → `Vec<P2Finding { block, key, detail }>`; `constraint_entries` → `Vec<ConstraintEntry { text, index_tokens }>`; `docker_list_entries` → `Vec<DockerListEntry { list, text, items }>` (the `%docker` `GRIDCENTERATOMS` and `BIAS` lists, as written); `parse_index` (ASCII digits within `u32`); `is_recorded_index_form` |
 | `charge_mult.rs` | `locate_charge_mult` → `Result<ChargeMult, ChargeMultError>` |
 | `classify.rs` | `classify_mcp_job(&ClassifyInput) -> Disposition`; the input types and the typed reasons (below); `MAX_OPEN_PROPOSALS = 50`, `OPT_FAMILY`, `FREQ_TYPE`, `NEB_FAMILY` |
 | `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver; `check_same_atoms` → `AtomsMismatch`, the atom comparison shared with `lineage::stamp_for` (ADR-031) |
@@ -135,12 +135,12 @@ every matching one is listed; only if none matches are the PROPOSED rows checked
 
 | Row | Where | Rule |
 |---|---|---|
-| R1 | `header.rs` `Violation::OutsideGrammar` → `RefusedReason::OutsideGrammar` | a line that is not `!`, a `%…end` block, a `#` comment or blank; text after a block's `end`; a block that never closes; a `%` block, `!` line or `$` line inside a block; an unterminated quote or brace, a `#` inside one, a control character or non-ASCII whitespace; **any line with two or more `#`**; **any non-ASCII character on a `!` line**. The first line is quoted and the rest counted |
-| R2 | `Violation::Coordinates`, and a `%coords` block anywhere | any `*` line, inside a block or not |
+| R1 | `header.rs` `Violation::OutsideGrammar` → `RefusedReason::OutsideGrammar` | a line that is not `!`, a `%…end` block, a `#` comment or blank; text after a block's `end`; a block that never closes; a `%` block, `!` line or `$` line inside a block; an unterminated quote or brace, a `#` inside one, a control character or non-ASCII whitespace; **any line with two or more `#`**; **any non-ASCII character on a `!` line**; **a `%docker` list sub-block whose body is not exactly one non-empty `{…}` list, and a `GRIDCENTERATOMS` or `BIAS` written twice in one `%docker`; a `{…}` that is a direct item of a `%docker` block, not inside a list sub-block** (see the grammar section). The first line is quoted and the rest counted |
+| R2 | `Violation::Coordinates`, a `%coords` block anywhere, and `classify.rs` `header_rows` | any `*` line, inside a block or not; **a `%docker` top-level word whose leading `[A-Za-z0-9_]` run, ASCII case-folded, is `gridcenter`** (`GRIDCENTER 1.0, 2.0, 3.0`, `GRIDCENTER=1,2,3`, `GridCenter[0] 1.0`, `GRIDCENTER,1,2,3`, a bare `GRIDCENTER`), a Cartesian position the model would write, whatever follows. `GRIDCENTERATOMS` (run `gridcenteratoms`) is not matched, and `GUEST "file"` is not R2 (it stays P2). The excerpt is `%docker GRIDCENTER` |
 | R3 | `classify.rs` `header_rows` | a `%pal` or `%maxcore` opener anywhere, or a `!` token matching `^PAL\d*$` in any case |
 | R4 | `source_rows` | unresolved; `terminal_success == Some(false)`; a job-derived source with `terminal_success == None`; `converged == Some(false)`; no atoms; charge/multiplicity unreadable — that reason is `ChargeMultError::kind_and_line`, a kind and a line, never the source's `* xyz` text (it reaches the model and the audit log) |
 | R5 | `source_rows` | an element unknown after case normalisation; or, with electrons = Σ Z − charge, multiplicity < 1, electrons < 0, odd (electrons + multiplicity − 1), or multiplicity − 1 > electrons. The arithmetic is checked: a charge or multiplicity that overflows the count is R5 (`ChargeMultOutOfRange`), never a wrapped number |
-| R6 | `source_rows` + `allowlist::constraint_entries` | an index token of **any** constraint entry (B/A/D/C) that `parse_index` cannot read as a `u32`, or that lies outside `[0, atom count)`. No index token is ever dropped: `{C 99999999999999999999 C}` is R6 |
+| R6 | `source_rows` + `allowlist::constraint_entries` + `allowlist::docker_list_entries` | an **atom index list** that does not hold. `RefusedReason::AtomIndex { list, entry, bad, atom_count }` names the list (`constraint`, `%docker GRIDCENTERATOMS list`, `%docker BIAS list`); `AtomListForm { list, entry, why }` is the same row for a form no run recorded. n is the source's atom count (the main `* xyz` is the host in plain DOCKER and the solute in SOLVATOR mode). **Constraints:** an index token of any entry (B/A/D/C) that `parse_index` cannot read as a `u32`, or that lies outside `[0, n)`; no index token is ever dropped (`{C 99999999999999999999 C}` is R6). **`GRIDCENTERATOMS`:** every token an index or a range `a:b` with `a < b`, each end a `parse_index` index written `0` or without a leading zero, all in `[0, n)` (an index equal to n segfaults ORCA), no index twice after the ranges are expanded; a comma, sign, letter or third `:` is R6. **`BIAS`:** exactly `{ B i j }` or `{ B i j Rmin E }` with an upper-case `B`, `i` and `j` in an index form, **`j` in `[0, n)`** (ORCA accepts a `j` in `[n, n + n_guest)`: plain DOCKER silently, SOLVATOR placing no solvent with exit 0), `Rmin` and `E` matching `\d+(\.\d+)?`; `i` is checked for form only (the guest's atom count is unknown before the run; an `i` past it is a clean ORCA error, exit 25); the manual's third value `alpha` was never run and is refused. Record: `orca/docker.md` |
 | R7 | `has_scan` | a `%geom Scan` without an `OPT_FAMILY` token |
 | R8 | `classify_mcp_job` | `open_proposals >= 50`; the count is `steps::open_proposals_conn` (`origin = 'mcp'`, `draft`, `grant_id IS NULL`), read inside step A's transaction |
 | R9 | `header_rows` | a `!` token in `NEB_FAMILY` (`NEB`, `NEB-TS`, `NEB-CI`), any case |
@@ -154,10 +154,30 @@ every matching one is listed; only if none matches are the PROPOSED rows checked
 
 `parse_header` lexes each line on its own. A `#` starts a comment. A `"…"` string and a `{…}`
 constraint entry are single tokens, so a quoted `"end"` and a `# end` comment never close a block.
-Inside `%geom`, `Constraints` and `Scan` open a sub-block that its own `end` closes, the sub-block
-set of `src/scene/geomBlock.ts`. So `%geom … Constraints … end … end` and the one-line
-`%cpcm smd true SMDsolvent "methanol" end` both parse. Other blocks have no sub-blocks here: a
-sub-block of an unknown block leaves a stray `end`, which is R1 (fail closed, never SUBMITTED).
+Inside `%geom`, `Constraints` and `Scan` open a sub-block that its own `end` closes, the `%geom` set
+of `src/scene/geomBlock.ts`. Inside `%docker`, `GRIDCENTERATOMS` and `BIAS` do the same (the two brace-list
+keywords a run recorded, `orca/docker.md`; the `%docker` set is Rust-only, the editor does not parse
+`%docker`). So `%geom … Constraints … end … end`, `%docker GRIDCENTERATOMS {26} END ALLOWMETALCOORD TRUE END`
+and the one-line `%cpcm smd true SMDsolvent "methanol" end` all parse. Other blocks have no sub-blocks
+here: a sub-block of an unknown block leaves a stray `end`, which is R1 (fail closed, never SUBMITTED).
+
+**A `%docker` list sub-block is strict (R1).** Its body is exactly one non-empty `{…}` token with at
+least one token inside the braces: an empty body, `{ }`, two brace tokens or a word inside it is "a
+`%docker` list sub-block holds exactly one non-empty `{…}` list". That rule is the only guard for
+`GRIDCENTERATOMS {26} ALLOWMETALCOORD TRUE END END`, where the forgotten inner `END` leaves the extra
+`END` to close the block. A missing inner `END` leaves the block unclosed ("block never closes") and an
+extra `END` leaves text after the block's `end`. **A repeated `GRIDCENTERATOMS` or `BIAS` in one `%docker` is R1**:
+ORCA's reading of a repeat is unmeasured, and the allowlist's "appears twice" check does not run for a
+non-allowlisted block. **A `{…}` at the top level of `%docker` is R1** ("a `{…}` list outside a `%docker`
+list sub-block"): `GRIDCENTERATOMS= {99} END`, `GRIDCENTERATOMS[0] {99} END`, a bare `{99} END`,
+`NREPEATGUEST {99} END` and `Constraints {C 0 C} end` each lex as a plain word then a `Braced` token, never a
+sub-block, so R6 would not range-check them, and an out-of-range `GRIDCENTERATOMS` index segfaults ORCA. No run
+used such a form; a list behind `=` or `[i]` would need its own record before it is admitted. `%geom` is
+untouched. Spacing inside the braces (`{26}`, `{ B 4 17 }`) is read the same, as one `Braced`
+token split on whitespace; that rests on our lexer, not on a run. A key, its list and its `END` on
+separate lines are admitted (no run used that layout; ORCA hard-errors on malformed `%docker` input, so a
+misreading fails loudly at Run, never silently). The job is PROPOSED in any case: `%docker` and `%solvator`
+stay off the allowlist (P2), so the list sub-blocks are range-checked (R6) but never SUBMITTED.
 
 The parser never fails. It returns what it recognised and every violation, so the classifier can list
 all REFUSED reasons at once.
@@ -204,7 +224,8 @@ send a job to Anton.
 | `%geom` | `Constraints` holding only `{C n C}` entries (upper-case `C`; an index `parse_index` reads, ASCII digits within `u32`, written `0` or without a leading zero) | `orca/constraints.md` |
 | `%cpcm` | `smd true`; `SMDsolvent "<name>"` (quoted; letters, digits, space, `-`, `,`, `(`, `)`, `'`) | `orca/solvation.md` (form 2) |
 
-Everything else is a P2 finding that names the block and the key: another block, key or sub-block
+Everything else is a P2 finding that names the block and the key (`%docker` is one block-level finding
+whatever it holds, `GUEST "file"` included: decision 6's file-path rule shows Anton the path): another block, key or sub-block
 (any `Scan`), another value (`Calc_Hess false`, `MaxIter 0`, an unquoted or path-like solvent), a
 constraint with a value, a B/A/D constraint, and a key or block given twice. Two layouts no run
 recorded are P2 too:
@@ -1219,7 +1240,7 @@ permit (`ConnState::drain`), is folded into the ledger's total, and only then re
   running when the connection dropped returns "outcome unknown" — check with `list_jobs` or `get_job`
   before repeating it — and if the tools stay unavailable, start a new client session (ADR-027 B13
   amendment, item 8). The description caps are pinned at the measured lengths (`get_job` 1,095 of
-  `< 1,100`, `move_jobs` 789 of `< 800`, `list_jobs` 939, `create_job` 651, `wait_for_jobs` 527,
+  `< 1,100`, `move_jobs` 789 of `< 800`, `list_jobs` 939, `create_job` 793 of `≤ 800` (651 before the `%docker` sentence), `wait_for_jobs` 527,
   `cancel_job` 521).
 - **`get_grant`** returns `{"grant": <GrantView or null>}`, read by `commands::mcp::current_grant_core`
   in `spawn_blocking` with `DbState` locked for that one read. A failure is a tool error with its
@@ -1596,7 +1617,7 @@ apart). So an unsubmitted uni draft reads `requested_target = "uni-id"`, `target
 both meanings are written into the tool descriptions `LIST_JOBS` and `GET_JOB`
 (`server/read_tools.rs`, from the shared `requested_target_meaning!` and `target_profile_id_meaning!`
 macros), under the caps the two job tools keep — 1,100 bytes for `get_job` and 1,000 for `list_jobs` (ADR-024
-o28; the other tools keep 700, `move_jobs` 800); `the_job_descriptions_say_what_each_null_target_means`
+o28; the other tools keep 700, `move_jobs` and `create_job` 800); `the_job_descriptions_say_what_each_null_target_means`
 pins both meanings in both. `list_jobs` has no `remote_host`, so its description points at `get_job`'s.
 
 **`get_job`** builds its projection field by field; no field carries `input_content` or the scene
@@ -1614,7 +1635,7 @@ so line numbers are the input's), parses it with M1a's `parse_header`, and emits
 | a key on the **display-only list** (`DISPLAY_INTEGER_KEYS`: `%pal nprocs`, `%scf MaxIter`, `%neb NImages`, `%geom Recalc_Hess`) with exactly one value of 1–9 digits | the key and the value; any other value: `# value not shown` |
 | a `%geom Constraints` entry `{T i … [v] [C]}` (T = B/A/D/C with its index count, ASCII-digit indices, an optional plain number, an optional `C`) | re-emitted from its parsed parts, the value as written |
 | any other key, in any block | its name only (an identifier), `# values not shown` |
-| any other entry or sub-block (`Scan`, …) | `# … not shown` with its line |
+| any other entry or sub-block (`Scan`, a `%docker` `GRIDCENTERATOMS` or `BIAS` list, …) | `# a <name> sub-block at line N, values not shown`, a name-only marker with its line; no list value, and no `{`, reaches the output |
 | `%coords`, `%pointcharges`, a block holding a nested `%` opener, a `*` line | a marker naming the kind and the line |
 | a `$…` line (a second job) | a marker; nothing after it is read |
 | a line the parser refuses | a marker with the parser's reason kind and the line (a run of lines with one reason is one marker), never the line |
@@ -1640,7 +1661,8 @@ end
 end
 ```
 
-**Known limitation.** The shared grammar knows only `Constraints` and `Scan` as `%geom` sub-blocks,
+**Known limitation.** The shared grammar knows only `Constraints` and `Scan` as `%geom` sub-blocks (and
+`GRIDCENTERATOMS` and `BIAS` as `%docker` ones),
 so `TS_Mode {B 0 1} end` closes `%geom` at that `end`: `TS_Mode` is named without its value and the
 later `end` becomes a refused-line marker. Safe, but the rest of that `%geom` is shown as markers.
 M1a's grammar is not changed for display.
@@ -1989,10 +2011,11 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
   file. Each call takes one of the connection's 4 permits in `call_tool`, like `get_grant`.
 - **`create_job`** is the same thin shell over `create_job_call`, with two differences: `call_tool`
   takes no permit for it (the handler takes one and moves it into the task), and its work runs in the
-  tracked task, not `on_blocking_pool`. Its description (`CREATE_JOB_DESCRIPTION`, ≤ 700 bytes) says
+  tracked task, not `on_blocking_pool`. Its description (`CREATE_JOB_DESCRIPTION`, 793 bytes, cap 800 as `move_jobs`) says
   the app assembles the input from the source, no coordinates are accepted, the result is SUBMITTED,
-  PROPOSED or REFUSED with its reasons, and a grant Anton made governs spending; it carries the
-  recovery sentence. An unknown argument (`coordinates`, `charge`) is a tool error, and nothing is
+  PROPOSED or REFUSED with its reasons, a grant Anton made governs spending, and `%docker` takes
+  `GRIDCENTERATOMS {…} END` and `BIAS { B i j } END` lists, 0-based over the source's atoms, such a job being
+  proposed, not submitted; it carries the recovery sentence. An unknown argument (`coordinates`, `charge`) is a tool error, and nothing is
   written. The result goes through `respond`.
 
 ## Clarifications (orchestrator, within ADR-027)

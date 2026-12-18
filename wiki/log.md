@@ -18263,3 +18263,105 @@ Prober, local ORCA 6.1.1, GFN2-xTB, about 45 runs, one at a time. Evidence is in
   - duplicate indices are checked after range expansion;
   - BIAS is pinned to upper-case `B` and `\d+(\.\d+)?`.
 - **Accepted by Anton, 2026-12-17 (revision 3).** The probe pages and the amendment are committed as docs. Next: unit W3-D Part A.
+
+## [2026-12-17] feat | W3-D Part A — %docker list sub-blocks in the MCP grammar, R6 atom index lists, GRIDCENTER as R2
+- ADR-027 W3-D amendment (revision 3), items 2–8, the pure core. No schema change; nothing wired to the tool description (Part B).
+- **Grammar** (`mcp/header.rs`): `sub_block_keywords("docker") = ["gridcenteratoms", "bias"]`. A `%docker` list sub-block's body must be
+  exactly one non-empty `{…}` token, else R1; a repeated `GRIDCENTERATOMS` or `BIAS` in one `%docker` is R1. `%geom` is unchanged.
+- **R6** (`allowlist::docker_list_entries`, `classify.rs`): `RefusedReason::ConstraintIndex` is renamed `AtomIndex` (+ `list`, the message
+  names it) and `AtomListForm` is added, both row R6. `GRIDCENTERATOMS`: index or `a:b` with `a < b`, `parse_index` + recorded form, in
+  `[0, n)`, no duplicate after range expansion. `BIAS`: exactly `{ B i j }` or `{ B i j Rmin E }`, upper-case `B`, `j ∈ [0, n)`, `i` form
+  only, `Rmin`/`E` match `\d+(\.\d+)?`. `is_recorded_index_form` is now `pub(crate)`.
+- **R2**: a `%docker` word whose leading `[A-Za-z0-9_]` run is `gridcenter` (`is_gridcenter_word`, in `header_rows`). `GUEST` stays P2.
+- Fixtures: `src-tauri/tests/fixtures/mcp/docker/` (the real tail of s-k7; x-k7's real tail with its `ORCA-SOLVATOR TERMINATED NORMALLY`
+  banner appended as the last line, synthetic because x-k7's real tail has no banner).
+- Docs: module page (grammar section, R1/R2/R6 rows, files table, `reconstruct` rows), ADR-027 decision 3 pointers (R2, R6, the closed-grammar
+  paragraph), the code doc comments of ADR item 8.
+- **Tests, each with its negative control, deliberately broken, observed red, restored byte-identical** (every control's own test went red;
+  the restore was checked by hash by the driver):
+  - research forms: `ctl:docker_keywords` (remove `docker` from `sub_block_keywords`) → `text after a block's end` / REFUSED;
+  - shape (`… {26} ALLOWMETALCOORD TRUE END END` → exactly `[R1]`, `{ }`, two brace tokens): `ctl:docker_shape` (drop the rule) → PROPOSED;
+  - repeated `GRIDCENTERATOMS`/`BIAS`: `ctl:docker_repeat` → PROPOSED, no violation;
+  - GRIDCENTERATOMS R6: `ctl:docker_skip` (skip the docker lists in R6) → `{6}` PROPOSED; `ctl:docker_range` (no `< n` test), `ctl:docker_order`
+    (accept `a >= b`), `ctl:docker_dup` (no duplicate check), `ctl:docker_dup_expand` (`{0:2 1}` passes), `ctl:docker_zero` (no recorded-form test)
+    each → PROPOSED;
+  - BIAS: `ctl:bias_j` (`{ B 0 6 }` passes), `ctl:bias_letter`, `ctl:bias_count`, `ctl:bias_number`, `ctl:bias_i` → the named case PROPOSED;
+  - R2: `ctl:gridcenter` (drop the rule), `ctl:gridcenter_whole_word` (`GRIDCENTER=1.0,2.0,3.0` escapes), `ctl:gridcenter_prefix`
+    (`GRIDCENTERATOMS` matched) → red; `GUEST "g.xyz"` stays one P2: `ctl:guest_quoted` (a quoted path as R2) → REFUSED;
+  - other readers: `ctl:docker_admit` (`allowlist_findings` passes `docker`) → SUBMITTED; `ctl:docker_sig` (`%docker` in the signature) → signatures
+    differ; `ctl:docker_profile` (`docker` in `ALLOWED_BLOCKS`) → member served; `ctl:docker_raw` (a sub-block rendered raw in `reconstruct`) → `{` in
+    the output and `coordinate_row` true;
+  - completion marker: `ctl:marker_prefix` (`TERMINATED NORMALLY` without `ORCA `) → the synthetic tail is Completed locally and
+    the remote row-6 test also fails; both red.
+- Counts: `cargo test --lib mcp::` 634 passed, 1 ignored; full `cargo test`: lib 2069 passed, 42 ignored; `mcp_relay_bin` 7 passed. `cargo clippy` is not
+  installed on this machine (not run).
+- Open item recorded, unchanged: a partial SOLVATOR placement (NSOLV > 1) is still unmeasured (ADR item 5); the first NSOLV-4 run with a bias settles it.
+- Next: Part B (the `create_job` tool description, then the live check).
+
+## [2026-12-18] feat | W3-D Part B — top-level %docker lists refused (item 11), create_job describes %docker
+
+Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 11) and lands item 8's Part B description sentence. No schema change.
+
+- **Item 11** (`src-tauri/src/mcp/header.rs`): a `Braced` token that is a direct item of a `%docker` block, not inside a list sub-block, is
+  `Violation::OutsideGrammar` "a `{…}` list outside a `%docker` list sub-block" (`DOCKER_LIST_OUTSIDE`), so R1. Before, `GRIDCENTERATOMS= {99} END`,
+  `GRIDCENTERATOMS[0] {99} END`, a bare `{99} END`, `NREPEATGUEST {99} END` and `Constraints {C 0 C} end` skipped R6 and came back only P2; an
+  out-of-range `GRIDCENTERATOMS` index segfaults ORCA (measured, `orca/docker.md`). `%geom` is untouched.
+- **`CREATE_JOB_DESCRIPTION`** (`server/create_job_tool.rs`) gains "`%docker takes GRIDCENTERATOMS {…} END and BIAS { B i j } END lists, 0-based over the
+  source's atoms; such a job is proposed, not submitted.`" (142 bytes). **The cap moves 700 → 800 for this tool:** the description was 651 bytes, so the
+  sentence cannot fit under 700 (793 with it); `move_jobs` keeps 800 the same way. The pinned length in `create_job_tool_tests.rs` is 651 → 793.
+- **Part A LOW fix:** the labels `ctl:docker_range` (`r6_grid_center_atoms_out_of_range_or_unreadable`) and `ctl:gridcenter_whole_word`
+  (`r2_a_docker_gridcenter_position_in_every_spelling`) are now in their assert messages and doc comments, so the Part A entry's mentions are true.
+- **Tests, each with its control, deliberately broken, observed red, restored byte-identical (sha256 of `header.rs` / `create_job_tool.rs` checked):**
+  - `header_tests::a_braced_list_at_the_top_level_of_docker_is_outside_the_grammar` (five forms, each exactly the one violation; a list in its own
+    sub-block and a `%geom Constraints` entry stay clean) and `classify_tests::r1_a_braced_list_outside_a_docker_sub_block_is_refused` (each form exactly
+    `[R1]`, REFUSED, on a 6-atom source): `ctl:docker_toplevel_list` (the guard disabled with `if false &&`) → red, `[ctl:docker_toplevel_list]
+    "%docker GRIDCENTERATOMS= {99} END\n": []` and `… GRIDCENTERATOMS= {99} END: Proposed([NotAllowlisted(… "block %docker is not on the allowlist")])`;
+  - `create_job_tool_tests::create_job_is_listed_with_its_description_and_schema` (the three says-phrases of the sentence, ≤ 800, 793): `ctl:desc_docker`
+    (the sentence removed) → red on the pinned length (`assertion left == right failed: the measured length …`).
+- Counts: `cargo test --lib mcp::` 636 passed, 1 ignored (634 + 2); full `cargo test`: lib 2071 passed, 42 ignored; `mcp_relay_bin` 7 passed. All Part A
+  tests unchanged and green.
+- Docs: module page (R1 row, grammar section, `create_job` description and the measured-lengths line).
+- Next: the live check (ADR item 8): the S4-23 header on a real K⁺ solute through MCP, PROPOSED with the P2 findings for `%solvator` and `%docker`.
+
+## [2026-12-18] decision | W3-D Part A+B verified (CODE, tree `2e8467c`); brace-less list spelling accepted as residual
+- Verifier CODE on Part A+B: **PASS WITH FINDINGS**, every finding LOW or INFO.
+  - Tree `2e8467c` matched at the start and again after the breaks.
+  - `mcp::` 636 passed; full suite: lib 2071 passed, `mcp_relay_bin` 7 passed.
+  - The controls bit (item 11, the description says-loop with a same-length filler, `ctl:docker_range`,
+    `ctl:gridcenter_whole_word`), and Part A's shape, BIAS `j < n` and marker controls were re-run.
+  - 26 attempts to slip a brace list past the check were all refused.
+- Doc LOWs fixed: `mcp-server.md` (`create_job` keeps 800) and the ADR status line.
+- **Anton, option (a):** `GRIDCENTERATOMS=99`-style brace-less spellings stay P2 with no R6, as an accepted
+  residual (ADR item 12). No run shows ORCA reading them as a list, and Anton sees every `%docker` block before Run.
+- Next: the live check from a research session, a narrow re-verify of the doc-only delta, then the commit on
+  Anton's approval.
+
+## [2026-12-18] milestone | W3-D live check passed (research session, MCP)
+- Anton ran `tauri dev` from the W3-D working tree (`git diff HEAD` sha256 `6f3eb683…`, as the research session
+  reported). The research session (sultones) used MCP `create_job` with source `job:d316e31a…` (TS C–C·K⁺, 27 atoms,
+  atom 26 = K⁺, checked with `get_geometry`).
+- **The S4-23 header is PROPOSED, not R1:** `%SOLVATOR NSOLV 4 END` + `%DOCKER GRIDCENTERATOMS {26} END
+  ALLOWMETALCOORD TRUE END`.
+  - On uni (`47526f8c…`) there were two P2 findings (`%solvator`, `%docker`), plus a P4 caused by uni's failed
+    connection test.
+  - On Local (`b40ce1af…`) there were exactly the two P2 findings.
+  - `get_job` shows `%docker` keys and the sub-block marker, with no list values.
+  - The New Job iteration kept the one-line form.
+- **The refusals:** each was REFUSED, and `list_jobs.total_count` showed no job created.
+  - `{27}` on 27 atoms → R6.
+  - `GRIDCENTER 1.0, 2.0, 3.0` → R2.
+  - A forgotten inner `END` → R1 (the shape reason).
+- **Anton's Run of `b40ce1af…` (NSOLV 4, Local):** completed in 446 s.
+  - All four DMF were placed: 75 atoms, no `XX` rows.
+  - Both terminators are present.
+  - The result is identical to the hand-built uni run `5029c937…` of 2026-12-02 (four Einter, final −113.53787257065 Eh).
+  - Recorded in `orca/docker.md`. The partial-placement question stays open, because no partial failure has been seen.
+- **Findings, not W3-D blockers:**
+  1. The R6 message "not an integer in 0..27 (0-based)" reads as if 27 were admitted. It is Rust's exclusive range,
+     and the wording predates W3-D (the constraint message). Follow-up: say "0..=26" or "0 ≤ i < 27".
+  2. A PROPOSED draft keeps its target (M4c): with uni unreachable it can only show "Run on university cluster".
+     Follow-up: allow a target change with reclassification, or offer no Run on a non-run target.
+  3. New Job's memory estimate for an iteration of that draft reads the inherited `%maxcore 2000` (≈16.5 GiB >
+     13.7 GiB), while MCP's local create fitted 1600. Not verified; it does not block.
+- Not exercised live: `BIAS { B i j } END` through MCP (unit-tested and probe-measured only).
+

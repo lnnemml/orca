@@ -137,3 +137,18 @@ fn a_signature_round_trips_through_its_stored_json() {
     let back: MethodSignature = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
+
+// --- `%docker` in a level (ADR-027 W3-D, item 6) --------------------------------------------------
+
+/// `%docker` is not part of a method signature: a level that holds the block (with its list
+/// sub-blocks, which parse now) reads strictly and equals the level without it. Before W3-D the list's
+/// inner `END` was a grammar violation, so the level was refused. NEGATIVE CONTROL (`ctl:docker_sig`):
+/// count a `%docker` block in the signature, as `%cpcm` is → the two signatures differ → red.
+#[test]
+fn a_docker_block_is_not_part_of_a_level_signature() {
+    let bare = "! XTB ALPB(DMF)\n";
+    let with_docker = "! XTB ALPB(DMF)\n%docker GRIDCENTERATOMS {26} END BIAS { B 4 17 } END ALLOWMETALCOORD TRUE END\n";
+    let level = MethodSignature::of_level_text(with_docker).expect("a level with a %docker block reads");
+    assert_eq!(Ok(level), MethodSignature::of_level_text(bare), "[ctl:docker_sig]");
+    assert_eq!(sig(with_docker), sig(bare), "[ctl:docker_sig]");
+}

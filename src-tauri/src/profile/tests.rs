@@ -1199,3 +1199,13 @@ fn linear_span_is_invariant_under_a_shift() {
         assert!(near(s.span_kcal, base.span_kcal, 1e-9) && s.tdts == base.tdts && s.tdi == base.tdi, "[ctl:zero_invariance] shift {shift}");
     }
 }
+
+/// A `%docker` job is refused by the profile table through `ALLOWED_BLOCKS`, whether or not its list
+/// sub-blocks parse (ADR-027 W3-D, item 6). NEGATIVE CONTROL (`ctl:docker_profile`): add `docker` to
+/// `ALLOWED_BLOCKS` → the member is served → red.
+#[test]
+fn a_docker_block_with_list_sub_blocks_is_still_refused() {
+    let h = format!("{OPT}\n%docker GRIDCENTERATOMS {{0}} END BIAS {{ B 0 1 }} END ALLOWMETALCOORD TRUE END");
+    let r = pair_with("ank", |m| m.input_content = input(&h, 0, &with_k(anion())));
+    assert_eq!(problems_of(&r, "ank"), vec![MemberProblem::BlockNotAllowed("docker".into())], "[ctl:docker_profile]");
+}
