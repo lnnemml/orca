@@ -23,13 +23,20 @@
 //! the assembly's re-parse is the check). A source deleted since the resolve keeps the ref with a
 //! NULL `source_job_id` (§5).
 //!
-//! **The stored target** (schema v25; ADR-027 M4c amendment, item 2). The same two writers store
-//! `jobs.mcp_target` ([`stamp_mcp_target`]): the `target_text` of the very
-//! [`Target`] value the caller fitted `%maxcore` for, in the statement that makes the row Claude's,
-//! inside step A's `BEGIN IMMEDIATE`. A REFUSED call inserts no job and stores nothing; step C's
-//! refund and the reconciliation never touch the column. An automatic retry copies its original's
-//! value unchanged (ADR-024 o29 item 5), so it runs where Claude assembled the original. [`refuse_off_target_conn`] is
-//! `submit_job`'s guard on it: an MCP draft runs where Claude assembled it, or not at all.
+//! **The stored target** (schema v25; ADR-027 M4c amendment, item 2; M4d amendment). Three writers
+//! store `jobs.mcp_target`, and each keeps it the target the stored input's `%maxcore` was fitted for:
+//! - step A ([`stamp_mcp_target`]): the `target_text` of the very [`Target`] value the caller fitted
+//!   `%maxcore` for, in the statement that makes the row Claude's, inside step A's `BEGIN IMMEDIATE`;
+//! - an automatic retry copies its original's value unchanged (ADR-024 o29 item 5), so it runs where
+//!   the original ran;
+//! - Anton's retarget (`super::retarget`, M4d) is the one writer that **changes** a stored value: it
+//!   re-fits `%maxcore` for the new target and writes both in one transaction.
+//!
+//! A REFUSED call inserts no job and stores nothing; step C's refund and the reconciliation never
+//! touch the column. [`refuse_off_target_conn`] is `submit_job`'s guard on it: an MCP draft runs on
+//! its stored target, or not at all. Because a retarget can land between that guard and a submit
+//! arm's own transition, each arm re-checks a mismatch in its transition
+//! ([`refuse_target_mismatch_conn`], M4d item 6).
 //!
 //! **The step-B window.** From step A's commit to step C's, the row holds `mcp_state =
 //! 'submitting'` and a `grant_id`; [`refuse_while_mcp_submitting`] is the guard of every command
@@ -81,6 +88,8 @@ pub struct McpReason {
     ///   `"cancel"` (the pre-row, and the outcome's `CancelResult` tag), `"detail"` (the
     ///   `CancelResult` as JSON), `"cancel_error"` (the cancel core's error);
     /// - `"group"`: `create_group`'s audit row (`super::create_group`);
+    /// - `"retarget"`: Anton moved the draft to another run target (`super::retarget`; ADR-027 M4d
+    ///   amendment, item 4): `%maxcore` before and after, the two targets, and any P4 it replaced;
     /// - `"more"`: how many reasons a bounded list left out.
     pub row: String,
     pub message: String,
@@ -130,16 +139,28 @@ impl McpReason {
     }
 }
 
+/// A job's stored reasons (`jobs.mcp_reasons`): none for NULL. A stored value that is not a reasons
+/// array is an error, never read as empty and never overwritten (rule #9). Shared by every writer of
+/// the column ([`reasons_with`], and Anton's retarget, `super::retarget`).
+pub(crate) fn stored_reasons(job_id: &str, stored: Option<&str>) -> Result<Vec<McpReason>, AppError> {
+    match stored {
+        None => Ok(Vec::new()),
+        Some(json) => serde_json::from_str(json)
+            .map_err(|e| AppError::Internal(format!("job {job_id}: mcp_reasons is not readable: {e}"))),
+    }
+}
+
+/// `reasons` as the column stores them (a JSON array).
+pub(crate) fn reasons_json(job_id: &str, reasons: &[McpReason]) -> Result<String, AppError> {
+    serde_json::to_string(reasons).map_err(|e| AppError::Internal(format!("job {job_id}: mcp_reasons: {e}")))
+}
+
 /// A job's reasons with `extra` appended. A stored value that is not a reasons array is an error,
 /// never overwritten (rule #9).
 fn reasons_with(job_id: &str, stored: Option<&str>, extra: &[McpReason]) -> Result<String, AppError> {
-    let mut all: Vec<McpReason> = match stored {
-        None => Vec::new(),
-        Some(json) => serde_json::from_str(json)
-            .map_err(|e| AppError::Internal(format!("job {job_id}: mcp_reasons is not readable: {e}")))?,
-    };
+    let mut all = stored_reasons(job_id, stored)?;
     all.extend_from_slice(extra);
-    serde_json::to_string(&all).map_err(|e| AppError::Internal(format!("job {job_id}: mcp_reasons: {e}")))
+    reasons_json(job_id, &all)
 }
 
 /// What the P5-only step A ([`charge_and_insert_conn`], M1b; test-only) is asked to create: a job
@@ -688,26 +709,44 @@ pub const LEGACY_DRAFT_NOTE: &str = "assembled before targets were stored — de
 /// M4c amendment, item 3; `src/jobs/claude.ts`, `DELETED_PROFILE_NOTE`).
 pub const DELETED_PROFILE_NOTE: &str = "its target profile was deleted — delete it and ask Claude again";
 
-/// `submit_job`'s target guard (ADR-027 M4c amendment, items 3 and 4): an MCP draft runs where Claude
-/// assembled it — on the target its `%maxcore` was fitted for — or not at all. A user job, and any
-/// job that is not a draft (the backends refuse those on their own), passes unchanged. An
-/// `origin = 'mcp'` draft is refused, in this order:
+/// A submit's `target` argument as a [`Target`], read as [`Backend::for_submit`] reads it: `None` is
+/// this machine and `Some(x)` is the profile `x` — so `Some("local")` is a profile named "local", not
+/// this machine, and never matches a stored `local`. Shared by `submit_job`'s guard, the transitions'
+/// mismatch check and Anton's retarget (`super::retarget`), so the three cannot read it differently.
+///
+/// [`Backend::for_submit`]: crate::execution_backend::Backend::for_submit
+pub fn requested_target(requested: Option<&str>) -> Target {
+    match requested {
+        None => Target::Local,
+        Some(id) => Target::Server { profile_id: id.to_string() },
+    }
+}
+
+/// The refusal of an MCP draft asked to run anywhere but its stored target (ADR-027 M4d amendment,
+/// item 6): `where_stored` is "this machine" or "the server profile …". The Jobs screen's
+/// `autoRunRefusal` (`src/jobs/claude.ts`) says the same.
+fn off_target_refusal(where_stored: &str) -> AppError {
+    AppError::Conflict(format!("this draft is set to run on {where_stored}; run it there, change its target, or delete it"))
+}
+
+/// `submit_job`'s target guard (ADR-027 M4c amendment, items 3 and 4; M4d amendment, item 6): an MCP
+/// draft runs on its stored target — the one its `%maxcore` was fitted for — or not at all. A user
+/// job, and any job that is not a draft (the backends refuse those on their own), passes unchanged.
+/// An `origin = 'mcp'` draft is refused, in this order:
 /// 1. `mcp_target` NULL: a draft from before v25 ([`LEGACY_DRAFT_NOTE`]);
 /// 2. its stored server profile no longer exists ([`DELETED_PROFILE_NOTE`]) — checked before the
 ///    match, because "run it there" would be false advice for a target that is gone;
-/// 3. the requested target is not the stored one: "Claude assembled this job for <target>; run it
-///    there, or delete it".
+/// 3. the requested target is not the stored one: "this draft is set to run on <target>; run it
+///    there, change its target, or delete it".
 ///
-/// `requested` is `submit_job`'s own argument, read as [`Backend::for_submit`] reads it: `None` is
-/// this machine and `Some(x)` is the profile `x` — so `Some("local")` is a profile named "local", not
-/// this machine, and never matches a stored `local`.
+/// `requested` is `submit_job`'s own argument, read by [`requested_target`].
 ///
-/// **One lock.** `submit_job` calls this with the connection of its guarded read
-/// (`submittable_job_conn`), under the same `DbState` lock. `mcp_target` is written once, in step A's
-/// insert, and never rewritten, so a check that passes stays true; a profile deleted after the check
-/// is the remote submit's own `NotFound`.
-///
-/// [`Backend::for_submit`]: crate::execution_backend::Backend::for_submit
+/// **One lock, and a re-check in each transition.** `submit_job` calls this with the connection of
+/// its guarded read (`submittable_job_conn`), under the same `DbState` lock: it is the early refusal
+/// Anton reads. Each submit arm then moves the draft on under **another** lock, and Anton's retarget
+/// (M4d) can rewrite `mcp_target` in between, so each arm re-checks a mismatch on the row its
+/// transition reads ([`refuse_target_mismatch_conn`]; M4d amendment, item 6). A profile deleted after
+/// this check is the remote submit's own `NotFound`.
 pub fn refuse_off_target_conn(conn: &Connection, job: &Job, requested: Option<&str>) -> Result<(), AppError> {
     if job.origin != JobOrigin::Mcp || job.status != JobStatus::Draft {
         return Ok(());
@@ -726,16 +765,51 @@ pub fn refuse_off_target_conn(conn: &Connection, job: &Job, requested: Option<&s
             Err(e) => return Err(e),
         },
     };
-    let requested = match requested {
-        None => Target::Local,
-        Some(id) => Target::Server { profile_id: id.to_string() },
-    };
-    if requested != stored {
-        return Err(AppError::Conflict(format!(
-            "Claude assembled this job for {where_stored}; run it there, or delete it"
-        )));
+    if requested_target(requested) != stored {
+        return Err(off_target_refusal(&where_stored));
     }
     Ok(())
+}
+
+/// The draft→queued transitions' target check (ADR-027 M4d amendment, item 6, option a — decided by
+/// Anton as F5): called by `local_backend::queue_draft_conn` (`requested` `None`) and
+/// `ssh_backend::persist_submit` (`Some(profile_id)`) on the row each has just read, under its own
+/// lock. It refuses **only a mismatch**: an `origin = 'mcp'` draft whose `mcp_target` is
+/// `Some(stored)` with `stored ≠ requested`. Everything else passes:
+/// - a NULL `mcp_target` (a draft from before v25) — so an automatic retry of a pre-v25 original,
+///   which copied the NULL, still persists (ADR-024 o29 unchanged). The legacy refusal stays in
+///   `submit_job`'s full check ([`refuse_off_target_conn`]), where Anton reads it;
+/// - a stored profile id that no longer exists, requested as itself — the profile is not looked up
+///   for the decision, so the remote arm keeps its own `NotFound`;
+/// - a user job, and any job that is not a draft.
+///
+/// **Why this closes the race.** A retarget writes only a non-NULL value, only into a row that
+/// already has one, and only into a `draft`. The remote arm reads the input and writes the local dir
+/// in the same transaction as this check; the local arm reads the input later, at start, but no
+/// writer returns a `queued` row to `draft`, so once this check passes the input can no longer change.
+///
+/// The connection is used only to name the stored target in the refusal (the profile's name, or its
+/// id when it is gone).
+pub fn refuse_target_mismatch_conn(conn: &Connection, job: &Job, requested: Option<&str>) -> Result<(), AppError> {
+    if job.origin != JobOrigin::Mcp || job.status != JobStatus::Draft {
+        return Ok(());
+    }
+    let Some(stored) = job.mcp_target.as_deref() else {
+        return Ok(());
+    };
+    let stored = target_of(stored.to_string());
+    if requested_target(requested) == stored {
+        return Ok(());
+    }
+    let where_stored = match &stored {
+        Target::Local => "this machine".to_string(),
+        Target::Server { profile_id } => match crate::commands::server_profiles::get_profile_conn(conn, profile_id) {
+            Ok(profile) => format!("the server profile \"{}\"", profile.name),
+            Err(AppError::NotFound(_)) => format!("the server profile {profile_id}"),
+            Err(e) => return Err(e),
+        },
+    };
+    Err(off_target_refusal(&where_stored))
 }
 
 /// [`delete_refusal_for_mcp_state`] as a `Result`, for `delete_job_conn` — the one place a `jobs`

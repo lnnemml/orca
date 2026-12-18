@@ -218,7 +218,7 @@ describe("JobDetailScreen: the auto-run submit of a Claude draft keeps its targe
   it("declines a uni draft opened to run locally, and submits it on uni", async () => {
     answer(job({ ...PROPOSED, mcp_target: "p-uni" }));
     const local = render(forTarget(null));
-    await waitFor(() => expect(screen.getByText(/Claude assembled this job for the server profile p-uni/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/this draft is set to run on the server profile p-uni/)).toBeTruthy());
     expect(submitCalls()).toEqual([]);
     local.unmount();
     invokeMock.mockClear();

@@ -284,12 +284,12 @@ describe("the auto-run submit of a Claude draft (M4c)", () => {
   // CONTROL (ctl:ui_autorun_mismatch): drop the target comparison -> the uni draft auto-runs locally -> red.
   it("declines a target other than the stored one, and goes ahead on the stored one", () => {
     expect(autoRunRefusal(job(UNI), null), "[ctl:ui_autorun_mismatch]").toBe(
-      "Not run: Claude assembled this job for the server profile p-uni; run it there, or delete it.",
+      "Not run: this draft is set to run on the server profile p-uni; run it there, change its target, or delete it.",
     );
-    expect(autoRunRefusal(job(UNI), "p-dark")).toContain("for the server profile p-uni");
+    expect(autoRunRefusal(job(UNI), "p-dark")).toContain("set to run on the server profile p-uni");
     expect(autoRunRefusal(job(UNI), "p-uni")).toBeNull();
     expect(autoRunRefusal(job({ ...PROPOSED, mcp_target: "local" }), "p-uni")).toBe(
-      "Not run: Claude assembled this job for this machine; run it there, or delete it.",
+      "Not run: this draft is set to run on this machine; run it there, change its target, or delete it.",
     );
     // `Backend::for_submit(Some("local"))` is a profile named "local", not this machine.
     expect(autoRunRefusal(job({ ...PROPOSED, mcp_target: "local" }), "local")).not.toBeNull();

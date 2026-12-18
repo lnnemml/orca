@@ -80,7 +80,7 @@ Targeted over blanket so a
 
 | Trait method | Delegates to |
 |---|---|
-| `submit` | `local_backend::submit(&app, &job.id)` → returns `JobHandle(job.id)`; its database step is the `AppHandle`-free `queue_draft_conn` (draft → `queued`), which `create_job`'s local step B runs too (`modules/mcp-server.md`, "Step B") |
+| `submit` | `local_backend::submit(&app, &job.id)` → returns `JobHandle(job.id)`; its database step is the `AppHandle`-free `queue_draft_conn` (draft → `queued`), which `create_job`'s local step B runs too (`modules/mcp-server.md`, "Step B"); it refuses a Claude draft whose stored `mcp_target` is not this machine, on the row it reads (`mcp::steps::refuse_target_mismatch_conn`, only a mismatch: a NULL target passes; ADR-027 M4d amendment, item 6 — Anton's retarget can land after `submit_job`'s own check) |
 | `poll_log` | `local_backend::read_log_chunk(output.out, offset, cap)` (new bounded offset read) |
 | `status` | `get_job_conn(conn, id)?.status` |
 | `fetch_results` | no-op (`Ok(())`) — artifacts already on disk; policy only bites over SSH |
@@ -402,7 +402,7 @@ the pending flag owes):
 
 | step | what | the row after a failure here |
 |---|---|---|
-| 1 | no ssh: a draft without coordinates; the profile a run target (`is_run_target`, one slot, a valid host); the local job dir `<data_dir>/jobs/<id>` prepared by `local_backend::prepare_job_dir_with` (each file written only when its bytes differ, ADR-024 o23.13.5) with the input from `jobs.input_content`, its `%pal` **aligned downward** to the mask (`align_remote_pal`, below), and the aux files (`read_aux_files`, shared with the local run), then listed by `upload_expected` (an unreadable `%pal`, over 1000 files or a name outside the path rule refuses) | the row unchanged (a draft, no coordinates) — `Err`; the local dir may be written and is rewritten on the next attempt (o 14.4) |
+| 1 | no ssh: a draft without coordinates; a Claude draft only on its stored `mcp_target` (`mcp::steps::refuse_target_mismatch_conn`, on the row just read — only a mismatch refuses, a NULL target passes; ADR-027 M4d amendment, item 6); the profile a run target (`is_run_target`, one slot, a valid host); the local job dir `<data_dir>/jobs/<id>` prepared by `local_backend::prepare_job_dir_with` (each file written only when its bytes differ, ADR-024 o23.13.5) with the input from `jobs.input_content`, its `%pal` **aligned downward** to the mask (`align_remote_pal`, below), and the aux files (`read_aux_files`, shared with the local run), then listed by `upload_expected` (an unreadable `%pal`, over 1000 files or a name outside the path rule refuses) | the row unchanged (a draft, no coordinates) — `Err`; the local dir may be written and is rewritten on the next attempt (o 14.4) |
 | 2 | **persist** (o 3.1), in the same lock as step 1: one transaction sets `queued`, `backend_id`, the coordinates (`<root>/jobs/<id>`, `<root>/tsp/slot0.sock`) and the local `job_dir`, guarded on `status = 'draft' AND remote_host IS NULL` | rolled back: a draft |
 | 3 | **prepare** call (read-only, o 3.2/13.1/14.1): every existing component of the root a directory at its own realpath, `<root>/bin` and `<root>/tsp` included; does each uploaded script (wrapper, cancel, collect) hash right | `queued` + coordinates; label "not on the server" |
 | 4 | when `bin/`, `tsp/` or any script is missing: **install** call, then **prepare again** — every script must now hash right (post-condition) | same |

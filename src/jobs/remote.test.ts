@@ -20,6 +20,7 @@ import {
   resolveSourceTarget,
   LAST_RUN_TARGET_SETTING,
   PROFILES_UNREAD_REASON,
+  retargetOptions,
   runSlot,
   runTargetOptions,
 } from "./remote";
@@ -805,7 +806,7 @@ describe("resolveSourceTarget (o27.2)", () => {
   });
 });
 
-describe("runSlot: a Claude draft runs where Claude assembled it (ADR-027 M4c amendment, item 3)", () => {
+describe("runSlot: a Claude draft runs on its stored target (ADR-027 M4c amendment, item 3)", () => {
   const PROFILES = [
     makeProfile({ id: "p-uni", name: "uni", run_target: { is_run_target: true, reason: null } }),
     makeProfile({ id: "p-lab", name: "lab", run_target: { is_run_target: false, reason: "the profile has no core mask" } }),
@@ -854,5 +855,62 @@ describe("runSlot: a Claude draft runs where Claude assembled it (ADR-027 M4c am
     expect(runSlot(job({ ...CLAUDE, status: "queued", mcp_target: "p-uni" }), PROFILES)).toEqual({ kind: "none" });
     expect(runSlot(job({ status: "draft" }), PROFILES)).toEqual({ kind: "run", label: "Run locally", target: null });
     expect(runSlot(job({ status: "draft" }), null)).toEqual({ kind: "run", label: "Run locally", target: null });
+  });
+});
+
+describe("retargetOptions: where Anton may move a Claude draft (ADR-027 M4d amendment, item 7)", () => {
+  const PROFILES = [
+    makeProfile({ id: "p-uni", name: "uni", run_target: { is_run_target: true, reason: null } }),
+    makeProfile({ id: "p-dark", name: "dark", run_target: { is_run_target: true, reason: null } }),
+    makeProfile({ id: "p-lab", name: "lab", run_target: { is_run_target: false, reason: "the profile has no core mask" } }),
+  ];
+  const CLAUDE = { status: "draft", origin: "mcp", grant_id: null, mcp_state: null, auto_retry: false } as const;
+  const targets = (o: ReturnType<typeof retargetOptions>) => o.map((x) => x.target);
+
+  // CONTROL (ctl:ui_rt_stored): drop the stored-target filter (or compare `mcp_target` raw, so a stored
+  // `local` keeps the `null` entry) -> red.
+  it("offers every enabled run target but the stored one, a stored local removing this machine", () => {
+    expect(targets(retargetOptions(job({ ...CLAUDE, mcp_target: "p-uni" }), PROFILES)), "[ctl:ui_rt_stored]").toEqual([null, "p-dark"]);
+    expect(targets(retargetOptions(job({ ...CLAUDE, mcp_target: "local" }), PROFILES)), "[ctl:ui_rt_stored]").toEqual(["p-uni", "p-dark"]);
+    // A deleted stored profile is not an option, so every run target is offered (item 3 allows it).
+    expect(targets(retargetOptions(job({ ...CLAUDE, mcp_target: "p-gone" }), PROFILES))).toEqual([null, "p-uni", "p-dark"]);
+    const local = retargetOptions(job({ ...CLAUDE, mcp_target: "p-uni" }), PROFILES).filter((o) => o.target === null);
+    expect(local, "this machine once, labelled as New Job's select labels it").toEqual([{ target: null, label: "Local", enabled: true, reason: null }]);
+  });
+
+  // CONTROL (ctl:ui_rt_disabled): drop the `enabled` filter -> the lab profile (not a run target) is offered -> red.
+  it("never offers a profile that is not a run target", () => {
+    for (const stored of ["p-uni", "local", "p-gone"]) {
+      const offered = retargetOptions(job({ ...CLAUDE, mcp_target: stored }), PROFILES);
+      expect(offered.every((o) => o.enabled && o.target !== "p-lab"), `[ctl:ui_rt_disabled] ${stored}`).toBe(true);
+      expect(offered.filter((o) => o.target === null).length, `one Local at most: ${stored}`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  // CONTROL (ctl:ui_rt_eligible): drop any one eligibility test (origin, submitting, mcp_target, auto_retry,
+  // status) -> that draft gets options -> red.
+  it("offers nothing for a draft Rust refuses to retarget", () => {
+    const refused: Partial<Job>[] = [
+      { status: "draft", origin: "user", mcp_target: null },
+      // An odd payload: a user draft carrying a target (Rust's v25 CHECK forbids it) is still not Claude's.
+      { status: "draft", origin: "user", mcp_target: "p-uni", auto_retry: false },
+      { ...CLAUDE, mcp_target: null },
+      { ...CLAUDE, mcp_target: "p-uni", grant_id: "g-1", mcp_state: "submitting" },
+      { ...CLAUDE, mcp_target: "p-uni", auto_retry: true },
+      { ...CLAUDE, mcp_target: "p-uni", status: "queued" },
+    ];
+    for (const over of refused) {
+      expect(retargetOptions(job(over), PROFILES), `[ctl:ui_rt_eligible] ${JSON.stringify(over)}`).toEqual([]);
+    }
+    // A payload without `auto_retry` fails closed (exact predicates, rule #9).
+    const old = job({ ...CLAUDE, mcp_target: "p-uni" }) as Partial<Job>;
+    delete old.auto_retry;
+    expect(retargetOptions(old as Job, PROFILES), "[ctl:ui_rt_eligible] no auto_retry field").toEqual([]);
+  });
+
+  // CONTROL (ctl:ui_rt_unread): treat null profiles as [] -> this machine is offered while the
+  // profiles are unread -> red.
+  it("offers nothing while the profiles are unread", () => {
+    expect(retargetOptions(job({ ...CLAUDE, mcp_target: "p-uni" }), null), "[ctl:ui_rt_unread]").toEqual([]);
   });
 });

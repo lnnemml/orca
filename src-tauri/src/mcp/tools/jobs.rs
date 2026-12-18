@@ -96,9 +96,10 @@ pub struct JobSummary {
     /// The server profile the job was submitted to (`jobs.backend_id`, written by a remote submit);
     /// `None` = not submitted, or ran on this machine (`get_job`'s `remote_host` tells them apart).
     pub target_profile_id: Option<String>,
-    /// Where Claude asked an MCP job to run (`jobs.mcp_target`, schema v25): `local` or a server
-    /// profile id. `None` for a job Claude did not create, or one created before targets were stored
-    /// (`origin = 'mcp'`; such a draft cannot be run).
+    /// Where an MCP job will run (`jobs.mcp_target`, schema v25): `local` or a server profile id —
+    /// Claude's request, unless Anton retargeted the draft (ADR-027 M4d amendment; its `retarget`
+    /// reason then names the original). `None` for a job Claude did not create, or one created before
+    /// targets were stored (`origin = 'mcp'`; such a draft cannot be run).
     pub requested_target: Option<String>,
     pub created_at_utc: String,
     pub started_at_utc: Option<String>,

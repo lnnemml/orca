@@ -1338,8 +1338,9 @@ payload does not positively name as Claude's is not Claude's, and a missing fiel
 - `runAction(job)` → `{kind: "run"}` (the screen's own Run), `{kind: "submitting", label: "Claude is
   submitting", disabled: true}` (a draft with `mcp_state = 'submitting'`), or `{kind: "none"}` (not a
   draft). The `submit_job` refusal in Rust stays as the backstop.
-- **A Claude draft runs where Claude assembled it, or not at all** (ADR-027 M4c amendment; the rule
-  is Rust's `submit_job` target guard, `modules/mcp-server.md`). The `Job` carries `mcp_target`
+- **A Claude draft runs on its stored target, or not at all** (ADR-027 M4c amendment; the rule
+  is Rust's `submit_job` target guard, `modules/mcp-server.md`; the stored target is Claude's request
+  unless Anton retargeted the draft, M4d amendment). The `Job` carries `mcp_target`
   (`"local"`, a profile id, or null: a user job, or a Claude draft from before targets were stored).
   `claude.ts` holds the pieces: `LOCAL_MCP_TARGET`; `submitTargetOf(mcpTarget)` — `submit_job`'s
   `target`, `"local"` → `null` (this machine), a profile id → itself (never `"local"`:
@@ -1347,16 +1348,42 @@ payload does not positively name as Claude's is not Claude's, and a missing fiel
   `DELETED_PROFILE_NOTE`, the same words as Rust's refusals; and `autoRunRefusal(job, runTarget)`,
   the text that stops an auto-run submit, or `null`: Claude still submitting it; a Claude draft with
   no stored target (a payload without the field reads as one, failing closed); a Claude draft whose
-  `submitTargetOf(mcp_target)` is not `runTarget`. A user draft is unchanged. A deleted profile is
-  caught by Rust only on that path (the detail loads no profiles).
+  `submitTargetOf(mcp_target)` is not `runTarget` — "Not run: this draft is set to run on <this machine
+  | the server profile <id>>; run it there, change its target, or delete it." (Rust's words). A user
+  draft is unchanged. A deleted profile is caught by Rust only on that path (the detail loads no
+  profiles).
 - **The row's Run slot** is `runSlot(job, profiles)` (`remote.ts`), in this order: not a draft →
   `none`; Claude submitting → `submitting`; a user draft → `run` "Run locally" (`target: null`); a
   Claude draft with no stored target → `note` (`LEGACY_DRAFT_NOTE`); stored `local` → `run` "Run
   locally"; the profiles not read (`null`) → `disabled` "Run" (`PROFILES_UNREAD_REASON`, never the
   deleted note); its profile gone → `note` (`DELETED_PROFILE_NOTE`); not a run target → `disabled`
   "Run on <name>" with Rust's reason, from New Job's own `runTargetOptions`; else `run` "Run on
-  <name>" with the profile id as `target`; both `run` targets come from `submitTargetOf`. No other
-  target is ever offered. `runSlot` is pure and tested.
+  <name>" with the profile id as `target`; both `run` targets come from `submitTargetOf`. The slot
+  runs only the stored target. `runSlot` is pure and tested.
+- **Where a Claude draft may be moved** is `retargetOptions(job, profiles)` (`remote.ts`, ADR-027 M4d
+  amendment, item 7; pure and tested): the **enabled** entries of `runTargetOptions` (this machine once,
+  as `target: null`) minus the stored target through `submitTargetOf` (a stored `local` removes the
+  `null` entry); none for a draft Rust's `retarget_mcp_draft` refuses (a user, legacy, submitting or
+  automatic-retry draft — `auto_retry === false` exactly, so a payload without the field offers none)
+  and none while the profiles are unread (`null`). A deleted stored profile is not an option, so every
+  run target is offered. Like Run, it does not check `slot_count` or the host; Rust's refusal is the
+  backstop. The command's answer is the TS `RetargetResult` (`types.ts`).
+- **"Change target…" on the Jobs row** (`RetargetSelect`, `ClaudeMarks.tsx`; `JobsScreen`'s `retarget`): a
+  small select beside the Run slot (the same `select` class as New Job's "Run on"), resting on the label
+  "Change target…" and listing exactly `retargetOptions(job, profiles)` — nothing is drawn when that list is
+  empty, so the control is present on a draft whose profile is not a run target (beside the disabled "Run on
+  <name>") and on a deleted-profile draft (beside the note), and absent on a user, legacy, submitting or
+  automatic-retry draft, on a non-draft, and while the profiles are unread. The component holds no rule about
+  eligibility or targets: it draws the list it is given and reports the chosen option's own `target` (an
+  option's index is its value, so Local needs no text of its own — `null` goes out, never `"local"`).
+  Choosing a target calls `retarget_mcp_draft` with `{ id, target }`; every row's select is disabled while a
+  call is in flight (one retarget at a time on the screen), and a second pick in that window is ignored (a ref guard). Whatever the answer, the screen's own
+  `load()` then re-reads the list and the profiles, so after a success the reasons badge shows the `retarget`
+  row (and any new P4) and the Run slot follows the new `mcp_target` through the unchanged `runSlot`; after a
+  refusal the command's text is the screen's error banner (`setError(String(e))`, as every other command here)
+  and the offered list is read again. There is no combined "retarget and run": Run stays a separate click, so
+  the memory verdict is on the row before it. Rust also emits `job:status` after the commit, which re-reads an
+  open Jobs list or job detail (`modules/tauri-core.md`). Render placement is Anton's live gate.
 - **The Jobs row draws that slot** (`DraftRunSlot`, `ClaudeMarks.tsx`) wherever `rowActions` offers a
   draft its `run` action: a `run` slot is a Run button labelled by the slot whose click calls
   `onOpenDetail(job.id, true, slot.target)` (App's `openDetail(jobId, autoRun, runTarget)`, so the

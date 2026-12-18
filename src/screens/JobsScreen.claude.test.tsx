@@ -220,7 +220,7 @@ describe("JobsScreen: Run and Delete for a draft Claude is submitting (Anton, 20
 
   // The PROPOSED draft (no grant, no state) is an ordinary draft: Run and Delete as any.
   it("offers a PROPOSED draft Run and Delete", async () => {
-    // It runs where Claude assembled it: a stored target (a draft without one has no Run, M4c item 4).
+    // It runs on its stored target (a draft without one has no Run, M4c item 4).
     rows = [job({ id: "p", title: "proposed", origin: "mcp", mcp_reasons: REASONS, mcp_target: "local" })];
     mount();
     await waitFor(() => expect(screen.getByText("proposed")).toBeTruthy());
@@ -423,5 +423,213 @@ describe("JobsScreen: a Claude draft's Run goes to its stored target (ADR-027 M4
     await waitFor(() => expect(screen.getByText("done")).toBeTruthy());
     fireEvent.click(Array.from(rowOf("done").querySelectorAll("button")).find((b) => b.textContent === "Open")!);
     expect(onOpenDetail.mock.calls[0]).toEqual(["c1", false]);
+  });
+});
+
+describe("JobsScreen: 'Change target…' on a Claude draft (ADR-027 M4d amendment, item 7)", () => {
+  const rowOf = (title: string) => screen.getByText(title).closest("tr")!;
+  const selectOf = (title: string) => rowOf(title).querySelector<HTMLSelectElement>("[data-testid='retarget-select']");
+  const runButton = (title: string) => Array.from(rowOf(title).querySelectorAll("button")).find((b) => /^Run/.test(b.textContent ?? ""));
+  const claude = (over: Partial<Job>) => job({ origin: "mcp", grant_id: null, mcp_state: null, ...over });
+  /** The select's choices after its resting label, as drawn. */
+  const choices = (title: string) => Array.from(selectOf(title)!.options).map((o) => o.textContent);
+  /** Choose `label` in the row's select, as the user does (the option's own value). */
+  const pick = (title: string, label: string) => {
+    const select = selectOf(title)!;
+    const option = Array.from(select.options).find((o) => o.textContent === label);
+    expect(option, `the option ${label}`).toBeTruthy();
+    fireEvent.change(select, { target: { value: option!.value } });
+  };
+  /** Answer `retarget_mcp_draft` with `answer`, everything else as the default mock does. */
+  function onRetarget(answer: (args: Record<string, unknown>) => Promise<unknown>) {
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd, args) => (cmd === "retarget_mcp_draft" ? answer(args ?? {}) : base(cmd, args)));
+  }
+  const retargetCalls = () => invokeMock.mock.calls.filter(([c]) => c === "retarget_mcp_draft").map(([, a]) => a);
+
+  const UNI = profile();
+  const DARK = profile({ id: "p-dark", name: "dark" });
+  const LAB = profile({ id: "p-lab", name: "lab", run_target: { is_run_target: false, reason: "the profile has no core mask" } });
+
+  // CONTROL (ctl:ui_cta_shown): never draw the select -> red.
+  it("offers the action on a uni-targeted draft whose profile is not a run target (the live-check case)", async () => {
+    profiles = [LAB, DARK];
+    rows = [claude({ id: "u1", title: "lab draft", mcp_target: "p-lab" })];
+    mount();
+    await waitFor(() => expect(screen.getByText("lab draft")).toBeTruthy());
+    expect(selectOf("lab draft"), "[ctl:ui_cta_shown]").not.toBeNull();
+    // The disabled Run stays beside it, and "Change target…" is the select's resting text.
+    expect((runButton("lab draft") as HTMLButtonElement).disabled).toBe(true);
+    expect(choices("lab draft")).toEqual(["Change target…", "Local", "dark"]);
+    expect(selectOf("lab draft")!.value).toBe("");
+  });
+
+  it("offers the action on a deleted-profile draft, beside the note", async () => {
+    profiles = [DARK];
+    rows = [claude({ id: "g1", title: "gone draft", mcp_target: "p-gone" })];
+    mount();
+    await waitFor(() => expect(screen.getByText("gone draft")).toBeTruthy());
+    expect(rowOf("gone draft").querySelector("[data-testid='draft-run-note']")).not.toBeNull();
+    expect(choices("gone draft")).toEqual(["Change target…", "Local", "dark"]);
+  });
+
+  // CONTROL (ctl:ui_cta_bypass): list `runTargetOptions` unfiltered instead of `retargetOptions` -> the
+  // user, legacy, submitting and auto-retry rows get the select -> red.
+  it("draws no action on a user draft, a legacy draft, a draft Claude is submitting, or an automatic retry", async () => {
+    profiles = [UNI, DARK];
+    rows = [
+      job({ id: "d1", title: "user draft", mcp_target: null }),
+      claude({ id: "o1", title: "legacy draft", mcp_target: null }),
+      claude({ id: "s1", title: "submitting draft", grant_id: "g1", mcp_state: "submitting", mcp_target: "p-uni" }),
+      claude({ id: "r1", title: "retry draft", mcp_target: "p-uni", auto_retry: true }),
+      claude({ id: "c1", title: "control draft", mcp_target: "p-uni" }),
+    ];
+    mount();
+    await waitFor(() => expect(screen.getByText("control draft")).toBeTruthy());
+    expect(selectOf("control draft"), "the one retargetable draft has it").not.toBeNull();
+    for (const title of ["user draft", "legacy draft", "submitting draft", "retry draft"]) {
+      expect(selectOf(title), `[ctl:ui_cta_bypass] ${title}`).toBeNull();
+    }
+  });
+
+  // CONTROL (ctl:ui_cta_unread): pass `profiles ?? []` to the helper -> Local is offered blind -> red.
+  it("draws no action while the profiles are not read", async () => {
+    profiles = null;
+    rows = [claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" }), claude({ id: "l1", title: "local draft", mcp_target: "local" })];
+    mount();
+    await waitFor(() => expect(screen.getByText("uni draft")).toBeTruthy());
+    expect(selectOf("uni draft"), "[ctl:ui_cta_unread]").toBeNull();
+    expect(selectOf("local draft"), "[ctl:ui_cta_unread]").toBeNull();
+  });
+
+  it("draws no action on a non-draft Claude row", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "q1", title: "queued claude", status: "queued", mcp_target: "p-uni" })];
+    mount();
+    await waitFor(() => expect(screen.getByText("queued claude")).toBeTruthy());
+    expect(selectOf("queued claude")).toBeNull();
+  });
+
+  // CONTROL (ctl:ui_cta_stored): drop the "minus the stored target" filter -> the stored one is listed -> red.
+  // CONTROL (ctl:ui_cta_disabled): drop the `enabled` filter -> the profile that is not a run target is listed -> red.
+  it("never lists the stored target or a profile that is not a run target", async () => {
+    profiles = [UNI, DARK, LAB];
+    rows = [
+      claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" }),
+      claude({ id: "l1", title: "local draft", mcp_target: "local" }),
+    ];
+    mount();
+    await waitFor(() => expect(screen.getByText("uni draft")).toBeTruthy());
+    expect(choices("uni draft"), "[ctl:ui_cta_stored][ctl:ui_cta_disabled]").toEqual(["Change target…", "Local", "dark"]);
+    expect(choices("local draft"), "[ctl:ui_cta_stored][ctl:ui_cta_disabled]").toEqual(["Change target…", "uni", "dark"]);
+  });
+
+  // CONTROL (ctl:ui_cta_local_null): send `target ?? "local"` -> Rust would look for a profile named "local" -> red.
+  it("sends null for Local (never the text 'local') and the profile's id for a profile", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" }), claude({ id: "l1", title: "local draft", mcp_target: "local" })];
+    onRetarget(async () => null);
+    mount();
+    await waitFor(() => expect(screen.getByText("uni draft")).toBeTruthy());
+
+    pick("uni draft", "Local");
+    await waitFor(() => expect(retargetCalls()).toHaveLength(1));
+    expect(retargetCalls()[0], "[ctl:ui_cta_local_null]").toEqual({ id: "u1", target: null });
+
+    pick("local draft", "dark");
+    await waitFor(() => expect(retargetCalls()).toHaveLength(2));
+    expect(retargetCalls()[1]).toEqual({ id: "l1", target: "p-dark" });
+  });
+
+  // CONTROL (ctl:ui_cta_reload): skip the reload after success -> the row keeps the old Run -> red.
+  it("shows the new Run slot after a retarget, from the reloaded job", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" })];
+    // What Rust does: it rewrites the stored target, and the list is read again.
+    onRetarget(async (args) => {
+      rows = [claude({ id: String(args.id), title: "uni draft", mcp_target: args.target === null ? "local" : String(args.target) })];
+      return null;
+    });
+    mount();
+    await waitFor(() => expect(runButton("uni draft")?.textContent).toBe("Run on uni"));
+
+    pick("uni draft", "Local");
+    await waitFor(() => expect(runButton("uni draft")?.textContent, "[ctl:ui_cta_reload]").toBe("Run locally"));
+    // The old target is now on offer, the new one is not.
+    expect(choices("uni draft")).toEqual(["Change target…", "uni", "dark"]);
+
+    pick("uni draft", "dark");
+    await waitFor(() => expect(runButton("uni draft")?.textContent, "[ctl:ui_cta_reload]").toBe("Run on dark"));
+    // The retarget never ran anything: Run is a separate click.
+    expect(onOpenDetail).not.toHaveBeenCalled();
+  });
+
+  // CONTROL (ctl:ui_cta_refusal): swallow the error (no `setError`) -> the text is not shown -> red.
+  it("shows the command's refusal text", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" })];
+    onRetarget(async () => {
+      throw new Error("conflict: the draft changed while it was being retargeted; try again");
+    });
+    mount();
+    await waitFor(() => expect(screen.getByText("uni draft")).toBeTruthy());
+    pick("uni draft", "Local");
+    await waitFor(() => expect(document.querySelector(".banner.err")?.textContent, "[ctl:ui_cta_refusal]").toContain("the draft changed while it was being retargeted; try again"));
+    // Nothing moved: the row still runs on uni, and the select is usable again.
+    expect(runButton("uni draft")!.textContent).toBe("Run on uni");
+    expect(selectOf("uni draft")!.disabled).toBe(false);
+  });
+
+  // CONTROL (ctl:ui_cta_busy): drop the in-flight guard -> a second pick before the answer is sent too -> red.
+  it("sends one retarget while one is in flight", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" })];
+    let release: () => void = () => {};
+    onRetarget(
+      () =>
+        new Promise<null>((resolve) => {
+          release = () => resolve(null);
+        }),
+    );
+    mount();
+    await waitFor(() => expect(screen.getByText("uni draft")).toBeTruthy());
+    pick("uni draft", "Local");
+    await waitFor(() => expect(selectOf("uni draft")!.disabled).toBe(true));
+    pick("uni draft", "dark");
+    expect(retargetCalls(), "[ctl:ui_cta_busy]").toHaveLength(1);
+    release();
+    await waitFor(() => expect(selectOf("uni draft")!.disabled).toBe(false));
+  });
+
+  // CONTROL (ctl:ui_cta_busy_all): `busy={retargetingId === job.id}` (per row) -> the other row's select stays
+  // enabled and a pick on it is silently dropped -> red.
+  it("disables every row's select while one retarget is in flight", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "u1", title: "first draft", mcp_target: "p-uni" }), claude({ id: "u2", title: "second draft", mcp_target: "p-uni" })];
+    let release: () => void = () => {};
+    onRetarget(
+      () =>
+        new Promise<null>((resolve) => {
+          release = () => resolve(null);
+        }),
+    );
+    mount();
+    await waitFor(() => expect(screen.getByText("second draft")).toBeTruthy());
+    expect(selectOf("second draft")!.disabled).toBe(false);
+    pick("first draft", "Local");
+    await waitFor(() => expect(selectOf("first draft")!.disabled).toBe(true));
+    expect(selectOf("second draft")!.disabled, "[ctl:ui_cta_busy_all]").toBe(true);
+    release();
+    await waitFor(() => expect(selectOf("second draft")!.disabled).toBe(false));
+    expect(selectOf("first draft")!.disabled).toBe(false);
+  });
+
+  it("does not open the row when the select is clicked", async () => {
+    profiles = [UNI, DARK];
+    rows = [claude({ id: "u1", title: "uni draft", mcp_target: "p-uni" })];
+    mount();
+    await waitFor(() => expect(screen.getByText("uni draft")).toBeTruthy());
+    fireEvent.click(selectOf("uni draft")!);
+    expect(onOpenDetail).not.toHaveBeenCalled();
   });
 });

@@ -19,7 +19,8 @@
  * - `cancelNotice` / `undoNotice`: what `cancel_job` / `undo_cancel` answered, in words (o22.14.7);
  * - `backfillsLog`: whether the view reads the log already on disk (o16.7);
  * - `runTargetOptions`: the "Run on" choices next to Submit (ADR-024 o5, n2);
- * - `resolveRunTarget`: the remembered "Run on" choice, checked against those choices (o20.1).
+ * - `resolveRunTarget`: the remembered "Run on" choice, checked against those choices (o20.1);
+ * - `retargetOptions`: the run targets a Claude draft may be moved to (ADR-027 M4d amendment, item 7).
  */
 import { formatLaptopUtc } from "../format";
 import {
@@ -443,7 +444,7 @@ export type CancelSend = { action: "cancel" | "retry_cancel"; confirm: boolean }
 
 /**
  * A Jobs-table row's actions. A draft has a Run slot (`runSlot` words it and names its target: a
- * user draft runs on this machine, a Claude draft on the target it was assembled for, or it offers
+ * user draft runs on this machine, a Claude draft on its stored target, or it offers
  * no Run) and Delete; a **live** job — local
  * `queued`/`running`, remote `queued`/`running`/`cancelling` — offers only its cancel family, never
  * Delete (Rust refuses it; a `cancelling` job offers Retry cancel); a remote live job's cancel
@@ -716,8 +717,8 @@ export type RunSlot =
 export const PROFILES_UNREAD_REASON = "the server profiles are not loaded";
 
 /**
- * A draft's Run slot on the Jobs row (ADR-027 M4c amendment, item 3): a Claude draft runs where Claude
- * assembled it — on the target its `%maxcore` was fitted for — or not at all. In order:
+ * A draft's Run slot on the Jobs row (ADR-027 M4c amendment, item 3): a Claude draft runs on its stored
+ * target — the one its `%maxcore` was fitted for — or not at all. In order:
  * 1. not a draft → `none`; Claude still submitting it → `submitting` (M4 amendment, item 6);
  * 2. a user draft → "Run locally" on this machine, unchanged;
  * 3. a Claude draft with no stored target (from before v25, or a payload without the field) → the
@@ -728,7 +729,9 @@ export const PROFILES_UNREAD_REASON = "the server profiles are not loaded";
  *
  * `profiles` null means the profiles are not read (still loading, or the read failed): a
  * server-targeted Claude draft then shows a disabled Run with {@link PROFILES_UNREAD_REASON} — never
- * the deleted note (a claim the row cannot make) and never Run. No other target is ever offered.
+ * the deleted note (a claim the row cannot make) and never Run. The slot runs only the stored target;
+ * moving the draft to another run target is a separate action, `retargetOptions` (ADR-027 M4d
+ * amendment, item 7), after which this slot follows the new `mcp_target` unchanged.
  */
 export function runSlot(
   job: Pick<Job, "status" | "origin" | "mcp_state" | "mcp_target">,
@@ -747,6 +750,34 @@ export function runSlot(
   const label = `Run on ${option.label}`;
   if (!option.enabled) return { kind: "disabled", label, reason: option.reason ?? "no reason reported" };
   return { kind: "run", label, target: submitTargetOf(stored) };
+}
+
+/**
+ * The run targets Anton may move a Claude draft to — the Jobs row's "Change target…" list (ADR-027 M4d
+ * amendment, item 7). Rust's `retarget_mcp_draft` decides; this only arranges its rule for the view:
+ * - only a draft Rust would retarget (item 3): a Claude draft (`origin === "mcp"`) that is not being
+ *   submitted, has a stored target, and is not an automatic retry (`auto_retry === false`, exactly: a
+ *   payload without the field fails closed). A user, legacy, submitting or auto-retry draft gets none;
+ * - the **enabled** entries of `runTargetOptions` (this machine is its one `target: null` entry), so
+ *   a profile that is not a run target is never offered;
+ * - minus the stored target, compared through `submitTargetOf` (a stored `local` removes the `null`
+ *   entry): moving a draft to where it already is is refused in Rust as a no-op.
+ *
+ * `profiles` null (not read yet, or the read failed) gives none: the row cannot know which profiles
+ * are run targets. A deleted stored profile is not among the options, so every run target is offered.
+ * The rule checks neither `slot_count` nor the host the way Rust's `run_target` does; that gap is
+ * Run's too, and the Rust refusal is the backstop.
+ */
+export function retargetOptions(
+  job: Pick<Job, "status" | "origin" | "mcp_state" | "mcp_target" | "auto_retry">,
+  profiles: readonly ServerProfile[] | null,
+): RunTargetOption[] {
+  if (profiles === null) return [];
+  if (runAction(job).kind !== "run" || job.origin !== "mcp" || job.auto_retry !== false) return [];
+  const stored = job.mcp_target;
+  if (stored == null) return [];
+  const here = submitTargetOf(stored);
+  return runTargetOptions([...profiles]).filter((o) => o.enabled && o.target !== here);
 }
 
 /** The app setting holding the target of the last Create & Run (o20.1): a profile id, `""` for

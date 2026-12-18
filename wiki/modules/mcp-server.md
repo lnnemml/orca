@@ -54,7 +54,8 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `classify.rs` | `classify_mcp_job(&ClassifyInput) -> Disposition`; the input types and the typed reasons (below); `MAX_OPEN_PROPOSALS = 50`, `OPT_FAMILY`, `FREQ_TYPE`, `NEB_FAMILY` |
 | `assemble.rs` | `assemble(header, maxcore_mib, atoms, charge_mult, source_label) -> Result<Assembled, AssemblyError>`; `comment_safe_label`; `AppSet`; `COORD_TOLERANCE_ANG = 1e-6`; `read_coordinate_block`, the strict `* xyz` block reader shared with the resolver; `check_same_atoms` → `AtomsMismatch`, the atom comparison shared with `lineage::stamp_for` (ADR-031) |
 | `grant.rs` | `create_grant_conn`, `revoke_grant_conn`, `get_grant_conn`, `active_grant_conn`, `grant_snapshot_conn -> Option<CurrentGrant { id, snapshot }>`, `in_flight_conn`; `Grant` (with `status_at(now)`), `NewGrant`; `target_text`/`target_of` (`"local"` or a profile id); `begin_immediate`, `now_utc_conn`, `check_utc_text`; `get_grant`'s time helpers `rfc3339_of_utc_text` (`YYYY-MM-DDTHH:MM:SSZ`), `epoch_seconds_of_utc_text`, `expires_in_s(expires_at, now, status)` (`None` unless `Active`) |
-| `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`; its insert writes the ADR-031 source stamp, "The geometry source" below), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`; `McpReason { row, message }` and its constructors; `SUBMITTING` |
+| `steps.rs` | `create_job`'s step A `decide_conn(conn, StepAInput) -> Decided` (`Refused`/`Proposed`/`Charged`; its insert writes the ADR-031 source stamp, "The geometry source" below), `open_proposals_conn` (R8's count), its step C `finish_submit_audited_conn -> StepC` and `step_c_audit`; M1b's P5-only step A `charge_and_insert_conn -> StepA` (with `charge_and_insert_with`, `McpJobDraft`) and unaudited `finish_submit_conn`, **test-only** (`#[cfg(test)]`: no app code can charge or refund without an audit row), which share the charge and finish bodies (`charge_in_tx`, `finish_in_tx`) and the stored target's write (`stamp_mcp_target`); `reconcile_submitting_conn -> Reconciled` (with its outcome rows; `RECONCILIATION_ARGS`), `submit_refusal_for_mcp_state`, `refuse_while_mcp_submitting`, `submit_job`'s target guard `refuse_off_target_conn(conn, &Job, requested)` with `LEGACY_DRAFT_NOTE` and `DELETED_PROFILE_NOTE`, the transitions' mismatch check `refuse_target_mismatch_conn(conn, &Job, requested)` and the shared `requested_target`; `McpReason { row, message }` and its constructors, `stored_reasons` / `reasons_json`; `SUBMITTING` |
+| `retarget.rs` | Anton's retarget of a Claude draft (M4d amendment): `retargetable(&Job)`, `check_run_target_conn`, the pure `check_maxcore_edit(before, after, maxcore)`, `target_words_conn`, `retarget_message`, `retarget_reasons(&[McpReason], &RetargetRecord) -> (all, appended)`, phase 1 `plan_retarget_with(&dyn RetargetWorld, id, target, edit) -> RetargetPlan`, phase 2 `commit_retarget_conn(conn, &RetargetPlan) -> Retargeted`, `retarget_with` / `retarget_mcp_draft_core`, and `retarget_and_announce(world, sink, id, target)` (the core, then `job:status` through a `PollerSink`); the `RetargetWorld` seam and `AppRetargetWorld`; `RETARGET_TOOL` (`app:retarget`), `RETARGET_ROW`, `NAME_MAX_BYTES`, `CHANGED_WHILE_RETARGETING`. Tests in `retarget_tests.rs` |
 | `audit.rs` | the audit log: `append_audit_conn(conn, &AuditEntry)`, `audit_rows_conn -> Vec<AuditRow>` (test-only; a `reasons` that does not parse is its error), `bounded_reasons`, `AuditDisposition`; `CREATE_JOB`, `AUDIT_REASONS_MAX` (20), `REASON_MESSAGE_MAX_BYTES` (400) |
 | `audit_view.rs` | the audit view's reader: `list_audit_conn(conn, before_id, limit) -> AuditPage { rows, next_before_id }`, `audit_row_conn(conn, id) -> AuditRowView` (`NotFound` for an unknown id), `page_limit`, `read_reasons -> AuditReasons` (`Read { list }` / `Unreadable { raw, raw_clipped }`); `AuditRowView { id, at, tool, args, args_clipped, args_chars, disposition, reasons, job_id, grant_id }`; `AUDIT_PAGE_DEFAULT` (50), `AUDIT_PAGE_MAX` (200), `AUDIT_ARGS_PAGE_CHARS` (1,024), `AUDIT_REASONS_RAW_CHARS` (1,024). Tests in `audit_view_tests.rs` |
 | `claude_jobs.rs` | "Cancel Claude's jobs": `select_claude_jobs_conn -> ClaudeJobsSelection { to_cancel, submitting }` over the one statement `CLAUDE_JOBS_SQL`, `claude_jobs_summary_conn -> ClaudeJobsSummary { to_cancel, submitting }`, `selection_of_rows(Vec<SelectedRow>)` (the rule-#9 post-condition over the statement's rows), `cancel_claude_jobs(&DbState, cancel_one) -> ClaudeCancelReport { jobs, skipped_submitting }`; `ClaudeJobCancel { job_id, outcome }`, `ClaudeJobOutcome` (`Result`/`Error`). Tests in `claude_jobs_tests.rs` |
@@ -352,19 +353,88 @@ a NULL id (the deleted-source state of ADR-031 §6), never a 787 that would refu
 (`a_source_deleted_between_the_resolve_and_step_a_keeps_its_ref`, a real resolve and `delete_job_conn` in
 the `before_begin` seam). `get_job` / `list_jobs` return the stamp as `source_ref` and `source_note` (ADR-031 L5; "The read tools").
 
-**The stored target** (schema v25; ADR-027 M4c amendment, item 2). A Claude job keeps the target it
-was assembled for in `jobs.mcp_target`: `local` or a server profile id, the `target_text` of the
-`Target` that `create_job` handed to `assemble_for` (`%maxcore`) and `memory_verdict_for`, and that
-the classifier judged. The same two writers store it, and nothing else does: `stamp_mcp_target`
-writes `origin = 'mcp'` and `mcp_target` in one statement (the v25 CHECK admits a target only on an
-MCP row), right after the insert, inside step A's `BEGIN IMMEDIATE` — so before the audit row, and
-for a PROPOSED and a SUBMITTED job alike. A REFUSED call inserts no job and stores nothing. Step C's
-refund and keep and the reconciliation never touch the column, so a refunded draft still runs where
-Claude assembled it. An MCP draft from before v25 has it NULL (no backfill) and is not runnable. The
-rule this serves: a proposal runs where Claude assembled it, or not at all — `%maxcore` is a per-rank
-budget fitted for that target's rank count and memory, so a uni-fitted 2300 MiB on the laptop's 8–12
-ranks would ask for 18–27 GiB of a 15 GB machine. `submit_job` enforces it (`refuse_off_target_conn`,
-"The `submit_job` guard" below).
+**The stored target** (schema v25; ADR-027 M4c amendment, item 2; M4d amendment). A Claude job keeps
+the target its `%maxcore` was fitted for in `jobs.mcp_target`: `local` or a server profile id. Three
+writers store it, and each keeps that pairing:
+- **Step A** writes the `target_text` of the `Target` that `create_job` handed to `assemble_for`
+  (`%maxcore`) and `memory_verdict_for`, and that the classifier judged: `stamp_mcp_target` writes
+  `origin = 'mcp'` and `mcp_target` in one statement (the v25 CHECK admits a target only on an MCP
+  row), right after the insert, inside step A's `BEGIN IMMEDIATE` — so before the audit row, and for a
+  PROPOSED and a SUBMITTED job alike. A REFUSED call inserts no job and stores nothing.
+- **An automatic retry** copies its original's value (ADR-024 o29), so it runs where the original ran.
+- **Anton's retarget** (`mcp/retarget.rs`, "Anton's retarget" below) is the one writer that changes a
+  stored value: it re-fits `%maxcore` for the new target in the transaction that stores it.
+
+Step C's refund and keep and the reconciliation never touch the column, so a refunded draft still runs
+on its stored target. Until Anton changes it, the stored target is Claude's request byte for byte;
+nothing automatic retargets a draft. An MCP draft from before v25 has it NULL (no backfill), is not
+runnable and cannot be retargeted. The rule this serves: a proposal runs where its `%maxcore` was
+fitted, or not at all — `%maxcore` is a per-rank budget fitted for that target's rank count and
+memory, so a uni-fitted 2300 MiB on the laptop's 8–12 ranks would ask for 18–27 GiB of a 15 GB machine.
+`submit_job` enforces it (`refuse_off_target_conn`, "The `submit_job` guard" below), and each
+draft→queued transition re-checks a mismatch (`refuse_target_mismatch_conn`, "The transitions' target
+check" below). The stored input's only target-dependent bytes are its one `%maxcore` line (`%pal` is
+refused in Claude's header and aligned by each backend at run time), pinned end to end by
+`two_targets_store_inputs_that_differ_only_in_maxcore` (`create_job_tests.rs`: one call for uni and for
+this machine, the two inputs pass the retarget's own `check_maxcore_edit`).
+
+**Anton's retarget** (ADR-027 M4d amendment; `mcp/retarget.rs`, the command
+`commands::mcp::retarget_mcp_draft(id, target)` — `target` null is this machine, a string a profile id,
+as in `submit_job`). It answers the updated `Job`, `from`/`to` (target texts), `maxcore_before` /
+`maxcore_after` and the new memory verdict.
+- **Who may be retargeted** (`retargetable`): a `draft` with `origin = 'mcp'`, `mcp_state` NULL, a
+  non-NULL `mcp_target`, and `auto_retry = 0`. A user draft, a draft in step B, a non-draft, a legacy
+  draft and an automatic-retry draft are refused (`Conflict`). A draft whose stored profile was deleted
+  is allowed — that is a case the retarget fixes.
+- **Where it may go** (`check_run_target_conn`): this machine, or a profile that exists (`NotFound`
+  otherwise) and passes `ssh_backend::run_target`, the check `persist_submit` makes. The stored target
+  itself is refused as a no-op (`Invalid`); refreshing a stale `%maxcore` on the same target is not
+  offered.
+- **Phase 1** (`plan_retarget_with`) computes holding **no** `DbState` lock after one short read: the
+  preflight cores lock it themselves and the mutex is not reentrant. They are reached through the
+  `RetargetWorld` seam (`maxcore(target)`, `verdict(input, target)`; the app's `AppRetargetWorld` calls
+  `mcp_maxcore` and `memory_verdict_for`). An input that does not read exactly one `%maxcore` is refused
+  (`Conflict`). The edit (`apply_maxcore` in the app, injected) must pass the pure post-condition
+  `check_maxcore_edit(before, after, maxcore)` — `after` reads exactly that `%maxcore`, and with its one
+  `%maxcore` line removed is byte-equal to `before` with its own removed, at the same line index, the
+  line's ending included — else `Internal` and nothing is written.
+- **Phase 2** (`commit_retarget_conn`) is one `BEGIN IMMEDIATE` transaction under the lock: the row is
+  re-read and must still be retargetable with the `mcp_target` and `input_content` phase 1 read (else
+  "the draft changed while it was being retargeted; try again"); the new profile is re-read and
+  `run_target` re-run; then the input, the target and the reasons are written (a compare-and-swap on
+  both read columns), the `app:retarget` audit row is appended, the row is re-read as the post-condition,
+  and the transaction commits. A profile whose facts change between the phases but stays a run target
+  leaves `%maxcore` fitted to the facts phase 1 read (the M4c staleness).
+- **The reasons** (`retarget_reasons`): every `P4` row is removed; one `retarget` row is appended,
+  `%maxcore <a> → <b>: Anton moved it from <from> to <to>[; was P4: <removed P4 messages joined by "; ">]`
+  — `<from>`/`<to>` are "this machine", a profile's name (clipped to 60 bytes) with its id in
+  parentheses, or a deleted profile's id alone; the `%maxcore` values come first and only the `; was
+  P4` suffix is clipped, so the message fits `REASON_MESSAGE_MAX_BYTES` (400) and the audit row and
+  `get_job` show it uncut; a new `P4` row follows when the new verdict is `Warns` or `Unknown`. Every
+  other row keeps its place (P1–P3, P5, a step-C `submit`, a reconciliation `interrupted`); P5 keeps
+  naming Claude's request, since Anton's Run is never charged. A stored value that is not a reasons array
+  is an error, never overwritten (`steps::stored_reasons`, shared with `reasons_with`). The draft stays
+  PROPOSED; no grant is touched. A second retarget appends a second `retarget` row.
+- **The announcement** (`retarget_and_announce`, the command's body): once the core has returned — the
+  commit is done and phase 2's guard dropped — it emits `job:status` for the job with its unchanged status.
+  A retarget changes none of `status`, so nothing else would tell an open Jobs list or job detail to
+  re-read the row. A refused retarget emits nothing. The command runs all of it on the blocking pool
+  (`modules/tauri-core.md`).
+
+Tests (`mcp/retarget_tests.rs`, 19): the re-fit and the stored target over a fixture whose three
+fitted values differ (`ctl:rt_refit`, `ctl:rt_target`), P4 in both directions (`ctl:rt_p4_kept`,
+`ctl:rt_p4_missing`, `ctl:rt_p4_text`), the kept order (`ctl:rt_order`), the row's words
+(`ctl:rt_row`), two 200-byte names and a long P4 (`ctl:rt_clip`), every refusal with nothing written and its own words
+(`ctl:rt_refusals`; the `origin` test pure on an in-memory row, `ctl:rt_origin`, since the v25 CHECK keeps a
+targeted user row out of the database), the deleted-profile draft allowed (`ctl:rt_deleted`), the edit post-condition pure
+and through the seam (`ctl:rt_postcondition`), phase 2's compare-and-swap with a mutation between the
+split cores (`ctl:rt_cas`) and its run-target re-check (`ctl:rt_runtarget2`), the audit row
+(`ctl:rt_audit`), a failing `mcp_audit` insert rolling the job back (`ctl:rt_audit_tx`) and its mirror, a
+failing `jobs` update leaving no audit row (`ctl:rt_audit_mirror`), phase 1's callbacks seeing the
+lock free (`ctl:rt_lock`), and the announcement — a sink that looks at the database when the event arrives
+sees the lock free and the new target already stored, once (`ctl:rt_emit_missing`, `ctl:rt_emit_early`,
+`ctl:rt_emit_locked`), and nothing after a refusal (`ctl:rt_emit_refused`). The command's own shape (`async`,
+off the caller's thread, through `retarget_and_announce`) is a source pin in `commands/mcp_tests.rs`.
 
 - **`create_job`'s step A, `decide_conn(conn, StepAInput)`.** One `BEGIN IMMEDIATE` transaction. After
   the write lock is granted it reads the time (`datetime('now')`), the grant snapshot with its counters
@@ -608,7 +678,11 @@ above), PROPOSED or SUBMITTED: a proposed draft runs on that target or not at al
   `{"retry_of","profile_id"}` — and an outcome row after its submit in step C's encoding (`state`, then
   `step_b`: the attempt's outcome with its memory and `%pal` notices). No MCP tool reads `mcp_audit`;
   Settings → MCP lists these rows like any other; experiment metrics filter `tool NOT LIKE 'app:%'`
-  (`architecture/m5-metrics-journal.md`).
+  (`architecture/m5-metrics-journal.md`). Anton's retarget of a Claude draft (ADR-027 M4d amendment;
+  `mcp::retarget`, `tool = 'app:retarget'`) writes one row in the transaction that rewrites the draft:
+  `args` `{"job_id","from","to"}` (target texts), `disposition` NULL, `reasons` the appended `retarget`
+  row and then the new `P4` if any, `job_id` the draft, `grant_id` the job's own (NULL for an uncharged
+  proposal).
 
 A call that ends before classification (or, for the M3b tools, before the pre-check or the insert) has
 no row: a busy refusal, "MCP is shutting down", an argument error, an unknown group, job or parent,
@@ -969,14 +1043,35 @@ is not a draft, passes. An `origin = 'mcp'` draft is refused (`AppError::Conflic
 2. its stored profile no longer exists: "Claude's draft <id>: its target profile was deleted — delete
    it and ask Claude again" (`DELETED_PROFILE_NOTE`). This is checked before the match, because "run it
    there" is false advice for a target that is gone;
-3. the requested target differs from the stored one: "Claude assembled this job for <this machine |
-   the server profile "<name>">; run it there, or delete it".
+3. the requested target differs from the stored one: "this draft is set to run on <this machine |
+   the server profile "<name>">; run it there, change its target, or delete it" (the stored target may be
+   Anton's own retarget, so the words do not say Claude chose it).
 
-The request is read as `Backend::for_submit` reads it: `None` is this machine, `Some(x)` is the
-profile `x`, so `Some("local")` never matches a stored `local` (it would look for a profile named
-"local"). `mcp_target` is written once, in step A's insert, so a check that passes stays true; a
-profile deleted after it is the remote submit's own `NotFound`. Only `submit_job` carries this
-guard: fan-out child submits act on fresh **user** jobs — on any run target since ADR-024 o27, with
+The request is read as `Backend::for_submit` reads it (`steps::requested_target`): `None` is this
+machine, `Some(x)` is the profile `x`, so `Some("local")` never matches a stored `local` (it would look
+for a profile named "local"). This is the early, readable refusal; a profile deleted after it is the
+remote submit's own `NotFound`.
+
+**The transitions' target check** (ADR-027 M4d amendment, item 6, option a — Anton's F5). Because a
+retarget can land between `submit_job`'s check and the arm's own transition (a different lock), the only
+two draft→queued writes — `local_backend::queue_draft_conn` and `ssh_backend::persist_submit` — each call
+`steps::refuse_target_mismatch_conn(conn, &job, requested)` on the row they have just read, under their
+own lock, with their own target (`None`; `Some(profile_id)`). It refuses (`Conflict`, the words above;
+a deleted stored profile is named by its id) **only a mismatch**: an MCP draft whose `mcp_target` is
+`Some(stored)` with `stored ≠ requested`. A NULL target passes — so an automatic retry of a pre-v25
+original, which copied the NULL, still persists (ADR-024 o29 unchanged); the legacy and deleted-profile
+refusals stay in `submit_job`'s full check, where Anton reads them. A stored profile id that no longer
+exists, requested as itself, passes, keeping the remote arm's `NotFound`. Every interleaving is closed: a
+retarget writes only a non-NULL value into a `draft` that already has one; the remote arm reads the input
+and writes the local dir in the same transaction as its check, and the local arm reads the input at
+start, but no writer returns a `queued` row to `draft`. MCP step B and an automatic retry pass their own
+stored target, and a user job is skipped. Tests: `queue_draft_conn_refuses_only_a_claude_draft_stored_for_another_target`
+(`ctl:queue_mismatch`, `ctl:transition_legacy`) and `the_transition_check_refuses_only_a_mismatch`
+(`submit_guard_tests.rs`); `persist_submit_refuses_a_claude_draft_stored_for_another_target`
+(`ctl:persist_mismatch`) and `persist_submit_passes_a_legacy_claude_draft_such_as_a_pre_v25_retry`
+(`ctl:transition_legacy`) (`ssh_backend/tests.rs`).
+
+Only `submit_job` carries the full guard: fan-out child submits act on fresh **user** jobs — on any run target since ADR-024 o27, with
 `%maxcore` fitted by the same core as `mcp_maxcore`, and never an `mcp_target` (the schema's `CHECK
 (mcp_target IS NULL OR origin = 'mcp')`) — and Retry and the re-enqueue act on jobs that are no longer
 drafts. The Jobs screen's pure helpers mirror it on the UI side (`frontend.md`): `autoRunRefusal`
@@ -1239,8 +1334,8 @@ permit (`ConnState::drain`), is folded into the ledger's total, and only then re
   `initialize` result) and into every tool description. `INSTRUCTIONS` adds the full guidance: a call
   running when the connection dropped returns "outcome unknown" — check with `list_jobs` or `get_job`
   before repeating it — and if the tools stay unavailable, start a new client session (ADR-027 B13
-  amendment, item 8). The description caps are pinned at the measured lengths (`get_job` 1,095 of
-  `< 1,100`, `move_jobs` 789 of `< 800`, `list_jobs` 939, `create_job` 793 of `≤ 800` (651 before the `%docker` sentence), `wait_for_jobs` 527,
+  amendment, item 8). The description caps are pinned at the measured lengths (`get_job` 1,170 of
+  `< 1,200` and `list_jobs` 1,014 of `< 1,100` since the M4d retarget clause, `move_jobs` 789 of `< 800`, `create_job` 793 of `≤ 800` (651 before the `%docker` sentence), `wait_for_jobs` 527,
   `cancel_job` 521).
 - **`get_grant`** returns `{"grant": <GrantView or null>}`, read by `commands::mcp::current_grant_core`
   in `spawn_blocking` with `DbState` locked for that one read. A failure is a tool error with its
@@ -1607,18 +1702,23 @@ reports the `lost` change, and that job's `get_job` already carries `retried_as`
 in the Lost write's transaction), so an agent never sees a window to resubmit by hand. Tests:
 `get_job_links_a_lost_job_and_its_automatic_retry`, `the_largest_get_job_with_retry_links_fits_under_the_cap`.
 
-**The two target fields** (both job tools; ADR-027 M4c amendment, item 5). `requested_target` is the
-stored `jobs.mcp_target`: where Claude asked the job to run, `local` or a profile id; null for a job
-Claude did not create, or an MCP job created before targets were stored (which cannot be run).
+**The two target fields** (both job tools; ADR-027 M4c amendment, item 5; M4d amendment, item 5).
+`requested_target` is the stored `jobs.mcp_target`: where the job will run, `local` or a profile id —
+Claude's request unless Anton retargeted the draft, in which case a `retarget` reason names the
+original; null for a job Claude did not create, or an MCP job created before targets were stored (which
+cannot be run).
 `target_profile_id` is `jobs.backend_id`, which only a remote submit writes: the profile the job was
 submitted to; null means not submitted, or ran on this machine (`get_job`'s `remote_host` tells them
 apart). So an unsubmitted uni draft reads `requested_target = "uni-id"`, `target_profile_id = null`.
 `JobSummary` and `JobView` derive only `Serialize`, so their Rust doc comments never reach the client:
 both meanings are written into the tool descriptions `LIST_JOBS` and `GET_JOB`
 (`server/read_tools.rs`, from the shared `requested_target_meaning!` and `target_profile_id_meaning!`
-macros), under the caps the two job tools keep — 1,100 bytes for `get_job` and 1,000 for `list_jobs` (ADR-024
-o28; the other tools keep 700, `move_jobs` and `create_job` 800); `the_job_descriptions_say_what_each_null_target_means`
-pins both meanings in both. `list_jobs` has no `remote_host`, so its description points at `get_job`'s.
+macros), under the caps the two job tools keep — 1,200 bytes for `get_job` and 1,100 for `list_jobs` (ADR-024
+o28, raised by the ADR-027 M4d amendment for the retarget clause; the other tools keep 700, `move_jobs` and
+`create_job` 800); `the_job_descriptions_say_what_each_null_target_means` pins both meanings in both,
+`the_job_descriptions_say_anton_may_retarget` the retarget clause inside the `requested_target` meaning
+(`ctl:desc_retarget`), and `the_job_tools_caps_are_the_amendments` the two caps (`ctl:desc_caps`). The
+measured lengths are `get_job` 1,170 and `list_jobs` 1,014 bytes (`GET_JOB_LEN`, `LIST_JOBS_LEN`). `list_jobs` has no `remote_host`, so its description points at `get_job`'s.
 
 **`get_job`** builds its projection field by field; no field carries `input_content` or the scene
 (ADR-014 invariant 1). **Its header is built, never filtered** (decided by Anton after two verifier

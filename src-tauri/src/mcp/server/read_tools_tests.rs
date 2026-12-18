@@ -259,13 +259,36 @@ fn the_read_tools_are_listed_with_the_recovery_sentence() {
 }
 
 /// The per-tool description cap: 700 bytes, but the two job tools, which carry the target, lineage and
-/// run-time meanings, keep 1,100 (`get_job`) and 1,000 (`list_jobs`) (ADR-024 o28 item 6; as `move_jobs`
-/// keeps 800).
+/// run-time meanings, keep 1,200 (`get_job`) and 1,100 (`list_jobs`) (ADR-024 o28 item 6, raised by the
+/// ADR-027 M4d amendment, item 5, for the retarget clause; as `move_jobs` keeps 800).
 fn description_cap(tool: &str) -> usize {
     match tool {
-        "get_job" => 1_100,
-        "list_jobs" => 1_000,
+        "get_job" => 1_200,
+        "list_jobs" => 1_100,
         _ => 700,
+    }
+}
+
+/// The two job tools' caps, pinned (ADR-027 M4d amendment, item 5: 1,200 and 1,100). NEGATIVE CONTROL
+/// (`ctl:desc_caps`): either cap moved in `description_cap` → red.
+#[test]
+fn the_job_tools_caps_are_the_amendments() {
+    assert_eq!((description_cap("get_job"), description_cap("list_jobs")), (1_200, 1_100), "[ctl:desc_caps]");
+}
+
+/// `requested_target` now means where the draft will run, which Anton may change (ADR-027 M4d
+/// amendment, item 5): both job descriptions say so inside the field's meaning, and point to the
+/// `retarget` reason for the original. NEGATIVE CONTROL (`ctl:desc_retarget`): drop the clause from
+/// `requested_target_meaning!` (or put a `). ` before it) → red.
+#[test]
+fn the_job_descriptions_say_anton_may_retarget() {
+    for (name, description) in [("list_jobs", LIST_JOBS), ("get_job", GET_JOB)] {
+        let requested = meaning(description, "requested_target");
+        assert!(requested.contains("where it will run"), "[ctl:desc_retarget] {name}: {requested}");
+        assert!(
+            requested.contains("Claude's request unless Anton changed it") && requested.contains("a retarget reason then names the original"),
+            "[ctl:desc_retarget] {name}: {requested}"
+        );
     }
 }
 
@@ -287,7 +310,7 @@ fn the_job_descriptions_say_what_the_run_times_are() {
 }
 
 /// ADR-024 o29 item 7: `get_job`'s description names the automatic-retry links and their null, word
-/// for word (57 bytes with its trailing space: 1,038 + 57 = 1,095), still under its 1,100 cap.
+/// for word (57 bytes with its trailing space), still under its cap (1,200 since the M4d amendment).
 /// NEGATIVE CONTROL (`ctl:desc_retry`): drop the sentence → red (the text, and the measured length).
 #[test]
 fn get_job_describes_the_retry_links() {
@@ -299,9 +322,10 @@ fn get_job_describes_the_retry_links() {
 }
 
 /// The measured description lengths, bytes, with the 55-byte recovery sentence (ADR-027 B13
-/// amendment, item 8: `get_job` the tightest, 1,095 of `< 1,100`).
-const GET_JOB_LEN: usize = 1_095;
-const LIST_JOBS_LEN: usize = 939;
+/// amendment, item 8) and the 75-byte retarget clause (M4d amendment, item 5: 1,095 → 1,170 of
+/// `< 1,200`, 939 → 1,014 of `< 1,100`).
+const GET_JOB_LEN: usize = 1_170;
+const LIST_JOBS_LEN: usize = 1_014;
 
 /// The sentence of `description` that defines `field` (from `field:` to the first `). ` after it).
 fn meaning<'a>(description: &'a str, field: &str) -> &'a str {

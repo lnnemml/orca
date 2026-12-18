@@ -191,6 +191,7 @@ pub fn run() {
             commands::mcp::mcp_cancel_claude_jobs,
             commands::mcp::mcp_list_audit,
             commands::mcp::mcp_audit_row,
+            commands::mcp::retarget_mcp_draft,
             commands::jobs::delete_job,
             commands::jobs::pause_queue,
             commands::jobs::resume_queue,

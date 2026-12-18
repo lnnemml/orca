@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
 
-import type { Group, GroupDirectCounts, Job, JobStatus, ServerProfile } from "../types";
+import type { Group, GroupDirectCounts, Job, JobStatus, RetargetResult, ServerProfile } from "../types";
 import { formatEnergy, formatLaptopUtc, formatWallTime } from "../format";
 import { GroupSidebar } from "../groups/GroupSidebar";
 import type { GroupSelection } from "../groups/tree";
@@ -16,11 +16,11 @@ import { InlineRename } from "../jobs/InlineRename";
 import { CopyId } from "../jobs/CopyId";
 import { duplicateTitleRows, withoutSeconds } from "../jobs/job-id";
 import { CancelButtons } from "../jobs/CancelButtons";
-import { ClaudeBadge, DeleteHeldNote, DraftRunSlot, RowReason, SubmittingButton } from "../jobs/ClaudeMarks";
+import { ClaudeBadge, DeleteHeldNote, DraftRunSlot, RetargetSelect, RowReason, SubmittingButton } from "../jobs/ClaudeMarks";
 import { subscribeJobsReload } from "../jobs/jobs-reload";
 import { clickCancelFamily, tauriBridge, trackRemoteStates, type RemoteStateTracker } from "../jobs/live-wiring";
 import { bulkDeleteFlow, planBulkDelete } from "../jobs/bulk-delete";
-import { bannerAfterClick, remoteView, rowActions, runSlot, type CancelBusy, type CancelFamilyAction, type HeldRemoteState } from "../jobs/remote";
+import { bannerAfterClick, remoteView, retargetOptions, rowActions, runSlot, type CancelBusy, type CancelFamilyAction, type HeldRemoteState } from "../jobs/remote";
 import { RemoteJobBadges } from "../jobs/RemotePanel";
 import { STATUS_CHIPS } from "../jobs/status";
 import { exportSelection, type CopyMode } from "../export/save";
@@ -64,6 +64,12 @@ export function JobsScreen({
   // The rows whose cancel-family click is in flight (their buttons are disabled meanwhile).
   const [cancelling, setCancelling] = useState<ReadonlyMap<string, "cancel" | "undo">>(new Map());
   const [movingJobId, setMovingJobId] = useState<string | null>(null);
+  // The Claude draft whose "Change target…" is in flight. One retarget runs at a time on the screen, so
+  // every row's select is disabled meanwhile (a pick on another row would be dropped by the guard). The
+  // ref is the synchronous guard against a second pick in the same tick; the state draws the disabled
+  // selects.
+  const retargeting = useRef(false);
+  const [retargetingId, setRetargetingId] = useState<string | null>(null);
   // Search/status filter — LOCAL to this screen (not lifted, not persisted). Composed
   // AFTER the group filter: the rendered rows are always filterJobsBySearch(filter
   // JobsByGroup(...)), so search narrows within the selected group's subtree.
@@ -226,6 +232,29 @@ export function JobsScreen({
       } catch (e) {
         setError(String(e));
       }
+    },
+    [load],
+  );
+
+  // "Change target…" (ADR-027 M4d amendment, item 7): the chosen target goes to Rust as it is (`null` =
+  // this machine, as `submit_job`'s), which decides everything else. A refusal is shown as its text.
+  // The list reloads either way: after a success the row shows the new reasons and the Run slot follows
+  // the new `mcp_target`; after a refusal the row or a profile may have changed under the click, and
+  // the offered list is read again. Run stays a separate click.
+  const retarget = useCallback(
+    async (job: Job, target: string | null) => {
+      if (retargeting.current) return;
+      retargeting.current = true;
+      setRetargetingId(job.id);
+      try {
+        await invoke<RetargetResult>("retarget_mcp_draft", { id: job.id, target });
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        retargeting.current = false;
+        setRetargetingId(null);
+      }
+      await load();
     },
     [load],
   );
@@ -563,10 +592,13 @@ export function JobsScreen({
                           // Run's place and no Delete (ADR-027 M4 item 6); `rowActions` decides.
                           const claudeSubmitting = actions.some((a) => a.action === "submitting");
                           // A draft's Run slot (`runSlot`): a user draft runs here; a Claude draft
-                          // runs only on the target it was assembled for, or offers a note / a
+                          // runs only on its stored target, or offers a note / a
                           // disabled Run (ADR-027 M4c item 3). Drawn only where `rowActions` offers
                           // a Run, so "submitting" has one decider.
                           const slot = actions.some((a) => a.action === "run") ? runSlot(job, profiles) : null;
+                          // The run targets Anton may move a Claude draft to (`retargetOptions`, M4d
+                          // item 7): empty for anything Rust would refuse, so nothing is drawn.
+                          const retargets = retargetOptions(job, profiles);
                           // A terminal row a crash left flagged: Open stays, Delete is a muted note.
                           const deleteHeld = actions.some((a) => a.action === "delete_held");
                           return (
@@ -596,6 +628,11 @@ export function JobsScreen({
                                       Open
                                     </button>
                                   )}
+                                  <RetargetSelect
+                                    options={retargets}
+                                    busy={retargetingId !== null}
+                                    onPick={(target) => void retarget(job, target)}
+                                  />
                                   {terminal ? (
                                     <button
                                       className="btn btn-sm btn-danger"

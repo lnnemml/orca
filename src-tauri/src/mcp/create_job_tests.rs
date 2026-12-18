@@ -105,6 +105,32 @@ fn the_stored_target_is_the_one_maxcore_was_fitted_for() {
     }
 }
 
+/// The stored input's only target-dependent bytes are its one `%maxcore` line (ADR-027 M4d amendment,
+/// item 2; rule #9), pinned end to end: one `create_job` call, run through the whole pipeline for two
+/// targets whose fitted `%maxcore` differ (uni and this machine, asserted first), stores two inputs
+/// that differ in exactly that line — the retarget's own post-condition (`check_maxcore_edit`) passes
+/// from one to the other. That is what lets a retarget re-fit `%maxcore` and nothing else. NEGATIVE
+/// CONTROL (`ctl:target_dependent_line`): in `assemble_for`, append a line that depends on the target
+/// (e.g. `# target <target_text>`) to the assembled input → the inputs differ outside `%maxcore` → red.
+#[test]
+fn two_targets_store_inputs_that_differ_only_in_maxcore() {
+    let w = World::new("cj-target-bytes", 3);
+    let uni = target_of(PROFILE.to_string());
+    let (m_uni, m_local) = (fitted(&w, &uni), fitted(&w, &Target::Local));
+    assert_ne!(m_uni, m_local, "the fixture must tell uni from local");
+    let refuse = Arc::new(FakeStepB::new(w.state.clone(), Hand::Refuse));
+    let on_uni = run(&w, &refuse, w.args()).unwrap().job_id.expect("a uni job");
+    let on_local = run(&w, &refuse, CreateJobArgs { target: "local".into(), ..w.args() }).unwrap().job_id.expect("a local job");
+    let input = |id: &str| -> String { w.db.conn.query_row("SELECT input_content FROM jobs WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    let (a, b) = (input(&on_uni), input(&on_local));
+    assert_ne!(a, b);
+    assert_eq!(
+        super::retarget::check_maxcore_edit(&a, &b, m_local),
+        Ok(()),
+        "[ctl:target_dependent_line] the inputs differ outside the %maxcore line:\n{a}\n---\n{b}"
+    );
+}
+
 /// Control (M3 amendment, item 1, M3a): a step-B refusal not refunded. Step B refused before it took
 /// the job, so the row is still the charged `draft`: step C refunds it — `grant_id` NULL, the counter
 /// back to 0, the reason "submit refused: …" — and the call ends PROPOSED. NEGATIVE CONTROL: step C's

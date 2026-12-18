@@ -22,6 +22,9 @@
 //!   since the job started"}]` — and an outcome row after its submit in step C's encoding below
 //!   (`state`, then `step_b` with the attempt's outcome and its memory and `%pal` notices). No MCP tool
 //!   reads them; Settings → MCP shows them; experiment metrics filter `tool NOT LIKE 'app:%'`.
+//!   Anton's retarget of a Claude draft (ADR-027 M4d amendment, item 5; [`super::retarget`],
+//!   `tool = 'app:retarget'`, `job_id` = the draft, `grant_id` = the job's own) writes one row in the
+//!   transaction that rewrites the draft, so a retarget without its row cannot commit.
 //!
 //! A call that ends before classification (for the M3b tools, before the pre-check or the insert) is
 //! not a disposition and has no row: a busy refusal, "MCP is shutting down", an argument error (an
@@ -29,7 +32,7 @@
 //! preflight.
 //!
 //! **The columns.** `tool` (`create_job`, `cancel_job`, `create_group`, `move_jobs`, `rename_group`,
-//! `move_group`, and the app's `app:auto_retry`), `args` (the call's bounded argument text, a JSON object;
+//! `move_group`, and the app's `app:auto_retry` and `app:retarget`), `args` (the call's bounded argument text, a JSON object;
 //! the v24 CHECK caps it at [`MCP_AUDIT_ARGS_MAX_CHARS`] characters), `disposition` (`refused`,
 //! `proposed`, `submitted`, or NULL for an outcome that is not a disposition), `reasons` (a JSON array
 //! of [`McpReason`], at most [`AUDIT_REASONS_MAX`] of them), `job_id`, `grant_id`.
@@ -50,6 +53,7 @@
 //! | `cancel_job` outcome | NULL | `[{"row":"cancel","message":"<CancelResult tag>"},{"row":"detail","message":"<the CancelResult as compact JSON>"}]` |
 //! | `cancel_job` outcome, the core's error | NULL | `[{"row":"cancel_error","message":"<the error>"}]` |
 //! | `create_group` | NULL | `[{"row":"group","message":"created <group id>"}]` |
+//! | `app:retarget` (`args` = `{"job_id","from","to"}`, target texts) | NULL | `[{"row":"retarget","message":"%maxcore <a> → <b>: Anton moved it from <from> to <to>[; was P4: …]"}]`, then the new `P4` row when the new target's verdict is `Warns` or `Unknown` |
 //!
 //! The job status is `JobStatus::as_str` (`queued`, `running`, `failed`, …). A remote submit's
 //! finer state — waiting for the server's slot ("pending"), "not on the server", `Unknown`,

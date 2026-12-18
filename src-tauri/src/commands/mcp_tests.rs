@@ -283,3 +283,35 @@ mod claude_jobs {
         }
     }
 }
+
+// ----- the Jobs row's retarget command (ADR-027 M4d amendment; unit M4d Part B) -----
+
+mod retarget_command {
+    /// The command's body: from its signature to the first closing brace in column 0.
+    fn command_body() -> &'static str {
+        let src = include_str!("mcp.rs");
+        let start = src.find(concat!("pub async fn ", "retarget_mcp_draft(")).expect("the command is `async`");
+        &src[start..start + src[start..].find("\n}\n").unwrap()]
+    }
+
+    /// Control OFF-THREAD (verifier finding 1): the command is `async` and its body runs through
+    /// `off_the_callers_thread`, never on the GTK main thread (a sync command waits for the `DbState`
+    /// lock there). No `AppHandle` harness exists, so this is a source pin, as the switch commands'.
+    /// Negative: make the command `fn` again, or call the core directly → red.
+    #[test]
+    fn the_command_does_its_work_off_the_callers_thread() {
+        let body = command_body();
+        assert!(body.contains(concat!("off_the_callers_", "thread(\"retarget_mcp_draft\"")), "OFF-THREAD: {body}");
+        assert!(body.trim_end().ends_with(".await"), "OFF-THREAD: {body}");
+    }
+
+    /// Control EMIT: the command announces through `retarget_and_announce` (the core pinned in
+    /// `mcp::retarget_tests`: after the commit, outside the lock), and never calls the bare core, which
+    /// would skip the `job:status` an unchanged-status write owes the Jobs list and the job detail.
+    #[test]
+    fn the_command_announces_through_the_emitting_core() {
+        let body = command_body();
+        assert!(body.contains(concat!("retarget_and_", "announce(&world, &AppSink(app.clone())")), "EMIT: {body}");
+        assert!(!body.contains(concat!("retarget_mcp_draft_", "core(")), "EMIT: the command calls the non-emitting core: {body}");
+    }
+}

@@ -61,6 +61,7 @@ use crate::commands::jobs::get_job_conn;
 use crate::commands::server_profiles::{clear_verified, get_profile_conn, live_remote_jobs};
 use crate::commands::settings::DbState;
 use crate::error::AppError;
+use crate::mcp::steps::refuse_target_mismatch_conn;
 use crate::local_backend::{align_pal_nprocs, job_dir_files, prepare_job_dir_with, read_aux_files, read_pal_nprocs};
 use crate::memory::{estimate, submit_memory_notice, RankRule, SubmitHostFacts};
 use crate::models::job::{Job, JobStatus};
@@ -467,7 +468,9 @@ pub(crate) fn run_target(profile: &ServerProfile) -> Result<&str, AppError> {
 
 /// Steps 1–2: the checks that need no ssh, then the coordinates persisted with `queued` in one
 /// transaction (o 3.1). Holds the database lock throughout, so the profile read, the run-target
-/// check and the write are one atomic step: an edit cannot slip between them.
+/// check and the write are one atomic step: an edit cannot slip between them. One of the two
+/// draft→queued writes, so it carries the Claude-draft target check (ADR-027 M4d amendment, item 6;
+/// `mcp::steps::refuse_target_mismatch_conn`, requested `Some(profile_id)`).
 ///
 /// `expected` (an automatic retry's, ADR-024 o29 item 5): the upload set is checked against it
 /// inside the transaction, before the write. A mismatch drops the transaction — the row stays a
@@ -488,6 +491,11 @@ fn persist_submit(
     if coordinates(&job)?.is_some() {
         return Err(AppError::Backend(format!("job {job_id} already has remote coordinates")));
     }
+    // ADR-027 M4d amendment, item 6: a Claude draft is persisted only on its stored target, checked
+    // on the row this transaction just read (Anton's retarget may have changed it since
+    // `submit_job`'s check). Only a mismatch refuses: a NULL target (a pre-v25 original's automatic
+    // retry) passes, and a deleted stored profile asked for by its own id falls to the `NotFound` below.
+    refuse_target_mismatch_conn(&tx, &job, Some(profile_id))?;
     let profile = get_profile_conn(&tx, profile_id)?;
     let mask = run_target(&profile)?;
     let root = profile.remote_scratch_dir.clone();

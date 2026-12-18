@@ -428,7 +428,7 @@ in the future. The grant create and revoke commands are Rust, owned by M1b.
 first wins: a job charged before the revoke proceeds, and none is charged after it. Revoking does
 not cancel running jobs.
 
-**When Anton runs a PROPOSED job** (on its stored target: M4c amendment, item 3). It is not charged to any grant, and it keeps `origin = 'mcp'`.
+**When Anton runs a PROPOSED job** (on its stored target: M4c amendment, item 3; Anton may change that target first: M4d amendment). It is not charged to any grant, and it keeps `origin = 'mcp'`.
 Claude may cancel it (decided by Anton). The panel's "Cancel Claude's jobs" acts on every
 `origin = 'mcp'` job in `queued`, `running` or `cancelling`, through `cancel_job_core` per job. A
 `Draft` cannot be cancelled (`local_backend.rs:563–566`).
@@ -499,7 +499,7 @@ reads.)*
 | tool | kind | reuses | notes |
 |---|---|---|---|
 | `list_jobs` | read | `list_jobs_conn` | filters: status, origin, group; paged (ADR-024 o28: + `run_s`) |
-| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2; ADR-024 o28: + `run_*` fields — `run_started_at_utc`, `run_ended_at_utc`, `run_clock`, `run_s`; ADR-024 o29: + `retry_of`, `retried_as`) |
+| `get_job` | read | `get_job_conn` | status, **header and atom count, never the coordinate block**, charge and multiplicity with their source, notices, error, `origin`, reasons, `grant_id`, `mcp_state` (and `requested_target`: M4c amendment, item 5, its meaning widened by the M4d amendment, item 5; `source_ref` and `source_note`: ADR-031 L5, amendment 2; ADR-024 o28: + `run_*` fields — `run_started_at_utc`, `run_ended_at_utc`, `run_clock`, `run_s`; ADR-024 o29: + `retry_of`, `retried_as`) |
 | `get_results` | read | `results::read_job_results` | a bounded summary with units in the field names (rule #11): energy (Eh), `converged`, imaginary-mode count and values (cm⁻¹), thermochemistry, scan profile, NEB summary |
 | `get_geometry` | read | the source readers of (4) | xyz with charge and multiplicity and their source. Refused above 600 atoms, with a pointer to `measure` |
 | `measure` | read | `xtb::distance`/`angle`/`dihedral` | distance, angle or dihedral by 0-based indices on a source. A number for the model to **quote**, not compute. Cross-checked against ASE on fixtures |
@@ -1746,7 +1746,8 @@ Each of these carries a pointer here.
      job (`decide_with`'s insert, for both PROPOSED and SUBMITTED), from the same `Target` value that
      `%maxcore` was fitted for.
      - A REFUSED call inserts no job and writes nothing.
-     - Nothing else writes the column.
+     - Nothing else writes the column. *(Qualified by the M4d amendment: the automatic retry copies it, and
+       Anton's retarget rewrites it.)*
      - A step-C refund and the reconciliation leave it unchanged.
      - The unused `insert_proposed_conn` is removed, or takes the target. The test fixture
        `charge_and_insert_with` writes it too.
@@ -1759,7 +1760,8 @@ Each of these carries a pointer here.
      passed as is: `Backend::for_submit(Some("local"))` would look for an ssh profile named "local".
    - **The label.** The row reads "Run on <the profile's name>", or "Run locally" for `local`. The
      Jobs screen reads the server profiles in order to name the target.
-   - **No other target is offered.** There are two ways out:
+   - **No other target is offered.** *(Qualified by the M4d amendment: "Change target…" moves the draft to
+     another run target; the transitions re-check a mismatch, M4d item 6.)* There are two ways out:
      - delete the draft and ask Claude again;
      - use the detail's **New iteration**, which seeds New Job with the input as a **user** job that
        Anton targets. New Job's `%maxcore` (the seeded value, or the Run-on default if the builder
@@ -2924,3 +2926,334 @@ The change is that such a job can be **proposed** at all. Today it is REFUSED (R
       without him.
     - **Rejected:** (b), R1 for any top-level `%docker` word whose leading run is `gridcenteratoms` or `bias`.
       Reopen it if a run shows ORCA accepting such a spelling.
+
+## Amendment (2026-12-18) — M4d: Anton retargets a proposal
+
+**Status:** **Accepted** (Anton, 2026-12-18), revision 2. Anchors at `7b49718`.
+- **Forks decided by Anton, 2026-12-18, each on the orchestrator's lean:**
+  - **F1 (scope):** any Claude draft that has a stored target may be retargeted, a deleted-profile one
+    included, onto any **run target** (item 3).
+  - **F2 (reclassification):** only what depends on the target is recomputed: `%maxcore` and P4. The draft
+    stays PROPOSED, and no grant is touched (item 4).
+  - **F3 (record):** no schema change. `mcp_target` is overwritten, the job's reasons gain a `retarget`
+    row, and the audit log gains an `app:retarget` row (item 5).
+  - **F4 (UI):** a separate "Change target…" action on the Jobs row, then the ordinary Run (item 7).
+  - **F5 (the transition check), decided after DESIGN round 1:** the draft→queued transitions refuse only
+    a **mismatch** (item 6, option a). The full check would have stalled an automatic retry of a pre-v25
+    MCP job.
+- **DESIGN round 1: PASS WITH FINDINGS** — 2 MED, 8 LOW, 1 INFO. All applied in revision 1:
+  - MED: the `requested_target` wording did not fit the description caps (item 5);
+  - MED: the full re-check in the transitions would stall a legacy automatic retry (F5, item 6);
+  - LOW: the local arm reads its input at start, not at queue (item 6);
+  - LOW: item 2's pin could not fail (item 2);
+  - LOW: two controls had no trigger (items 3, 9);
+  - LOW: `run_target`'s phase (item 3, item 12);
+  - LOW: Local listed twice (item 7);
+  - LOW: the writer count (item 2 of "What this qualifies");
+  - LOW: stale pages and refusal texts (items 6, 10);
+  - LOW: P4's record lost (item 4);
+  - INFO: phase 1 must not hold the lock (item 9).
+- **DESIGN round 2 (narrow): PASS WITH FINDINGS** — 1 MED, 4 LOW, no new fork. All applied in revision 2:
+  - MED: the meaning macro is shared, so `list_jobs` would cross its cap too (item 5);
+  - LOW: long profile names could clip away the `%maxcore` values (item 4);
+  - LOW: a mirror control for an audit row without its job write (item 9);
+  - LOW: `tauri-core.md`'s quote of the old refusal (item 10);
+  - LOW: the phase-1 lock control needs a seam (items 3, 9).
+
+**What this qualifies.**
+- **The M4c amendment, item 2** ("Nothing else writes the column"). The automatic retry (ADR-024 o29) is
+  already a second writer: it copies its original's value. Anton's retarget (item 3) is the **third**. It is
+  the only writer that changes a stored value, and the other two are unchanged.
+- **The M4c amendment, item 3** ("No other target is offered"). The row offers the retarget next to Run. The
+  ways out (delete, New iteration) remain.
+- **The M4c amendment, item 3's backstop** ("`mcp_target` is written once … so a check that passes stays
+  true"). This sentence is no longer true. Item 6 adds a mismatch check to each submit arm's own locked
+  transition.
+- **The M4c refusal text** "Claude assembled this job for <X>; run it there, or delete it" (`steps.rs`,
+  `claude.ts`). After a retarget it is false. It becomes "this draft is set to run on <X>; run it there,
+  change its target, or delete it" (item 6).
+- **Decision 5's "When Anton runs a PROPOSED job"**: the run goes to the stored target, which Anton may now
+  have changed.
+- **Decision 7's tool table**, the `get_job` / `list_jobs` meaning of `requested_target` (item 5).
+- **ADR-024 o28 item 6's description caps**: `get_job` rises from 1,100 to 1,200 bytes, and `list_jobs` from
+  1,000 to 1,100 (item 5).
+
+**What it does not change.**
+- **M4c's rule: a proposal runs where its `%maxcore` was fitted, or not at all.** A retarget re-fits
+  `%maxcore` for the new target in the same transaction that stores it.
+- **Until Anton changes it, the stored target is Claude's request, byte for byte.** Nothing automatic
+  retargets a draft.
+- Legacy drafts (M4c item 4: `mcp_target` NULL) stay unrunnable and cannot be retargeted.
+- A user draft is unchanged.
+- Nothing about grants, charging or step A/B/C changes.
+
+1. **Why (found live, 2026-12-18).** The W3-D live check, finding 2 (`log.md`, `[2026-12-18] milestone | W3-D
+   live check passed`): the research session asked for the S4-23 SOLVATOR job on uni, while uni's connection
+   test had failed.
+   - The draft came back PROPOSED (P2 ×2, plus P4 because uni's facts were unusable). Its row shows a
+     **disabled** "Run on university cluster" (`runSlot`, `src/jobs/remote.ts`: a stored profile that is not
+     a run target).
+   - The rule "never offer Run on a non-run target" therefore already holds. What is missing is any way to run
+     *this* draft elsewhere.
+   - The two ways out are a second `create_job` with `target: local`, or New iteration. Both leave the stale
+     draft behind. New iteration also turns the job into a user job, losing `origin = 'mcp'`, its reasons, and
+     Claude's view of it through `get_job`.
+2. **What depends on the target (read from the code at `7b49718`).**
+   - **`%maxcore`.** `create_job` fits it through `mcp_maxcore` → `fitted_maxcore_for` (`mcp/preflight.rs`)
+     for the resolved `Target` and writes it into the input through `assemble` → `apply_maxcore`
+     (`mcp/assemble.rs`, `memory.rs`).
+   - **P4.** The verdict `memory_verdict_for` is computed on the assembled input for that `Target`.
+   - **P5** (`grant_rows`) reads the target too, but it describes Claude's call against Claude's grant.
+     Anton's Run is never charged (decision 5), so after a retarget P5 stays as a record of the request.
+   - **Nothing else.**
+     - P1–P3 read the header and the source only.
+     - `%pal` / `PALn` in Claude's header are refused (`classify.rs`, `signature.rs`).
+     - Each backend aligns `%pal` at run time: `local_backend.rs::align_pal_nprocs` at start, and
+       `ssh_backend.rs::write_local_dir` → `align_remote_pal` at persist.
+
+     So the stored input's only target-dependent bytes are its single `%maxcore` line.
+   - **The pin (rule #9).** **Part A pins this end-to-end**: one `create_job` (through
+     `create_job_test_support`) is run for two targets whose fitted `%maxcore` differ, and the two stored
+     `input_content`s must differ in exactly that line.
+     - The control injects a target-dependent line in `assemble_for` (or `decide_conn`). The pin then goes red.
+     - `assemble` alone takes no target, so a pin on it could not fail.
+3. **The retarget command.** It is called `retarget_mcp_draft(id, target)`. As in `submit_job`, `target`
+   null means this machine and a string is a profile id.
+   - **Who may be retargeted.** The job must be a `draft` with `origin = 'mcp'`, `mcp_state` NULL, and
+     `mcp_target` non-NULL, and it must not be an automatic retry (`auto_retry = 0`). An automatic retry runs
+     where its original ran, under the poller (ADR-024 o29).
+     - **Refused** (`Conflict`, nothing written): a user draft, a job in step B (`submitting`), a non-draft, a
+       legacy draft, and an automatic-retry draft.
+     - **Allowed:** a draft whose stored profile was deleted. That is a case the retarget fixes.
+   - **Where it may go.** Only to a **run target**:
+     - this machine;
+     - a server profile that passes `ssh_backend::run_target` (verified facts, core mask, one slot, a valid
+       host), the same check `persist_submit` makes. A retarget never accepts a target the submit would
+       refuse for the profile's own reasons.
+     - A target equal to the stored one is refused as a no-op. Refreshing a stale `%maxcore` on the same
+       target (M4c item 9) is out of scope.
+   - **Phase 1: compute, holding no lock.** The preflight cores lock `DbState` themselves (`mcp/preflight.rs`
+     module doc), and the mutex is not reentrant.
+     - The core reaches the preflight through a `RetargetWorld` seam, with two callbacks: `maxcore(target)` and
+       `verdict(input, target)`. The app's world calls `mcp_maxcore` and `memory_verdict_for`. A test world
+       records `try_lock` inside each callback, as `step_b_tests.rs` does inside its `SubmitWorld`, so a
+       breach turns red instead of deadlocking.
+     - Read the job (its own short lock, released).
+     - `maxcore = mcp_maxcore(new target)`.
+     - `input' = apply_maxcore(input, maxcore)` (through the edit seam below).
+     - `verdict = memory_verdict_for(input', new target)`.
+     - **Refused** when the stored input does not read exactly one `%maxcore` (`read_maxcore` ≠
+       `Ok(Some(_))`). Every assembled MCP input has one, so anything else is not an input this command may
+       edit.
+   - **The post-condition (rule #9), checked in phase 1 before anything is written.**
+     - `read_maxcore(input') == Ok(Some(maxcore))`.
+     - `input'` with its `%maxcore` line removed is byte-equal to `input` with its own `%maxcore` line
+       removed, at the same line index.
+     - It is a pure function `check_maxcore_edit(before, after, maxcore)`. The core calls it on the output of
+       an edit function passed in: `apply_maxcore` in the app, a deliberately wrong edit in the test. This is
+       the same seam `assemble_with` has for its emitter.
+     - A failure is `Internal`, and nothing is written.
+   - **Phase 2: write, under the `DbState` lock, in one transaction.**
+     - Re-read the row and check that it is still retargetable (as above), that its `mcp_target` is still the
+       one phase 1 read, and that its `input_content` is byte-equal to the one phase 1 edited. If not:
+       `Conflict` "the draft changed while it was being retargeted; try again", and nothing is written.
+     - **Re-read the new profile and re-run `run_target` here**, so an edit between the phases that removed it
+       as a run target is refused.
+     - Then write `input_content = input'`, `mcp_target = target_text(new)`, and the new reasons (item 4),
+       plus the audit row (item 5).
+     - Then commit.
+   - **What it answers:** the updated `Job`, `from`/`to` (target texts), `maxcore_before`/`maxcore_after`,
+     and the new memory verdict.
+4. **The reasons (F2).** In the job's `mcp_reasons`:
+   - every `P4` row is removed, because it described the old target;
+   - one `retarget` row is appended:
+
+     ```
+     {"row":"retarget","message":"%maxcore <a> → <b>: Anton moved it from <from> to <to>[; was P4: <old P4 message>]"}
+     ```
+
+     - The `%maxcore` values come first, so no clip can lose them.
+     - `<from>`/`<to>` are "this machine", or the profile's name followed by its id in parentheses. A deleted
+       profile shows its id alone. The id matters because `requested_target` is an id.
+     - Profile names have no length bound, so each name is clipped (`clip`) to 60 bytes.
+     - The bracketed part carries the removed P4's text (each one, joined by "; "). It records why Claude's
+       call was proposed, as P5 stays a record of the request.
+     - Only that suffix is clipped (`clip`), so that the whole message fits within
+       `REASON_MESSAGE_MAX_BYTES` (400). The audit row and `get_job` then show it unclipped.
+   - the new P4 row is appended when the verdict is `Warns` or `Unknown`, with the message
+     `ProposedReason::Memory` already gives.
+
+   Every other row is kept in order: P1–P3, P5, and a step-C `submit` or reconciliation `interrupted` row.
+   - The disposition stays PROPOSED.
+   - The writer follows `reasons_with`'s rule: a stored value that is not a reasons array is an error, never
+     overwritten.
+   - A second retarget appends a second `retarget` row, so the chain stays readable.
+5. **The record (F3).**
+   - **Audit.** One `mcp_audit` row, written in phase 2's transaction, so a retarget without its row cannot
+     commit:
+     - `tool = 'app:retarget'`, following the `app:auto_retry` precedent: an app row, not an MCP call.
+       Experiment metrics already filter `tool NOT LIKE 'app:%'`, and the TS `dispositionLabel` already
+       labels `app:` rows;
+     - `args = {"job_id":…, "from":…, "to":…}`;
+     - `disposition` NULL;
+     - `reasons` = the appended `retarget` row, then the new P4 row if any;
+     - `job_id` = the draft;
+     - `grant_id` = the job's own (NULL for an uncharged proposal).
+
+     The table in `mcp/audit.rs`'s module doc and the `src/mcp/audit.ts` doc gain this row.
+   - **What Claude sees.** `requested_target` keeps its name, with a new meaning: where the draft will run,
+     which is Claude's request unless Anton changed it.
+     - The `requested_target_meaning!` text in `mcp/server/read_tools.rs` gains a short clause, such as
+       "Anton may change it; a retarget reason then names the original".
+     - The clause must not put `). ` before the end of the meaning, because the test's `meaning()` cuts the
+       sentence there.
+     - The M4c item-7 const controls stay green.
+     - The clause goes into the shared `requested_target_meaning!` macro, so it lands in **both**
+       descriptions. `get_job` (1,095 bytes against 1,100) and `list_jobs` (939 against 1,000) would both
+       cross their caps. **`get_job`'s cap rises to 1,200 and `list_jobs`'s to 1,100.** This qualifies
+       ADR-024 o28 item 6, as W3-D raised `create_job`'s cap.
+     - The measured lengths (`GET_JOB_LEN`, `LIST_JOBS_LEN`) are re-pinned in Part A. The new values are
+       recorded in the Part A report and in `mcp-server.md`.
+     - The Rust doc comments in `tools/jobs.rs` follow.
+     - No new field, and no new tripwire: the values are still `local` or an app-minted profile id.
+6. **The submit arms check for a mismatch in their own transition (F5, option a).** `submit_job`'s check
+   (`refuse_off_target_conn`) runs under one lock. Each arm then moves the draft on under **another** lock
+   (`local_backend::queue_draft_conn`; `ssh_backend::persist_submit`). These are the only two draft→queued
+   writes; DESIGN round 1 checked this by grep, and `mcp-server.md` says the same. With a writer that changes
+   the value, a retarget can fall between the check and the transition.
+   - **The check.** A new `refuse_target_mismatch_conn(job, requested)` runs in each transition, on the row
+     the transition has just read, under its own lock, with its own target: `None` in `queue_draft_conn` and
+     `Some(profile_id)` in `persist_submit`. It refuses (`Conflict`, with the reworded text below) only when
+     the job is an MCP draft, `mcp_target` is `Some(stored)`, and `stored ≠ requested`.
+     - A NULL `mcp_target` (legacy) passes. A stored profile id that no longer exists passes too, which keeps
+       the remote arm's own `NotFound`.
+     - This is enough to close the race: a retarget writes only a non-NULL value, and only into a row that
+       already has one.
+     - The legacy and deleted-profile refusals stay in `submit_job`'s full check, where Anton reads them.
+   - **Why every interleaving is closed.**
+     - **The remote arm** reads `input_content` and writes the local dir in the same locked transaction as
+       the transition (`persist_submit` → `write_local_dir`). A retarget either lands before it, and is then
+       refused as a mismatch, or after it, and is then refused because the row is no longer a draft.
+     - **The local arm** reads the input later, at start (`start_run`). But a retarget needs a `draft`, and
+       no writer returns a `queued` row to `draft`. So once the transition has passed the check, the input
+       can no longer change before it is read.
+   - **The callers are unchanged in effect.**
+     - MCP step B queues or persists with its own stored target, so the check passes.
+     - An automatic retry persists on its original's profile. That equals its copied `mcp_target`, or it is
+       NULL for a pre-v25 original. It passes either way, so ADR-024 o29 is unchanged.
+     - A user job is skipped.
+   - **`submit_job`'s full check stays.** It is the early, readable refusal.
+   - **The refusal text** becomes "this draft is set to run on <X>; run it there, change its target, or
+     delete it", in both `refuse_off_target_conn` (`steps.rs`) and `autoRunRefusal` (`claude.ts`). Any test
+     that pins the old wording moves with it.
+   - **The doc sentence** "never rewritten, so a check that passes stays true" (`steps.rs`, M4c item 3) is
+     replaced by a pointer to this item.
+7. **The UI (F4).**
+   - **The pure helper.** `retargetOptions(job, profiles)` in `src/jobs/remote.ts` returns the run targets a
+     draft may move to:
+     - the enabled entries of `runTargetOptions`, which already include this machine as `target: null`;
+     - minus the stored target, compared through `submitTargetOf(mcp_target)`, so a stored `local` removes
+       the `null` entry;
+     - empty for anything item 3 refuses, and while the profiles are unread (null).
+   - **The Jobs row.** It shows "Change target…" next to the Run slot whenever that list is non-empty. That
+     includes the disabled "Run on <name>" row and the deleted-profile note.
+     - Choosing a target calls `retarget_mcp_draft`, then the row reloads the job.
+     - The reasons badge shows the `retarget` row and any new P4.
+     - The Run slot then follows the new `mcp_target` through the unchanged `runSlot`.
+     - A refusal is shown as the command's text.
+   - **The TS run-target rule.** It does not check `slot_count` or the host the way Rust's `run_target`
+     does. That gap already exists for Run, and the Rust refusal is the backstop.
+   - **Nothing else in the UI changes.** No combined "retarget and run": F4 keeps the memory verdict visible
+     before Run. `runSlot` is not changed. `autoRunRefusal` changes only in its text (item 6).
+8. **One unit, M4d.**
+   - **Part A** (implementer `opus`: a writer that changes a guarded column, plus a lock-ordering fix):
+     - the core (`mcp/retarget.rs`: phase 1, phase 2, the post-condition, the reasons and the audit row) and
+       its Tauri command;
+     - the two transition checks and the reworded refusal;
+     - the read-tool text, the cap and the re-measured lengths, and the doc comments;
+     - the TS `retargetOptions` pure helper and the command's TS type (the TS `Job` stays as it is);
+     - item 2's pin;
+     - the wiki pages in item 10, and the `log.md` entry, in the same change.
+   - **Part B:** the Jobs row action and its wiring. Then Anton's live gate.
+   - **No schema change**, so no database backup is required. Part A touches `src-tauri/`, so `tauri dev` is
+     stopped first.
+9. **Controls.** Each must turn its suite red.
+   - **The core.**
+     - `%maxcore` not re-fitted. The stored input's `%maxcore` must equal `mcp_maxcore(new)`, using a server
+       whose facts make `mcp_maxcore(server) ≠ mcp_maxcore(local)`, so the check cannot pass by coincidence.
+     - A byte outside the `%maxcore` line changed: the post-condition fed a wrong edit through its seam
+       (item 3) must refuse it, and the job must be unchanged.
+     - `mcp_target` not written, or written from the old target.
+     - P4 not recomputed. Use a pair of targets whose verdicts differ (`Unknown` for a target without facts vs
+       `Fits`), in both directions: an old P4 kept, and a needed new P4 missing.
+     - The old P4's text missing from the `retarget` row.
+     - Any of P1–P3, P5 or a `submit` row dropped or reordered.
+     - The `retarget` row missing, or lacking `from`, `to` (names and ids) or both `%maxcore` values.
+     - With two 200-byte profile names and a long old P4, the clipped message still holds both `%maxcore`
+       values and fits within 400 bytes.
+     - Each refusal of item 3 accepted: a user draft, `submitting`, a non-draft, legacy, auto-retry, a
+       non-run-target profile, a missing profile, the same target, and an input without exactly one
+       `%maxcore`.
+     - A deleted-profile draft refused (it must be allowed).
+     - Phase 2 writing after the row's `input_content` or `mcp_target` changed since phase 1. The test drives
+       the split cores with a mutation between them.
+     - Phase 2 accepting a profile that phase 1 saw as a run target but that is no longer one.
+     - The audit row missing, or written outside phase 2's transaction. **Trigger:** a test drops
+       `mcp_audit` (or installs a `BEFORE INSERT` trigger that `RAISE(ABORT)`s) before phase 2. The
+       retarget must then fail and leave the job's input, target and reasons unchanged. (The `args` CHECK
+       cannot be the trigger, because `args_column` truncates.)
+     - **The mirror:** a trigger that makes the `jobs` UPDATE fail must leave no `app:retarget` row. This
+       catches an audit row written first, in a transaction of its own.
+     - Phase 1 holding `DbState`: through the `RetargetWorld` seam (item 3), `try_lock` must succeed inside
+       both callbacks.
+   - **The transitions.**
+     - `queue_draft_conn` queuing an MCP draft whose `mcp_target` is a profile.
+     - `persist_submit` persisting an MCP draft on a profile other than its `mcp_target`.
+     - Each is tested with the check removed: red.
+     - **A legacy MCP draft (NULL) passes both transitions**: an automatic retry of a pre-v25 original still
+       persists. The control turns the full `refuse_off_target_conn` into the transition check: red.
+     - The existing step-B, auto-retry and user-draft tests stay green.
+   - **Item 2's pin.** End-to-end through `create_job` for two targets. The control injects a
+     target-dependent line: red.
+   - **The read tools.** A const test fails if the `requested_target` meaning lacks the Anton/retarget clause.
+     The re-pinned lengths fail on any unmeasured wording change. Both new caps are pinned.
+   - **The UI.**
+     - `retargetOptions` including the stored target (`local` stored → no `null` entry), a disabled profile,
+       a duplicate Local, or anything for a user, legacy, submitting or auto-retry draft.
+     - The row offering the action while the profiles are unread.
+10. **Pages the unit updates.**
+    - `wiki/modules/mcp-server.md`: the stored-target paragraph (now with three writers), the target guard,
+      the two target fields, the measured description lengths, and the audit table.
+    - `wiki/modules/tauri-core.md`: the new command; the v25 entry's "never rewritten"; the transition check;
+      the quoted old refusal text in the `submit_job` entry.
+    - `wiki/modules/execution-backends.md` and `wiki/modules/remote-jobs.md`: the two transitions, and the M4c
+      sentence at the "runs on the target Claude assembled it for" line.
+    - `wiki/modules/frontend.md`: the Jobs row's "Change target…".
+    - The code docs:
+      - `models/job.rs`'s `mcp_target` field doc ("never rewritten");
+      - `mcp/steps.rs`'s module doc ("The stored target") and `refuse_off_target_conn`;
+      - `mcp/audit.rs`'s table and `src/mcp/audit.ts`;
+      - `db.rs`'s v25 note;
+      - `src/jobs/claude.ts` / `remote.ts` where they say no other target is offered.
+    - **At acceptance**, in the commit that accepts this amendment:
+      - `ROADMAP.md` gains the M4d line;
+      - `wiki/index.md`'s ADR-027 line names the amendment;
+      - pointers here are added at M4c items 2 and 3, decision 5's "When Anton runs a PROPOSED job", and
+        decision 7's `get_job` row;
+      - `wiki/log.md` gains a `decision` entry.
+11. **Live check.**
+    - A uni-targeted PROPOSED draft is retargeted to Local while uni's run target is off.
+      - Its row shows the `retarget` reason with both `%maxcore` values and the old P4, and P4 recomputed for
+        this machine.
+      - Run starts it locally.
+      - `get_job` from a research session shows `requested_target = "local"` and the `retarget` reason.
+      - Settings → MCP shows the `app:retarget` row.
+    - The "Change target…" list does not contain the non-run-target profile.
+12. **Accepted limits.**
+    - **A refreshed `%maxcore` on the same target is not offered** (item 3). M4c item 9's staleness stands.
+    - **A profile whose facts change between phase 1 and phase 2** but stays a run target leaves `%maxcore`
+      fitted to the facts phase 1 read. This is the same staleness as M4c item 9. A change that removes it as
+      a run target is refused (item 3).
+    - **The P5 row may name the old target**, because it records Claude's call.
+    - **An automatic-retry draft cannot be retargeted.** One that stays a draft after its upload check failed
+      is run on its original's target, or deleted.

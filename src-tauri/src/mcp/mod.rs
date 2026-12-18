@@ -38,6 +38,9 @@
 //!   and the root-set post-condition; registered by `server::organize_tools`.
 //! - [`group_tree`] is the group tree as the tools read it (B7 amendment, item 10): the bounded
 //!   chain walk to a group's project, its path text, and the port of the picker's path search.
+//! - [`retarget`] is Anton's retarget of a Claude draft (M4d amendment): another run target, its
+//!   `%maxcore` re-fitted in the same transaction that stores the target, its reasons and an
+//!   `app:retarget` audit row (the command is `commands::mcp::retarget_mcp_draft`).
 //! - [`claude_jobs`] and [`audit_view`] are Settings → MCP's cores (M4a): "Cancel Claude's jobs"
 //!   (one selection, queued first, each job through Anton's per-job cancel body) with its summary,
 //!   and the audit log's pages (keyset on `id`, `args` cut and marked, unreadable `reasons` shown
@@ -62,6 +65,7 @@ pub mod header;
 pub mod organize;
 pub mod preflight;
 pub mod resolve;
+pub mod retarget;
 #[cfg(unix)]
 pub mod server;
 pub mod sidecar_smiles;
@@ -104,6 +108,8 @@ mod organize_tests;
 mod preflight_tests;
 #[cfg(test)]
 mod resolve_tests;
+#[cfg(test)]
+mod retarget_tests;
 #[cfg(test)]
 mod sidecar_smiles_tests;
 #[cfg(test)]

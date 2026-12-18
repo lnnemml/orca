@@ -18424,6 +18424,30 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
 - Next: DESIGN round 2, the last automatic round.
 
 
+## [2026-12-18] decision | ADR-027 M4d accepted — Anton retargets a proposal (W3-D live check, finding 2)
+- **The problem.** A PROPOSED MCP draft keeps Claude's target (M4c). When that profile is not a run target (uni
+  after a failed connection test), the row shows only a disabled "Run on university cluster". The ways out (a new
+  `create_job` with `target: local`, or New iteration) leave the stale draft behind.
+- **Forks, decided by Anton on the orchestrator's leans:**
+  - **F1:** any Claude draft with a stored target may be retargeted onto any run target, a deleted-profile one
+    included. Legacy, submitting and auto-retry drafts are excluded.
+  - **F2:** only `%maxcore` and P4 are recomputed. The draft stays PROPOSED, and no grant is touched.
+  - **F3:** no schema change. `mcp_target` is overwritten, with a `retarget` reason (carrying both `%maxcore`
+    values and the old P4) and an `app:retarget` audit row.
+  - **F4:** a separate "Change target…" row action, then the ordinary Run.
+  - **F5** (after DESIGN r1): the two draft→queued transitions (`queue_draft_conn`, `persist_submit`) refuse only
+    a target **mismatch** under their own lock. This closes the retarget-vs-Run race without stalling an
+    automatic retry of a pre-v25 job.
+- **DESIGN reviews:**
+  - **r1: PASS WITH FINDINGS** (2 MED, 8 LOW, 1 INFO). The verifier confirmed the main risk is closed: these are the
+    only two draft→queued writes.
+  - **r2 (narrow): PASS WITH FINDINGS** (1 MED: the shared meaning macro pushes `list_jobs` over its cap too; 4 LOW).
+  - All findings were applied, ending at revision 2.
+- **Accepted** by Anton, 2026-12-18. The pointers are at M4c items 2 and 3, decision 5 and decision 7's `get_job`
+  row. `ROADMAP.md` has the M4d line, and `index.md` names the amendment.
+- **Next:** Part A (implementer `opus`), with `tauri dev` stopped. No database backup is needed, because the
+  schema does not change.
+
 ## [2026-12-18] decision | ADR-029 DESIGN round 2 FAIL (second in a row) → Anton: E5, E6, and a narrow round 3
 - **DESIGN round 2: FAIL**, 1 HIGH, 6 MED, 6 LOW. That was the second FAIL in a row, so it was escalated to Anton.
 - **The HIGH: the research's DFT IRC jobs have no `_IRC_F|B.property.txt`.** Checked by hand: `71eb295a`
@@ -18476,3 +18500,93 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
   only for an Opt-family job.
 - **Accepted by Anton, 2026-12-18 (revision 3).** Committed as docs, without the concurrent M4d session's changes.
   Next: unit G1 (B2, IRC), after M4d is committed (both touch `src-tauri/src/mcp/`).
+
+
+## [2026-12-18] feat | M4d Part A — Anton retargets a Claude draft (core, transition checks, read-tool text, UI helper)
+- **Built (ADR-027 M4d amendment, items 2–7 and 9; Part A, no UI wiring).**
+  - `mcp/retarget.rs`: `retarget_mcp_draft(id, target)` moves a PROPOSED Claude draft to another **run target**
+    and re-fits its `%maxcore` for it in the transaction that stores the target.
+    - Phase 1 (`plan_retarget_with`): one short read, then the preflight through the `RetargetWorld` seam with
+      **no** `DbState` lock, and the edit through an injected function (`apply_maxcore` in the app), checked by the
+      pure post-condition `check_maxcore_edit(before, after, maxcore)`.
+    - Phase 2 (`commit_retarget_conn`): one `BEGIN IMMEDIATE`; it re-checks the row (retargetable, `mcp_target` and
+      `input_content` unchanged — a compare-and-swap) and re-runs `run_target` on the new profile; then it writes the
+      input, the target, the reasons (P4 removed, a `retarget` row, a new P4 when `Warns`/`Unknown`) and the
+      `app:retarget` audit row, re-reads the row as the post-condition, and commits.
+    - The Tauri command lives in `commands/mcp.rs` and is registered in `lib.rs`; `steps::stored_reasons` is shared
+      with `reasons_with`.
+  - Item 6: `steps::refuse_target_mismatch_conn` runs in `local_backend::queue_draft_conn` (`None`) and
+    `ssh_backend::persist_submit` (`Some(profile_id)`). Only a mismatch refuses; NULL passes, so a pre-v25 retry
+    still persists. The refusal now reads "this draft is set to run on <X>; run it there, change its target, or
+    delete it" in `refuse_off_target_conn` and `autoRunRefusal`; the tests that pinned the old words moved with it.
+  - Item 5: the `requested_target_meaning!` clause "Claude's request unless Anton changed it (a retarget reason then
+    names the original)". The caps are now `get_job` 1,200 and `list_jobs` 1,100. **Measured lengths: `get_job`
+    1,095 → 1,170 bytes, `list_jobs` 939 → 1,014** (the clause adds 75 bytes), re-pinned in `GET_JOB_LEN` /
+    `LIST_JOBS_LEN`.
+  - Item 7 (TS, pure): `retargetOptions(job, profiles)` in `src/jobs/remote.ts`, and the `RetargetResult` /
+    `McpMemoryVerdict` types. No component changes.
+  - Item 2: `two_targets_store_inputs_that_differ_only_in_maxcore` pins it end to end through `create_job` (uni vs
+    this machine; the two inputs pass `check_maxcore_edit`).
+- **Controls, each shown red, then restored:**
+  - The core (`retarget_tests.rs`): `ctl:rt_refit`, `ctl:rt_target`, `ctl:rt_p4_kept`, `ctl:rt_p4_missing`,
+    `ctl:rt_p4_text`, `ctl:rt_order`, `ctl:rt_row`, `ctl:rt_clip` (names unclipped; and with the whole message
+    clipped), `ctl:rt_deleted`, `ctl:rt_postcondition`, `ctl:rt_cas`, `ctl:rt_runtarget2`, `ctl:rt_audit`,
+    `ctl:rt_audit_tx` (an aborting `mcp_audit` trigger), `ctl:rt_audit_mirror` (an aborting `jobs` UPDATE trigger),
+    `ctl:rt_lock`, `ctl:rt_origin`.
+  - `ctl:rt_refusals` was shown red for six checks: auto-retry, `mcp_state`, status, same target, run target, and the
+    `%maxcore` gate.
+  - Finding during the controls: with the test accepting any `Conflict`, the auto-retry, `mcp_state` and status
+    removals stayed green. Phase 2's compare-and-swap `WHERE` refused them as "changed …". The test now requires each
+    refusal's own words, and all six bite.
+  - Transitions: `ctl:persist_mismatch`, `ctl:queue_mismatch`, and `ctl:transition_legacy` (both arms switched to
+    the full check: red).
+  - Item 2 pin: `ctl:target_dependent_line`. Read tools: `ctl:desc_retarget` (which also breaks the re-pinned
+    lengths) and `ctl:desc_caps`.
+  - UI: `ctl:ui_rt_stored` (filter dropped; raw compare), `ctl:ui_rt_disabled`, `ctl:ui_rt_eligible` (auto_retry,
+    origin, submitting/status), `ctl:ui_rt_unread`, and the existing `ctl:ui_autorun_mismatch` on the new words.
+- **Pages:**
+  - `modules/mcp-server.md`: the stored target with three writers, "Anton's retarget", the transitions' target check,
+    the audit row, the two target fields, and the measured lengths;
+  - `modules/tauri-core.md`: v25, `submit_job`'s refusal, and the new command;
+  - `modules/execution-backends.md` and `modules/remote-jobs.md`: the two transitions;
+  - `modules/frontend.md`: the pure helpers only; the Jobs row's "Change target…" is Part B;
+  - code docs in `models/job.rs`, `db.rs`, `mcp/steps.rs`, `mcp/audit.rs`, `src/mcp/audit.ts`, `mcp/tools/jobs.rs`,
+    `src/jobs/claude.ts` and `src/jobs/remote.ts`.
+- **Tests:** `cargo test` 2,095 passed, 42 ignored (lib) + 7; `tsc --noEmit` clean; `vitest` 2,184 passed, 2 skipped in 157 files.
+- Next: verifier CODE on Part A; then Part B (the Jobs row action) and Anton's live gate.
+
+## [2026-12-18] feat | M4d Part B — the Jobs row's "Change target…" (ADR-027 M4d amendment, items 7 and 11)
+- **What landed.**
+  - `RetargetSelect` (`src/jobs/ClaudeMarks.tsx`): a small select beside a Claude draft's Run slot, resting on
+    "Change target…" and listing exactly what `retargetOptions(job, profiles)` returned. It draws nothing when the
+    list is empty, decides nothing about eligibility, and reports the chosen option's own `target` (`null` = this
+    machine, never `"local"`). `JobsScreen`'s `retarget` calls `retarget_mcp_draft { id, target }`, disables the
+    select while in flight (a ref guard ignores a second pick), shows a refusal as the screen's error text, and
+    re-reads the list either way, so the reasons badge shows the `retarget` row and the Run slot follows the new
+    `mcp_target` through the unchanged `runSlot`. No combined "retarget and run".
+  - **Verifier finding 1 (LOW), applied.** `retarget_mcp_draft` is `async` and its body runs in
+    `off_the_callers_thread`, so it no longer waits for the `DbState` lock on the main thread. After the commit,
+    outside the lock, it emits `job:status` with the job's unchanged status (`mcp::retarget::retarget_and_announce`
+    through `AppSink`). Chosen over a new event: no better-fitting "job changed" event exists, and every view of a job
+    already re-reads on `job:status` (the `cancel_requested_at` writes emit for the same reason).
+  - **Finding 2 (LOW), applied.** The stale M4c phrasing ("where Claude assembled it") became "runs on its stored
+    target" in `remote.test.ts`, `JobsScreen.claude.test.tsx` and two code comments (`JobsScreen.tsx`, `remote.ts`).
+  - **Finding 3 (INFO), applied.** The Part A entry's vitest count is "2,184 passed, 2 skipped".
+- **Controls, each shown red, then restored.**
+  - UI (`JobsScreen.claude.test.tsx`): `ctl:ui_cta_shown` (select never drawn), `ctl:ui_cta_bypass` (the unfiltered
+    `runTargetOptions` instead of `retargetOptions`: user, legacy, submitting and auto-retry rows get it),
+    `ctl:ui_cta_unread` (`profiles ?? []`: Local offered blind), `ctl:ui_cta_stored` (the stored target listed),
+    `ctl:ui_cta_disabled` (a profile that is not a run target listed), `ctl:ui_cta_local_null` (`"local"` sent),
+    `ctl:ui_cta_reload` (no reload after success), `ctl:ui_cta_refusal` (error swallowed), `ctl:ui_cta_busy`
+    (in-flight guard dropped).
+  - Rust (`mcp/retarget_tests.rs`, `commands/mcp_tests.rs`): `ctl:rt_emit_missing`, `ctl:rt_emit_early`,
+    `ctl:rt_emit_locked` (the guard held while emitting), `ctl:rt_emit_refused` (emit before the `?`), and the two
+    command source pins (a sync command that calls the non-emitting core).
+- **Pages:** `modules/frontend.md` (the Jobs row's "Change target…"), `modules/tauri-core.md` (the command is
+  `async` and emits), `modules/mcp-server.md` (the announcement, the tests).
+- **CODE-review follow-ups (LOW), applied.** F1: the `runSlot` doc comment in `remote.ts` now says "runs on its stored
+  target". F2: every row's `RetargetSelect` is disabled while any retarget is in flight (`busy={retargetingId !== null}`),
+  so a pick on another row is no longer silently dropped by the one-at-a-time guard; `ctl:ui_cta_busy_all` (per-row
+  `busy` → red) pins it.
+- Next: verifier CODE on Part B, then Anton's live gate (item 11: uni PROPOSED draft retargeted to Local while uni's
+  run target is off; the reasons, Run, `get_job`'s `requested_target`, and Settings → MCP's `app:retarget` row).

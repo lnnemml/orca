@@ -5,7 +5,7 @@
  * itself, and none can throw on malformed reasons (`parseJobReasons` never does).
  */
 import type { Job } from "../types";
-import type { RunSlot } from "./remote";
+import type { RunSlot, RunTargetOption } from "./remote";
 import { CLAUDE_BADGE, firstReason, isClaudeJob, reasonsList, SUBMITTING_LABEL } from "./claude";
 
 /** "Claude" for a job Claude created (`origin = 'mcp'`); nothing for any other job. */
@@ -124,4 +124,55 @@ export function DraftRunSlot({ slot, onRun }: { slot: RunSlot; onRun: (target: s
       return unhandled;
     }
   }
+}
+
+/** The select's resting text. It is the placeholder option's label, so the control reads as a button. */
+export const CHANGE_TARGET_LABEL = "Change target…";
+
+/**
+ * "Change target…" next to a Claude draft's Run (ADR-027 M4d amendment, item 7): a select that rests on
+ * its label and lists `options` — the run targets `retargetOptions` returned, which the caller decides
+ * and passes whole. This draws a list and reports the pick; it decides nothing about eligibility, and
+ * it never offers a target of its own. Choosing hands the option's own `target` on (`null` = this
+ * machine, as `submit_job`'s `target`; never the text "local"), then the select rests on its label
+ * again, so the row shows no stale choice: the target in force is the Run slot's, read from the job.
+ * Not drawn when `options` is empty. No combined "retarget and run": Run stays a separate click, after
+ * the new memory verdict is on the row.
+ */
+export function RetargetSelect({
+  options,
+  busy,
+  onPick,
+}: {
+  options: readonly RunTargetOption[];
+  /** A retarget is in flight (on any row: the screen runs one at a time): the select is disabled meanwhile. */
+  busy: boolean;
+  onPick: (target: string | null) => void;
+}) {
+  if (options.length === 0) return null;
+  return (
+    <select
+      className="select"
+      data-testid="retarget-select"
+      aria-label={CHANGE_TARGET_LABEL}
+      title="Move this draft to another run target; its %maxcore is re-fitted for it"
+      value=""
+      disabled={busy}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        // The option's index, so Local (`target: null`) needs no value of its own.
+        const picked = options[Number(e.currentTarget.value)];
+        if (picked !== undefined) onPick(picked.target);
+      }}
+    >
+      <option value="" disabled>
+        {CHANGE_TARGET_LABEL}
+      </option>
+      {options.map((o, i) => (
+        <option key={o.target ?? ""} value={String(i)}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  );
 }

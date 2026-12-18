@@ -165,10 +165,13 @@ use crate::error::AppError;
 /// - v25: the target an MCP job was assembled for (ADR-027 M4c amendment, item 2). One `jobs` column,
 ///   `mcp_target TEXT CHECK (mcp_target IS NULL OR (origin = 'mcp' AND mcp_target <> ''))`: `local`
 ///   or a server profile id, the `target_text` of the `Target` whose `%maxcore` step A wrote into the
-///   input. Written **only** by step A (`mcp::steps::decide_with`'s insert), in its `BEGIN IMMEDIATE`
-///   transaction, for a PROPOSED and a SUBMITTED job; never rewritten (a step-C refund and the
-///   reconciliation leave it). `submit_job` refuses an MCP draft on any other target, a draft whose
-///   value is NULL, and one whose profile is gone (`mcp::steps::refuse_off_target_conn`). Nullable,
+///   input. Written by step A (`mcp::steps::decide_with`'s insert), in its `BEGIN IMMEDIATE`
+///   transaction, for a PROPOSED and a SUBMITTED job; copied by an automatic retry (ADR-024 o29);
+///   rewritten only by Anton's retarget (`mcp::retarget`, ADR-027 M4d amendment), which re-fits
+///   `%maxcore` in the same transaction (a step-C refund and the reconciliation leave it).
+///   `submit_job` refuses an MCP draft on any other target, a draft whose value is NULL, and one
+///   whose profile is gone (`mcp::steps::refuse_off_target_conn`); each draft→queued transition
+///   re-checks a mismatch (`mcp::steps::refuse_target_mismatch_conn`). Nullable,
 ///   because every existing MCP row stays NULL (no backfill: such a draft is not runnable). No FK: a
 ///   deleted profile leaves the value, and the run refuses. Guarded ALTER (column_exists, on `origin`,
 ///   which the CHECK names). Existing rows: NULL.

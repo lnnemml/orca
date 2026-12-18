@@ -288,8 +288,9 @@ export interface Job {
   /** `"submitting"` while Claude's `create_job` is between its step A and step C (the charged draft
    *  is on its way to a backend), else null. The only value Rust writes. */
   mcp_state: "submitting" | null;
-  /** Where Claude assembled an MCP job to run (schema v25, ADR-027 M4c amendment): `"local"` or a
-   *  server profile id — the target its `%maxcore` was fitted for. Null for a user job, and for an
+  /** Where an MCP job runs (schema v25, ADR-027 M4c amendment): `"local"` or a server profile id — the
+   *  target its `%maxcore` was fitted for; Claude's request unless Anton retargeted the draft (M4d
+   *  amendment, `retarget_mcp_draft`). Null for a user job, and for an
    *  MCP job created before targets were stored (such a draft is not runnable). Never map it to
    *  `submit_job`'s `target` inline: `submitTargetOf` (`src/jobs/claude.ts`) turns `"local"` into
    *  null. */
@@ -833,6 +834,23 @@ export interface FittedMaxcore {
   mib: number;
   source: MaxcoreSource;
   clamped: boolean;
+}
+
+/** Mirrors `mcp::classify::MemoryVerdict` (serialised by its variant name): the memory preflight's
+ *  three-state verdict on an input for one target (ADR-027 decision 4; C8). */
+export type McpMemoryVerdict = "Fits" | "Warns" | "Unknown";
+
+/** Mirrors `mcp::retarget::Retargeted` — `retarget_mcp_draft(id, target)` (ADR-027 M4d amendment,
+ *  item 3): Anton moved a Claude draft to another run target. `from`/`to` are stored target texts
+ *  (`"local"` or a profile id); `%maxcore` before and after are MiB; `verdict` is the memory verdict on
+ *  the new input for the new target (a `Warns`/`Unknown` one also appended a P4 reason). */
+export interface RetargetResult {
+  job: Job;
+  from: string;
+  to: string;
+  maxcore_before: number;
+  maxcore_after: number;
+  verdict: McpMemoryVerdict;
 }
 
 /** Mirrors `memory::HostResources` — `host_resources()`. */

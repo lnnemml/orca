@@ -228,11 +228,13 @@ pub struct Job {
     /// command refuses the job (`mcp::steps::submit_refusal_for_mcp_state`). The v24 CHECK admits
     /// nothing else, and only on a charged job.
     pub mcp_state: Option<String>,
-    /// Where Claude assembled an MCP job to run (schema v25, ADR-027 M4c amendment): `"local"` or a
-    /// server profile id, the target its `%maxcore` was fitted for. Written only by `create_job`'s
-    /// step A (`mcp::steps::decide_with`), never rewritten. `None` for a user job, and for an MCP job
-    /// created before v25 (such a draft is not runnable). `submit_job` refuses an MCP draft on any
-    /// other target (`mcp::steps::refuse_off_target_conn`).
+    /// Where an MCP job runs (schema v25, ADR-027 M4c amendment): `"local"` or a server profile id, the
+    /// target its stored `%maxcore` was fitted for. Written by `create_job`'s step A
+    /// (`mcp::steps::decide_with`), copied by an automatic retry, and rewritten only by Anton's
+    /// retarget (`mcp::retarget`, M4d amendment), which re-fits `%maxcore` in the same transaction.
+    /// `None` for a user job, and for an MCP job created before v25 (such a draft is not runnable).
+    /// `submit_job` refuses an MCP draft on any other target (`mcp::steps::refuse_off_target_conn`),
+    /// and each draft→queued transition re-checks a mismatch (`refuse_target_mismatch_conn`).
     pub mcp_target: Option<String>,
     /// Where the job's coordinates came from (schema v27, ADR-031 §1): the canonical lineage ref
     /// (`lineage::LineageRef`'s `Display`), set only when they were **checked equal** to the source's.

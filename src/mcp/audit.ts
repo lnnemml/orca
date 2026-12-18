@@ -15,11 +15,13 @@ export function auditTime(row: AuditRowView): string {
   return formatLaptopUtc(row.at);
 }
 
-/** The prefix of a row the app wrote on its own, never an MCP call (ADR-024 o29: `app:auto_retry`). */
+/** The prefix of a row the app wrote on its own, never an MCP call: `app:auto_retry` (ADR-024 o29)
+ *  and `app:retarget` (Anton moved a Claude draft to another run target, ADR-027 M4d amendment). */
 export const APP_TOOL_PREFIX = "app:";
 
 /** The disposition column: Rust's word; for a row with none, "app event" when the app wrote it
- *  (`tool` starting `app:` — an automatic retry, ADR-024 o29), else "outcome". */
+ *  (`tool` starting `app:` — an automatic retry, ADR-024 o29, or Anton's retarget, ADR-027 M4d), else
+ *  "outcome". */
 export function dispositionLabel(row: AuditRowView): string {
   if (row.disposition !== null) return row.disposition;
   return row.tool.startsWith(APP_TOOL_PREFIX) ? "app event" : "outcome";

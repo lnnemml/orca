@@ -1274,8 +1274,11 @@ Recorded in [remote-live-run-b4.md](../architecture/remote-live-run-b4.md):
   options (M2 waived, o24.9). G1b (the overnight suspend) is still open.
 
 - **A run target is chosen only through Create & Run** (ADR-024 o20.2) — **except for a Claude
-  draft**, which runs on the target Claude assembled it for, or not at all (ADR-027 M4c amendment):
-  its `%maxcore` was fitted for that target. A user draft made with "Create Job" and later run from
+  draft**, which runs on its stored target, or not at all (ADR-027 M4c amendment): its `%maxcore` was
+  fitted for that target. The stored target is Claude's request unless Anton moved the draft with
+  `retarget_mcp_draft` (M4d amendment), which re-fits `%maxcore` for the new run target in the same
+  transaction; both draft→queued transitions (`queue_draft_conn`, `persist_submit`) re-check a
+  mismatch on the row they read. A user draft made with "Create Job" and later run from
   the Jobs table's "Run locally" button runs locally. **The five fan-outs** — the DFT re-opt, the
   OptTS refines of the 1D scan, the 2D surface and the NEB band, and the connectivity check (each acts
   on a fresh **user** job) — have a **Run on** select of their own (ADR-024 o27): the source job's

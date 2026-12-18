@@ -8,7 +8,8 @@
 //! refuses.
 
 use super::steps::{
-    refuse_off_target_conn, refuse_while_mcp_submitting, DELETED_PROFILE_NOTE, LEGACY_DRAFT_NOTE, SUBMITTING,
+    refuse_off_target_conn, refuse_target_mismatch_conn, refuse_while_mcp_submitting, DELETED_PROFILE_NOTE, LEGACY_DRAFT_NOTE,
+    SUBMITTING,
 };
 use super::test_db::{grant, TestDb};
 use crate::commands::jobs::{get_job_conn, submittable_job_conn};
@@ -90,7 +91,7 @@ fn conflict(r: Result<(), AppError>) -> String {
     }
 }
 
-/// An MCP draft runs only where Claude assembled it (ADR-027 M4c amendment, item 3): the uni draft on
+/// An MCP draft runs only on its stored target (ADR-027 M4c amendment, item 3; the words are M4d item 6's): the uni draft on
 /// `p-uni`, the local draft on `None` (this machine). Every other request is refused with the stored
 /// target's name — `None` for the uni draft (the old row's "Run locally"), a profile for the local
 /// draft, and `Some("local")`, which `Backend::for_submit` would read as a profile named "local".
@@ -109,7 +110,7 @@ fn an_mcp_draft_is_refused_on_any_target_but_its_own() {
         let r = submit_check(&db, id, target);
         assert!(r.is_err(), "[ctl:submit_mismatch] {id} on {target:?} was accepted");
         let m = conflict(r);
-        assert_eq!(m, format!("Claude assembled this job for {named}; run it there, or delete it"), "{id} on {target:?}");
+        assert_eq!(m, format!("this draft is set to run on {named}; run it there, change its target, or delete it"), "{id} on {target:?}");
     }
 }
 
@@ -220,4 +221,47 @@ fn the_backends_carry_no_mcp_guard() {
             assert!(!production.contains(needle), "{name} carries `{needle}`");
         }
     }
+}
+
+/// `local_backend::queue_draft_conn` — the local arm's draft→queued write — refuses a Claude draft
+/// whose stored target is a profile, on the row it reads (ADR-027 M4d amendment, item 6), and leaves
+/// it a draft; a draft stored for `local`, a legacy draft (NULL: the transition refuses only a
+/// mismatch) and a user draft are queued. NEGATIVE CONTROLS: `ctl:queue_mismatch` — remove the
+/// `refuse_target_mismatch_conn` call from `queue_draft_conn` → the uni draft is queued → red;
+/// `ctl:transition_legacy` — make the transition call the full `refuse_off_target_conn` → the legacy
+/// draft is refused → red.
+#[test]
+fn queue_draft_conn_refuses_only_a_claude_draft_stored_for_another_target() {
+    let db = target_world("queue-mismatch");
+    let status = |id: &str| get_job_conn(&db.conn, id).unwrap().status.as_str();
+    let r = crate::local_backend::queue_draft_conn(&db.conn, "uni");
+    assert!(
+        matches!(&r, Err(AppError::Conflict(m)) if m == "this draft is set to run on the server profile \"uni\"; run it there, change its target, or delete it"),
+        "[ctl:queue_mismatch] {r:?}"
+    );
+    assert_eq!(status("uni"), "draft", "[ctl:queue_mismatch] nothing written");
+    for id in ["local", "legacy", "user"] {
+        let r = crate::local_backend::queue_draft_conn(&db.conn, id);
+        assert!(r.is_ok(), "[ctl:transition_legacy] {id}: {r:?}");
+        assert_eq!(status(id), "queued", "{id}");
+    }
+}
+
+/// The transition check is the mismatch rule alone (M4d item 6), pure on the row: it passes a NULL
+/// target, a matching target, a user job and a non-draft; a stored profile that no longer exists,
+/// asked for by its own id, passes too (the remote arm's own `NotFound` follows); asked for elsewhere
+/// it is a mismatch, named by its id.
+#[test]
+fn the_transition_check_refuses_only_a_mismatch() {
+    let db = target_world("mismatch-rule");
+    let check = |id: &str, target: Option<&str>| refuse_target_mismatch_conn(&db.conn, &get_job_conn(&db.conn, id).unwrap(), target);
+    assert!(check("uni", Some("p-uni")).is_ok() && check("local", None).is_ok());
+    assert!(check("legacy", None).is_ok() && check("legacy", Some("p-uni")).is_ok(), "NULL passes");
+    assert!(check("gone", Some("p-gone")).is_ok(), "a deleted stored profile, asked for by its id");
+    assert!(check("user", Some("p-uni")).is_ok() && check("queued", None).is_ok());
+    assert_eq!(
+        conflict(check("gone", None)),
+        "this draft is set to run on the server profile p-gone; run it there, change its target, or delete it"
+    );
+    assert!(check("local", Some("local")).is_err(), "`Some(\"local\")` is a profile, never this machine");
 }

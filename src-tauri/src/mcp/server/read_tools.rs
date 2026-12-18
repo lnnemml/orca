@@ -58,13 +58,15 @@ use crate::mcp::tools::{clip, result_text, size_of_text, ToolError, REFUSAL_MAX_
 
 // ----- descriptions -----
 
-/// What `requested_target` means, word for word in both job tools (ADR-027 M4c amendment, item 5).
+/// What `requested_target` means, word for word in both job tools (ADR-027 M4c amendment, item 5; M4d
+/// amendment, item 5: where the draft will run, which is Claude's request unless Anton retargeted it).
 /// The descriptions are what the client reads; the Rust doc comments on `JobSummary` and `JobView`
-/// never reach it.
+/// never reach it. No `). ` may come before the meaning's end: the test's `meaning()` cuts there.
 macro_rules! requested_target_meaning {
     () => {
-        "requested_target: where Claude asked it to run: `local` or a profile id; null for a job Claude \
-         did not create, or one created before targets were stored (origin = 'mcp'; it cannot be run). "
+        "requested_target: where it will run: `local` or a profile id; Claude's request unless Anton changed \
+         it (a retarget reason then names the original); null for a job Claude did not create, or one \
+         created before targets were stored (origin = 'mcp'; it cannot be run). "
     };
 }
 

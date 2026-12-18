@@ -1718,6 +1718,11 @@ and OrcaStudio picks the job up, syncs results, and parses them — no terminal,
             read tools. Part A (migration, step A, refusals, read tools, pure helpers) + Part B (the row,
             notes, profile read) + live gate — committed `7e07871` (Part A) + Part B; live gate passed
             2026-11-24
+      - [ ] **M4d** Anton retargets a proposal (ADR-027 M4d amendment, accepted 2026-12-18; W3-D live
+            check finding 2): "Change target…" on a Claude draft's row re-fits `%maxcore` and P4 for another
+            run target, a `retarget` reason and an `app:retarget` audit row; the draft→queued transitions
+            refuse a mismatch. Part A (core, command, transition checks, read-tool text) + Part B (the row)
+            + live gate (a uni-targeted draft run on Local while uni is down)
       - [ ] **M5** live research gate (precondition done 2026-11-23: Anton added this repository's
             `.claude/settings.json` deny rule on `mcp__orcastudio__*`, M4 amendment item 1; M4c done) — a real GOAT → Opt+Freq → SP chain driven from a research folder; keep a plain
             metrics journal through it (human interventions, compute cost from the audit log and

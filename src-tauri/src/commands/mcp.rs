@@ -17,7 +17,11 @@
 //!   like the grant commands (`mcp::claude_jobs`, `mcp::audit_view`);
 //! - `mcp_cancel_claude_jobs` is `async` with its work on the blocking pool: each job goes through
 //!   Anton's per-job Cancel body (`commands::jobs::cancel_one_job`), and a remote one makes ssh calls.
+//!
+//! The Jobs row's `retarget_mcp_draft` (ADR-027 M4d amendment) is a thin shell over
+//! `mcp::retarget`: Anton moves a Claude draft to another run target.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -25,6 +29,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::jobs::{cancel_one_job, get_job_conn, CancelResult};
+use crate::commands::memory::PROC_MEMINFO;
 use crate::commands::settings::DbState;
 use crate::error::AppError;
 use crate::mcp::audit_view::{audit_row_conn, list_audit_conn, AuditPage, AuditRowView};
@@ -34,11 +39,14 @@ use crate::mcp::grant::{
     create_grant_conn, expires_in_s, get_grant_conn, grant_snapshot_conn, in_flight_conn, now_utc_conn, revoke_grant_conn,
     rfc3339_of_utc_text, target_of, target_text, Grant, NewGrant,
 };
+use crate::local_backend::JobRunner;
 use crate::mcp::resolve::header_of_input;
+use crate::mcp::retarget::{retarget_and_announce, AppRetargetWorld, Retargeted};
 use crate::mcp::server::lifecycle::{McpLifecycle, McpStatus};
 use crate::mcp::server::wiring::ManagedDb;
 use crate::mcp::server::DbSource;
 use crate::mcp::signature::MethodSignature;
+use crate::poller::app::AppSink;
 
 /// The state of a grant as the UI shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -314,6 +322,30 @@ pub fn mcp_list_audit(db: State<'_, DbState>, before_id: Option<i64>, limit: Opt
 pub fn mcp_audit_row(db: State<'_, DbState>, id: i64) -> Result<AuditRowView, AppError> {
     let conn = db.lock()?;
     audit_row_conn(&conn, id)
+}
+
+// ----- The Jobs row: "Change target…" (ADR-027 M4d amendment) -----
+
+/// Anton moves Claude's draft `id` to another run target (`target`: `null` = this machine, else a
+/// profile id, as in `submit_job`): its `%maxcore` is re-fitted for the new target in the transaction
+/// that stores it, its P4 recomputed, a `retarget` reason and an `app:retarget` audit row written
+/// (`mcp::retarget`). Answers the updated job, both targets, both `%maxcore` values and the new memory
+/// verdict.
+///
+/// `async`, with the work in `spawn_blocking`: the preflight reads `/proc/meminfo` and `statvfs`, and
+/// the write waits for the `DbState` lock, which a poller step or a submit may hold — none of that
+/// runs on the GTK main thread. After the commit, outside the lock, it emits `job:status` with the
+/// job's unchanged status ([`retarget_and_announce`]): no other event says that an unchanged-status
+/// row was written, and the Jobs list and an open job detail re-read on it.
+#[tauri::command]
+pub async fn retarget_mcp_draft(app: AppHandle, id: String, target: Option<String>) -> Result<Retargeted, AppError> {
+    off_the_callers_thread("retarget_mcp_draft", move || {
+        let db = app.state::<DbState>();
+        let runner = app.state::<JobRunner>();
+        let world = AppRetargetWorld { db: db.inner(), meminfo: Path::new(PROC_MEMINFO), data_dir: runner.data_dir() };
+        retarget_and_announce(&world, &AppSink(app.clone()), &id, target.as_deref())
+    })
+    .await
 }
 
 /// Run `work` on Tauri's blocking pool and wait for it (as `test_server_profile` does).

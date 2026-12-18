@@ -351,8 +351,11 @@ survives a restart.
   grant, step and reconciliation cores over these tables live in `mcp/`.
 - **v25** — **the target an MCP job was assembled for** (ADR-027 M4c amendment, item 2). One column,
   `jobs.mcp_target TEXT CHECK (mcp_target IS NULL OR (origin = 'mcp' AND mcp_target <> ''))`: `local`
-  or a server profile id, written only by `create_job`'s step A inside its transaction and never
-  rewritten; `submit_job` refuses a Claude draft on any other target. Nullable (every existing row,
+  or a server profile id, the target the stored input's `%maxcore` was fitted for: written by
+  `create_job`'s step A inside its transaction, copied by an automatic retry, and rewritten only by
+  Anton's retarget (`retarget_mcp_draft`, ADR-027 M4d amendment), which re-fits `%maxcore` in the same
+  transaction; `submit_job` refuses a Claude draft on any other target, and each draft→queued
+  transition re-checks a mismatch (`mcp::steps::refuse_target_mismatch_conn`). Nullable (every existing row,
   MCP drafts included, stays NULL: no backfill, such a draft is not runnable); no FK (a deleted profile
   leaves the value and the run refuses; an `ON DELETE CASCADE` would also trip the job-delete pin).
   Guarded ALTER on `origin` and on the column; the arm is gated on `target >= 25`, so
@@ -652,8 +655,11 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   is refused with `Conflict` when its stored `mcp_target` is NULL ("assembled before targets were
   stored — delete it and ask Claude again"), when its stored profile no longer exists ("its target
   profile was deleted — delete it and ask Claude again"), or when `target` (`None` = this machine) is
-  not its stored target ("Claude assembled this job for <target>; run it there, or delete it") —
-  ADR-027 M4c amendment, `mcp::steps::refuse_off_target_conn`; a user draft is unchanged; see
+  not its stored target ("this draft is set to run on <target>; run it there, change its target, or
+  delete it") — ADR-027 M4c amendment, `mcp::steps::refuse_off_target_conn`; each arm's own transition
+  (`local_backend::queue_draft_conn`, `ssh_backend::persist_submit`) re-checks only a mismatch on the
+  row it reads, because Anton's retarget can land in between (M4d amendment, item 6,
+  `refuse_target_mismatch_conn`); a user draft is unchanged; see
   `modules/mcp-server.md` "The `submit_job` guard"); `cancel_job(id) -> CancelResult` (async: `spawn_blocking` of the per-job
   body `cancel_one_job` — the app's poller → `commands::jobs::cancel_job_core`, shared with "Cancel
   Claude's jobs" — which claims the guard itself — a remote live job's
@@ -780,6 +786,22 @@ in-flight steps (own process groups) are left to the OS (ADR-024 o18, decided by
   `mcp_cancel_claude_jobs() -> ClaudeCancelReport { jobs, skipped_submitting }`, whose selection and
   per-job cancels run on the blocking pool, each through `commands::jobs::cancel_one_job` — the per-job
   body `cancel_job` runs too. Shapes and rules: `modules/mcp-server.md` "Settings → MCP's commands".
+- **The Jobs row's retarget (ADR-027 M4d amendment, `commands/mcp.rs`):** `async`
+  `retarget_mcp_draft(id, target: Option<String>) -> Retargeted { job, from, to, maxcore_before,
+  maxcore_after, verdict }` (`target` null = this machine, else a profile id, as in `submit_job`) moves
+  a PROPOSED Claude draft to another run target: its `%maxcore` re-fitted for the new target, P4
+  recomputed, a `retarget` reason and an `app:retarget` audit row, all in one transaction after a
+  lock-free preflight phase. Refusals (`Conflict` for a draft it may not move, `Invalid` for the stored
+  target itself, `NotFound` / `Backend` for a missing or non-run-target profile). Rules:
+  `modules/mcp-server.md` "Anton's retarget".
+  - **Off the main thread.** The body runs in `off_the_callers_thread` (`spawn_blocking`): the preflight
+    reads `/proc/meminfo` and `statvfs`, and the write waits for the `DbState` lock a poller step or a
+    submit may hold. The command takes an `AppHandle` and reads `DbState` / `JobRunner` inside the task.
+  - **It announces.** After the commit, outside the lock, it emits `job:status` for the job with its
+    **unchanged** status (`mcp::retarget::retarget_and_announce` through `AppSink`, the one emitter of the
+    event). No status changes, so no other event tells an open Jobs list or job detail to re-read the row;
+    the `cancel_requested_at` writes emit for the same reason. A refused retarget wrote nothing and emits
+    nothing. Chosen over a new event: every view of a job already re-reads on `job:status`.
 - **SI codes (ADR-021 B12 amendment, item 2; `commands/si_codes_store.rs`, `async`):**
   `import_si_codes(csv_path, dry_run: bool) -> SeedReport { inserted, unchanged, reserved_missing_jobs:
   Vec<String>, prefixes_spanning_roots: Vec<String> }` — seeds `si_codes` from a study's `INDEX.csv`.

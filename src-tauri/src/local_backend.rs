@@ -30,6 +30,7 @@ use crate::convergence::{ConvergenceEvent, ConvergenceParser};
 use crate::cpu_presets::{CpuPreset, DEFAULT_PRESET_ID};
 use crate::error::AppError;
 use crate::execution_backend::{plan_log_read, LogChunk, LogRead};
+use crate::mcp::steps::refuse_target_mismatch_conn;
 use crate::models::job::JobStatus;
 
 /// Flush the log batch to the UI when it reaches this many lines...
@@ -458,6 +459,11 @@ pub fn submit(app: &AppHandle, job_id: &str) -> Result<(), AppError> {
 /// [`submit`]'s database step, `AppHandle`-free: draft `job_id` becomes `queued` (a local job: no
 /// coordinates are written), or the call is refused and nothing changes. The MCP server's step B
 /// (`mcp::step_b::local_step_b`) runs this same step, then the same emit and `try_start_next`.
+///
+/// **The target check** (ADR-027 M4d amendment, item 6): this is one of the two draft→queued writes,
+/// so it refuses a Claude draft whose stored target is not this machine, on the row it has just read
+/// under the caller's lock (`refuse_target_mismatch_conn`, requested `None`). Anton's retarget may
+/// have changed the target since `submit_job`'s own check.
 pub(crate) fn queue_draft_conn(conn: &Connection, job_id: &str) -> Result<(), AppError> {
     let job = get_job_conn(conn, job_id)?;
     if job.status != JobStatus::Draft {
@@ -466,6 +472,7 @@ pub(crate) fn queue_draft_conn(conn: &Connection, job_id: &str) -> Result<(), Ap
             job.status.as_str()
         )));
     }
+    refuse_target_mismatch_conn(conn, &job, None)?;
     update_job_status_conn(conn, job_id, "queued")?;
     Ok(())
 }

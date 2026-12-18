@@ -1,8 +1,9 @@
 /**
  * Claude's jobs on the Jobs screen (ADR-027 M4 amendment, items 6 and 8): the badge, a PROPOSED job's
  * reasons, and "Claude is submitting" in place of Run; and the stored target (M4c amendment): a
- * Claude draft runs where Claude assembled it, or not at all (`submitTargetOf`, `autoRunRefusal`;
- * the row's slot is `remote.ts`'s `runSlot`). Pure: no React, no Tauri. The screens render what this
+ * Claude draft runs on its stored target, or not at all (`submitTargetOf`, `autoRunRefusal`; the
+ * row's slot is `remote.ts`'s `runSlot`, and the targets Anton may move it to are `retargetOptions`,
+ * M4d amendment). Pure: no React, no Tauri. The screens render what this
  * decides; none of them reads `origin`, `mcp_state`, `mcp_reasons` or `mcp_target` itself.
  *
  * Every predicate here is **exact** (rule #9): a job the payload does not positively name as Claude's
@@ -171,7 +172,9 @@ function storedTargetWords(mcpTarget: string): string {
  * - a Claude draft with no stored target (item 4: from before v25, or a payload without the field —
  *   failing closed), with {@link LEGACY_DRAFT_NOTE};
  * - a Claude draft asked to run anywhere but its stored target (`submitTargetOf(mcp_target) !==
- *   runTarget`, item 3): `%maxcore` was fitted for that target.
+ *   runTarget`, item 3): `%maxcore` was fitted for that target. The words are Rust's
+ *   (`refuse_off_target_conn`, ADR-027 M4d amendment item 6): the stored target may be Anton's own
+ *   retarget, so they no longer say Claude chose it, and they name "change its target" as a way out.
  *
  * A user draft is unchanged. A row that could not be read (`null`) is let through: Rust's `submit_job`
  * refusals are the defence in depth behind this check, and the only check of a deleted profile (the
@@ -186,7 +189,7 @@ export function autoRunRefusal(
   if (job.status !== "draft" || job.origin !== "mcp") return null;
   if (job.mcp_target == null) return `Not run: ${LEGACY_DRAFT_NOTE}.`;
   if (submitTargetOf(job.mcp_target) !== runTarget) {
-    return `Not run: Claude assembled this job for ${storedTargetWords(job.mcp_target)}; run it there, or delete it.`;
+    return `Not run: this draft is set to run on ${storedTargetWords(job.mcp_target)}; run it there, change its target, or delete it.`;
   }
   return null;
 }

@@ -1070,3 +1070,41 @@ fn the_upload_set_check_names_every_difference() {
         Err("the retry's upload set is not the lost job's (missing [], extra [], differing [product.xyz])".into())
     );
 }
+
+// ---- the Claude-draft target check in the transition (ADR-027 M4d amendment, item 6) ------------
+
+/// `persist_submit` refuses to persist a Claude draft on a profile other than its stored
+/// `mcp_target` — the row it just read, under its own lock — before any ssh and with nothing written;
+/// the same draft on its own profile submits as before. NEGATIVE CONTROL (`ctl:persist_mismatch`):
+/// remove the `refuse_target_mismatch_conn` call from `persist_submit` → the mismatched draft is
+/// persisted → red.
+#[test]
+fn persist_submit_refuses_a_claude_draft_stored_for_another_target() {
+    let w = World::new();
+    w.sql(&format!("UPDATE jobs SET origin = 'mcp', mcp_target = 'p-elsewhere' WHERE id = '{JOB}'"));
+    let fake = Fake::new(&w, happy);
+    let r = w.submit(&fake);
+    assert!(
+        matches!(&r, Err(AppError::Conflict(m)) if m == "this draft is set to run on the server profile p-elsewhere; run it there, change its target, or delete it"),
+        "[ctl:persist_mismatch] {r:?}"
+    );
+    assert!(fake.kinds().is_empty(), "[ctl:persist_mismatch] no ssh for a refused draft");
+    assert_eq!(row(&w.job()), RowState { status: JobStatus::Draft, coords: None, error: None }, "[ctl:persist_mismatch]");
+
+    w.sql(&format!("UPDATE jobs SET mcp_target = '{PROFILE}' WHERE id = '{JOB}'"));
+    assert_eq!(w.submit(&fake).unwrap(), SubmitOutcome::Enqueued { tsp_id: 3 }, "on its own profile it submits");
+}
+
+/// A Claude draft with a NULL `mcp_target` passes the transition (M4d item 6, F5): an automatic retry
+/// of a pre-v25 original copied the NULL, and must still persist (ADR-024 o29 unchanged); the legacy
+/// refusal is `submit_job`'s, not the transition's. NEGATIVE CONTROL (`ctl:transition_legacy`): turn
+/// the transition's check into the full `refuse_off_target_conn` → the legacy retry is refused → red.
+#[test]
+fn persist_submit_passes_a_legacy_claude_draft_such_as_a_pre_v25_retry() {
+    let w = World::new();
+    w.sql(&format!("UPDATE jobs SET origin = 'mcp', mcp_target = NULL, auto_retry = 1 WHERE id = '{JOB}'"));
+    let fake = Fake::new(&w, happy);
+    let r = w.submit(&fake);
+    assert_eq!(r.ok(), Some(SubmitOutcome::Enqueued { tsp_id: 3 }), "[ctl:transition_legacy]");
+    assert!(queued_with_coords(&row(&w.job())));
+}
