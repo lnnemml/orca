@@ -1,0 +1,3 @@
+! XTB IRC
+%pal nprocs 1 end
+* xyzfile 0 1 ts.xyz

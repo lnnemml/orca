@@ -121,12 +121,16 @@ fn create_job_is_listed_with_its_description_and_schema() {
     let description = tool["description"].as_str().unwrap();
     assert!(description.contains(RECOVERY_SENTENCE), "RECOVERY: create_job's description lacks the recovery sentence: {description}");
     assert_eq!(description, CREATE_JOB_DESCRIPTION);
-    // 800, not the 700 of the other write tools: the `%docker` sentence (142 bytes, W3-D item 8) does not
-    // fit under 700 (651 + 142); `move_jobs` keeps 800 the same way.
-    assert!(description.len() <= 800, "{} bytes", description.len());
-    assert_eq!(description.len(), 793, "the measured length with the 55-byte recovery sentence (B13 amendment, item 8; W3-D item 8)");
+    // 900, not the 700 of the other write tools: the `%docker` sentence (142 bytes, W3-D item 8) took it
+    // past 700 (651 + 142 = 793, under the then-800), and the IRC source forms (ADR-029 G1, 13 bytes)
+    // past 800 (806). The job reads keep their own caps (`get_job` 1,200, `list_jobs` 1,100,
+    // `the_job_tools_caps_are_the_amendments`).
+    assert!(description.len() <= 900, "{} bytes", description.len());
+    assert_eq!(description.len(), 806, "the measured length with the 55-byte recovery sentence (B13 amendment, item 8; W3-D item 8; ADR-029 G1)");
     // NEGATIVE CONTROL (`ctl:desc_docker`): drop the `%docker` sentence → this list and the length go red.
-    for says in ["%docker takes GRIDCENTERATOMS {…} END and BIAS { B i j } END lists", "0-based over the source's atoms", "such a job is proposed, not submitted", "assembles the input from the source", "No coordinates are accepted", "SUBMITTED", "PROPOSED", "REFUSED", "with its reasons", "A grant Anton made governs spending"] {
+    // NEGATIVE CONTROL (`ctl:desc_irc`): remove the `/irc:F|B|TS` clause, even for a same-length filler →
+    // the says-loop is red.
+    for says in ["/goat:<k>, /irc:F|B|TS)", "%docker takes GRIDCENTERATOMS {…} END and BIAS { B i j } END lists", "0-based over the source's atoms", "such a job is proposed, not submitted", "assembles the input from the source", "No coordinates are accepted", "SUBMITTED", "PROPOSED", "REFUSED", "with its reasons", "A grant Anton made governs spending"] {
         assert!(description.contains(says), "the description says `{says}`: {description}");
     }
     let schema = &tool["inputSchema"];

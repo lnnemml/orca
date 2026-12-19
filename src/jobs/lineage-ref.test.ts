@@ -8,7 +8,7 @@ import { ANCESTOR_NOTE_MAX_CHARS, chainEnding, chainEndText, chainLinks, describ
 
 /** The shared fixture `lineage/tests.rs` reads: what is canonical, what only parses, what is invalid. */
 interface Fixture {
-  canonical: ({ text: string; kind: string; id?: string; k?: number; delta_ang?: number; smiles?: string })[];
+  canonical: ({ text: string; kind: string; id?: string; k?: number; delta_ang?: number; smiles?: string; end?: string })[];
   notCanonical: { text: string; canonical: string }[];
   invalid: string[];
 }
@@ -25,7 +25,7 @@ describe("the display parser agrees with Rust's parse_canonical (shared fixture)
       const got = parseCanonicalRef(c.text) as Record<string, unknown> | null;
       expect(got, c.text).not.toBeNull();
       const want: Record<string, unknown> = { kind: c.kind };
-      for (const key of ["id", "k", "delta_ang", "smiles"] as const) if (c[key] !== undefined) want[key] = c[key];
+      for (const key of ["id", "k", "delta_ang", "smiles", "end"] as const) if (c[key] !== undefined) want[key] = c[key];
       expect(got, c.text).toMatchObject(want);
       // Nothing beyond the fixture's fields and the verbatim δ text.
       expect(Object.keys(got!).filter((k) => !(k in want) && k !== "delta_text"), c.text).toEqual([]);
@@ -87,6 +87,19 @@ describe("the frame labels (ADR-031 §8) use the numbering of the source's own p
     expect(label("job:a/mode:6:+0.30000000000000004")).toBe("col6, +0.30000000000000004 Å");
     // The form is `modeLabelOrColumn`'s own with no frequencies loaded (never a table `#`).
     expect(label("job:a/mode:6:+0.3")).toBe(`${modeLabelOrColumn(6, [])}, +0.3 Å`);
+  });
+
+  // CONTROL (`ctl:ts_irc`): drop the `irc:` branch of `parseCanonicalRef` → the three canonical IRC
+  // texts of the shared fixture parse to null → the parity test above and this one are red.
+  it("IRC (ADR-029 E7): 'IRC F', 'IRC B', 'IRC TS' — ORCA's direction or the TS, never reactant/product", () => {
+    expect(label("job:a/irc:F")).toBe("IRC F"); // [ctl:ts_irc]
+    expect(label("job:a/irc:B")).toBe("IRC B");
+    expect(label("job:a/irc:TS")).toBe("IRC TS");
+    expect(parseCanonicalRef("job:a/irc:TS")).toEqual({ kind: "irc", id: "a", end: "TS" });
+    // Only Rust's canonical spelling: no case folding, no other word.
+    for (const text of ["job:a/irc:ts", "job:a/irc:f", "job:a/irc:", "job:a/irc:FB", "job:a/irc:F ", "job:a/irc:forward"]) {
+      expect(describeRef(text), text).toEqual({ canonical: false, label: null, raw: text });
+    }
   });
 
   it("a whole job, a molecule and a SMILES have no frame label; the raw ref is always kept", () => {

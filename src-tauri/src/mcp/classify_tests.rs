@@ -42,6 +42,7 @@ fn converged_job() -> ResolvedSource {
         terminal_success: Some(true),
         converged: Some(true),
         opt_signature: Some(MethodSignature::of_input(STUDY)),
+        irc_end: None,
     }
 }
 
@@ -72,7 +73,7 @@ fn grant(level: &str) -> GrantSnapshot {
 /// The case under test; each test changes one field from a SUBMITTED baseline.
 struct Case {
     header: String,
-    source: Result<ResolvedSource, String>,
+    source: Result<ResolvedSource, super::resolve::ResolveError>,
     target: Target,
     memory: MemoryVerdict,
     grant: Option<GrantSnapshot>,

@@ -29,7 +29,7 @@ fn fixed_clock(_: &Connection) -> Result<String, AppError> {
 /// A converged water optimization at the study level, and the input assembled from it.
 struct Case {
     header: ParsedHeader,
-    source: Result<ResolvedSource, String>,
+    source: Result<ResolvedSource, super::resolve::ResolveError>,
     assembled: Result<Assembled, AssemblyError>,
     memory: MemoryVerdict,
 }
@@ -51,6 +51,7 @@ impl Case {
             terminal_success: Some(true),
             converged: Some(true),
             opt_signature: Some(MethodSignature::of_input(HEADER)),
+            irc_end: None,
         };
         Case { header: parse_header(HEADER), source: Ok(source), assembled, memory: MemoryVerdict::Fits }
     }

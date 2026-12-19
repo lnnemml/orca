@@ -287,7 +287,7 @@ pub fn reconstruct(input: &str) -> Result<String, HeaderOfInputError> {
     let in_place = header_of_input_in_place(input)?;
     let lines: Vec<&str> = in_place.split('\n').collect();
     // A second job: nothing from its line on is read.
-    let second = lines.iter().position(|l| l.trim_start().starts_with('$'));
+    let second = crate::commands::si_export::classify::second_job_line(&in_place);
     let first_job = lines[..second.unwrap_or(lines.len())].join("\n");
     let mut pieces = pieces(&parse_header(&first_job));
     // The app's `%maxcore`, blanked from the parsed text, comes back from the strict reader (it read

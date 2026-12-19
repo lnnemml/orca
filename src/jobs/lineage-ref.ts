@@ -23,7 +23,9 @@
  *   is **not** shifted;
  * - mode: `col<k>, <±δ> Å` — the `modeLabelOrColumn` fallback form (`col<k>`, the raw `.hess`
  *   column), then the stored signed δ. The card does not load the frequencies and never guesses a
- *   frequency table `#`.
+ *   frequency table `#`;
+ * - IRC (ADR-029 E7): "IRC F", "IRC B", "IRC TS" — ORCA's forward / backward direction and the IRC
+ *   job's TS. Never "reactant" / "product": F and B carry no chemical meaning (ADR-029 §2).
  */
 
 import { modeLabelOrColumn } from "../spectrum/mode-export";
@@ -39,8 +41,14 @@ export type ParsedLineageRef =
   | { kind: "goat"; id: string; k: number }
   /** `delta_text` is the δ as stored (`+0.3`, `-0.35`): the label uses it verbatim, never a re-format of the number. */
   | { kind: "mode"; id: string; k: number; delta_ang: number; delta_text: string }
+  /** `job:<id>/irc:F|B|TS` (ADR-029 §1): an IRC direction's endpoint, or the IRC job's TS. */
+  | { kind: "irc"; id: string; end: IrcEnd }
   | { kind: "molecule"; id: string }
   | { kind: "smiles"; smiles: string };
+
+/** The three geometries of an IRC job, in Rust's canonical text (`IrcFrame::text`, `mcp/resolve.rs`). */
+export type IrcEnd = "F" | "B" | "TS";
+const IRC_ENDS: readonly IrcEnd[] = ["F", "B", "TS"];
 
 /** Rust's `MAX_SMILES_CHARS` (`mcp/resolve.rs`). */
 const MAX_SMILES_CHARS = 1000;
@@ -79,7 +87,7 @@ function canonicalDelta(s: string): number | null {
 
 /**
  * Parse a stored ref **only if it is canonical**. `null` for anything else — a ref Rust's
- * `parse_canonical` refuses (`scan:007`, an unsigned or `+0.30` δ, an exponent, `irc:`, an unknown
+ * `parse_canonical` refuses (`scan:007`, an unsigned or `+0.30` δ, an exponent, `irc:ts`, an unknown
  * prefix), and one it would accept but this display cannot check.
  */
 export function parseCanonicalRef(text: string): ParsedLineageRef | null {
@@ -123,6 +131,11 @@ export function parseCanonicalRef(text: string): ParsedLineageRef | null {
     const delta_ang = canonicalDelta(delta_text);
     return k === null || delta_ang === null ? null : { kind: "mode", id, k, delta_ang, delta_text };
   }
+  if (frame.startsWith("irc:")) {
+    // Exactly `F`, `B` or `TS`: Rust refuses every other spelling (`irc:ts`, `irc:f`) and never normalises it.
+    const end = IRC_ENDS.find((e) => e === frame.slice("irc:".length));
+    return end === undefined ? null : { kind: "irc", id, end };
+  }
   return null;
 }
 
@@ -164,6 +177,8 @@ export function frameLabel(ref: ParsedLineageRef): string | null {
     case "mode":
       // No frequencies are loaded here: an empty table makes `modeLabelOrColumn` take its `col<k>` form.
       return `${modeLabelOrColumn(ref.k, [])}, ${ref.delta_text} Å`;
+    case "irc":
+      return `IRC ${ref.end}`;
   }
 }
 

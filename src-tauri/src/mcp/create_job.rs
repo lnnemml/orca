@@ -51,7 +51,7 @@ use super::classify::{MemoryVerdict, ResolvedSource, Target};
 use super::grant::target_text;
 use super::header::parse_header;
 use super::preflight::{mcp_maxcore, memory_verdict_for, MaxcoreSource, McpMaxcore};
-use super::resolve::{resolve_source, SmilesTo3d};
+use super::resolve::{resolve_source, ResolveError, SmilesTo3d};
 use super::server::service::HostPaths;
 use super::server::DbSource;
 use super::steps::{decide_conn, finish_submit_audited_conn, Decided, McpReason, StepAInput, StepC};
@@ -367,7 +367,7 @@ pub fn audit_args(args: &CreateJobArgs) -> String {
 fn assemble_for(
     env: &CreateJobEnv,
     header: &str,
-    source: &Result<ResolvedSource, String>,
+    source: &Result<ResolvedSource, ResolveError>,
     target: &Target,
 ) -> Result<Option<(McpMaxcore, Result<Assembled, AssemblyError>)>, ToolError> {
     let Ok(src) = source else { return Ok(None) };

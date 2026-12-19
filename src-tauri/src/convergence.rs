@@ -24,6 +24,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::parse::irc::{IrcBannerScan, IrcSummary};
 use crate::result_extraction::extract_final_energy;
 
 /// One SCF iteration.
@@ -318,11 +319,21 @@ pub struct VerdictScan {
     pub earlier_not_converged: bool,
 }
 
+/// Everything the one streamed pass over `output.out` reads: the optimization verdict
+/// ([`VerdictScan`]) and the per-direction IRC verdict ([`IrcSummary`], ADR-029 §2). The IRC part is
+/// filled for any output; `parse_and_store` stores it only for an IRC job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputScan {
+    pub verdicts: VerdictScan,
+    pub irc: IrcSummary,
+}
+
 /// Classify a geometry optimization's overall convergence by **streaming** an output line by
 /// line: the verdict is the one carried by the **last** marker in the stream (the last
 /// optimization to finish), or [`OptVerdict::NotApplicable`] when there is none (SP / GOAT).
 /// The same single pass records whether any not-converged marker was seen, which gives
-/// [`VerdictScan::earlier_not_converged`] (no second read).
+/// [`VerdictScan::earlier_not_converged`] (no second read), and feeds every line to the IRC
+/// heading/banner scan ([`IrcBannerScan`]), which gives [`OutputScan::irc`].
 ///
 /// Why the whole stream and why the last marker. A large Opt+Freq prints
 /// `*** OPTIMIZATION RUN DONE ***` before the whole frequency section, ~164 KB before the end
@@ -334,26 +345,41 @@ pub struct VerdictScan {
 ///
 /// Rule #5: the output is never loaded whole — each line is read into one reused buffer
 /// (lossy UTF-8, so a stray non-UTF-8 byte does not end the scan early).
-pub fn verdict_scan_from_reader<R: BufRead>(mut reader: R) -> std::io::Result<VerdictScan> {
+pub fn output_scan_from_reader<R: BufRead>(mut reader: R) -> std::io::Result<OutputScan> {
     let mut verdict = OptVerdict::NotApplicable;
     let mut saw_not_converged = false;
+    let mut irc = IrcBannerScan::default();
     let mut line = Vec::new();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             // Any not-converged marker precedes a converged last marker by construction.
             let earlier_not_converged = verdict == OptVerdict::Converged && saw_not_converged;
-            return Ok(VerdictScan { verdict, earlier_not_converged });
+            return Ok(OutputScan { verdicts: VerdictScan { verdict, earlier_not_converged }, irc: irc.finish() });
         }
-        if let Some(v) = line_verdict(&String::from_utf8_lossy(&line)) {
+        let text = String::from_utf8_lossy(&line);
+        if let Some(v) = line_verdict(&text) {
             saw_not_converged |= v == OptVerdict::NotConverged;
             verdict = v;
         }
+        irc.feed(&text);
     }
 }
 
-/// [`verdict_scan_from_reader`] over a job's `output.out`, streamed through a `BufReader`
-/// (rule #5).
+/// [`output_scan_from_reader`] over a job's `output.out`, streamed through a `BufReader` (rule #5).
+/// `parse_and_store` runs it once per parse.
+pub fn output_scan_of_file(path: &Path) -> std::io::Result<OutputScan> {
+    output_scan_from_reader(BufReader::new(File::open(path)?))
+}
+
+/// The optimization part alone of [`output_scan_from_reader`].
+#[cfg(test)]
+pub fn verdict_scan_from_reader<R: BufRead>(reader: R) -> std::io::Result<VerdictScan> {
+    output_scan_from_reader(reader).map(|s| s.verdicts)
+}
+
+/// [`verdict_scan_from_reader`] over a job's `output.out`, streamed through a `BufReader`.
+#[cfg(test)]
 pub fn verdict_scan_of_file(path: &Path) -> std::io::Result<VerdictScan> {
     verdict_scan_from_reader(BufReader::new(File::open(path)?))
 }

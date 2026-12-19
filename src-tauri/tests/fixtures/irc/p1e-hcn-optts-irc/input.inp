@@ -1,0 +1,13 @@
+! XTB OptTS IRC
+%pal nprocs 1 end
+%geom
+  Calc_Hess true
+end
+%irc
+  MaxIter 100
+end
+* xyz 0 1
+C 0.000 0.000 0.000
+N 1.170 0.000 0.000
+H 0.900 1.100 0.000
+*

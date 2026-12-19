@@ -9,7 +9,7 @@ use super::classify::{
     ResolvedSource, SourceKind, SourceProblem, Target,
 };
 use super::header::parse_header;
-use super::resolve::{resolve_db_conn, resolve_source, NebFrame, SmilesStructure, SmilesTo3d, SourceRef};
+use super::resolve::{resolve_db_conn, resolve_source, NebFrame, ResolveError, SmilesStructure, SmilesTo3d, SourceRef};
 use super::signature::MethodSignature;
 use super::test_db::TestDb;
 use crate::commands::settings::DbState;
@@ -48,11 +48,11 @@ fn xyz(frames: &[[f64; 3]]) -> String {
 }
 
 fn resolve(db: &TestDb, reference: &str) -> Result<ResolvedSource, String> {
-    resolve_db_conn(&db.conn, &SourceRef::parse(reference)?, reference)
+    resolve_db_conn(&db.conn, &SourceRef::parse(reference)?, reference).map_err(|e| e.to_string())
 }
 
 /// The classifier on `source` for `header`, with a covering grant at the study level.
-fn classify(header: &str, source: &Result<ResolvedSource, String>) -> Disposition {
+fn classify(header: &str, source: &Result<ResolvedSource, ResolveError>) -> Disposition {
     let h = parse_header(header);
     let grant = GrantSnapshot {
         status: GrantStatus::Active,
@@ -269,7 +269,7 @@ fn a_smiles_resolves_through_the_seam_without_the_lock() {
     });
     let src = resolve_source(&state, "smiles:O", &water_reply(3)).unwrap();
     assert_eq!((src.kind, src.atoms.len(), src.label.as_str()), (SourceKind::Smiles, 3, "smiles:O"));
-    assert!(resolve_source(&state, "job:x", &water_reply(3)).unwrap_err().contains("poisoned"));
+    assert!(resolve_source(&state, "job:x", &water_reply(3)).unwrap_err().to_string().contains("poisoned"));
     match classify(FREQ, &Ok(src)) {
         Disposition::Proposed(p) => assert!(p.iter().any(|r| r.row() == "P1"), "{p:?}"),
         other => panic!("expected P1, got {other:?}"),

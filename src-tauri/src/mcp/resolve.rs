@@ -8,6 +8,8 @@
 //! | `job:<id>/neb:<k>` | MEP image k (`read_neb_geometries`) | the same |
 //! | `job:<id>/neb:ts` | the converged TS (`results.neb.ts_geometry`) | the same |
 //! | `job:<id>/goat:<k>` | ensemble member k (`read_ensemble_text`) | the same |
+//! | `job:<id>/irc:F`, `/irc:B` | that direction's endpoint: the last frame of `input_IRC_F_trj.xyz` / `input_IRC_B_trj.xyz` (`parse::irc`) | the same |
+//! | `job:<id>/irc:TS` | the IRC job's TS, `results.final_geometry` | the same |
 //! | `molecule:<id>` | the molecule's xyz | its `charge` and `multiplicity` columns |
 //! | `smiles:<s>` | the sidecar's `/smiles-to-3d`, through [`SmilesTo3d`] | the sidecar's |
 //!
@@ -45,19 +47,46 @@
 //! or a broken reader, and the source does not resolve. It is skipped only when the charge line
 //! itself is unreadable, which R4 refuses anyway.
 //!
+//! **IRC (ADR-029 §2).** An IRC job (`is_irc`) has three geometries, and a source must name one:
+//! - a bare `job:<IRC id>` is refused (R4 `IrcNeedsFrame`), here, so every caller of
+//!   [`resolve_db_conn`] — `create_job`, the read tools, `stamp_for` — refuses it;
+//! - `irc:TS` is the job's `final_geometry` with the job's own `converged` / `opt_signature`, as `job:`
+//!   (`SourceKind::takes_job_verdict`);
+//! - `irc:F|B` is the last trajectory frame, with `converged` and `opt_signature` `None` and the stored
+//!   verdict in `irc_end`. Checked in order, each a named R4 problem: an `irc:` form on a job that is
+//!   not an IRC (`NotAnIrcJob`); a multi-step IRC input (`IrcMultiStep`, which also refuses the bare
+//!   `job:`, E8); the job's own OptTS not converged (`NotConverged`, E9); no stored verdict
+//!   (`IrcVerdictMissing`, before any end-specific reason); a direction that did not run, or no
+//!   trajectory file (`IrcEndAbsent`); the first-frame unit witness (`IrcUnitCheck`); the last frame
+//!   equal to the TS (`IrcEndIsTs`, E10). A file not read to its end, a coordinate that is not finite,
+//!   or a frame whose atoms differ from the TS's is a reader failure. Only stored data and the
+//!   trajectory are read — never `output.out`.
+//!
+//! The mode displacement of `lineage` takes its base from [`job_ts_geometry`], the job's
+//! `final_geometry` without the bare-IRC refusal (E6): the `.hess` modes are the TS's.
+//!
+//! **Errors.** [`resolve_db_conn`] and [`resolve_source`] return a [`ResolveError`]: a named R4
+//! [`SourceProblem`], which the classifier reports as itself, or any other reason (a parse, lock or
+//! read error), which it reports as `SourceProblem::Unresolved`.
+//!
 //! **Locking.** [`resolve_source`] locks the database only for a DB-backed reference, and never for
 //! a SMILES, whose HTTP call must not hold the app's one connection.
 
 use super::assemble::read_coordinate_block;
 use super::charge_mult::{locate_charge_mult, ChargeMult};
-use super::classify::{normalise_element, ResolvedSource, SourceAtom, SourceKind, OPT_FAMILY};
+use super::classify::{
+    normalise_element, IrcAbsence, IrcEndStatus, RefusedReason, ResolvedSource, SourceAtom, SourceKind, SourceProblem,
+    OPT_FAMILY,
+};
 use super::header::{parse_header, BlockItem, ParsedHeader, TokenKind};
 use super::signature::{has_keyword, MethodSignature};
 use crate::commands::jobs::{get_job_conn, read_ensemble_text};
 use crate::commands::molecules::get_molecule_conn;
 use crate::commands::settings::DbState;
+use crate::commands::si_export::classify::{is_irc, second_job_line};
 use crate::memory::{maxcore_lines, read_maxcore};
 use crate::models::job::Job;
+use crate::parse::irc::{read_endpoint, IrcDirection, IrcEndError, IrcEndVerdict};
 use crate::parse::xyz::XyzFile;
 use rusqlite::Connection;
 
@@ -71,6 +100,48 @@ pub enum NebFrame {
     Ts,
 }
 
+/// An IRC job's three geometries (ADR-029 §2): the endpoint of the forward or backward direction,
+/// or the TS. Canonical text `F`, `B`, `TS` — any other spelling is refused, never normalised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum IrcFrame {
+    F,
+    B,
+    Ts,
+}
+
+impl IrcFrame {
+    /// The canonical text after `irc:`.
+    pub fn text(self) -> &'static str {
+        match self {
+            IrcFrame::F => "F",
+            IrcFrame::B => "B",
+            IrcFrame::Ts => "TS",
+        }
+    }
+
+    /// The direction of an endpoint; `None` for the TS.
+    pub fn direction(self) -> Option<IrcDirection> {
+        match self {
+            IrcFrame::F => Some(IrcDirection::F),
+            IrcFrame::B => Some(IrcDirection::B),
+            IrcFrame::Ts => None,
+        }
+    }
+
+    /// Exactly `F`, `B` or `TS`. Anything else is an error naming the canonical spelling: the one
+    /// that matches ignoring case (`irc:ts` → `irc:TS`), or all three.
+    fn parse(text: &str) -> Result<IrcFrame, String> {
+        let all = [IrcFrame::F, IrcFrame::B, IrcFrame::Ts];
+        if let Some(f) = all.into_iter().find(|f| f.text() == text) {
+            return Ok(f);
+        }
+        Err(match all.into_iter().find(|f| f.text().eq_ignore_ascii_case(text)) {
+            Some(f) => format!("`irc:{text}` is not canonical; write `irc:{}`", f.text()),
+            None => format!("`irc:{text}` is not an IRC geometry; write `irc:F`, `irc:B` or `irc:TS`"),
+        })
+    }
+}
+
 /// A parsed geometry reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRef {
@@ -78,8 +149,50 @@ pub enum SourceRef {
     Scan { id: String, k: usize },
     Neb { id: String, frame: NebFrame },
     Goat { id: String, k: usize },
+    Irc { id: String, end: IrcFrame },
     Molecule { id: String },
     Smiles { smiles: String },
+}
+
+/// Why a source did not resolve (ADR-029 §1): a named R4 problem, which the classifier reports as
+/// itself and the read tools render through [`RefusedReason::message`], or any other reason (a parse,
+/// lock or read error), which the classifier reports as [`SourceProblem::Unresolved`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveError {
+    Problem(SourceProblem),
+    Other(String),
+}
+
+impl ResolveError {
+    /// The R4 problem this error is.
+    pub fn problem(&self) -> SourceProblem {
+        match self {
+            ResolveError::Problem(p) => p.clone(),
+            ResolveError::Other(why) => SourceProblem::Unresolved(why.clone()),
+        }
+    }
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResolveError::Problem(p) => f.write_str(&RefusedReason::Source(p.clone()).message()),
+            ResolveError::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Every reader error the resolver passes on as text is `Other`.
+impl From<String> for ResolveError {
+    fn from(why: String) -> Self {
+        ResolveError::Other(why)
+    }
+}
+
+impl From<&str> for ResolveError {
+    fn from(why: &str) -> Self {
+        ResolveError::Other(why.to_string())
+    }
 }
 
 /// An index `k`: ASCII digits only (no sign, no space), within `usize`. Shared with
@@ -101,7 +214,7 @@ pub(crate) fn ident(s: &str) -> Result<String, String> {
 }
 
 impl SourceRef {
-    /// Parse a reference. Anything outside the six forms is an error naming the forms.
+    /// Parse a reference. Anything outside the seven forms is an error naming the forms.
     pub fn parse(reference: &str) -> Result<SourceRef, String> {
         // A SMILES may hold `/` (a double-bond direction), so it is matched first and whole.
         if let Some(smiles) = reference.strip_prefix("smiles:") {
@@ -115,7 +228,7 @@ impl SourceRef {
         if let Some(id) = reference.strip_prefix("molecule:") {
             return Ok(SourceRef::Molecule { id: ident(id)? });
         }
-        let forms = "job:<id>, job:<id>/scan:<k>, job:<id>/neb:<k|ts>, job:<id>/goat:<k>, molecule:<id>, smiles:<s>";
+        let forms = "job:<id>, job:<id>/scan:<k>, job:<id>/neb:<k|ts>, job:<id>/goat:<k>, job:<id>/irc:<F|B|TS>, molecule:<id>, smiles:<s>";
         let Some(rest) = reference.strip_prefix("job:") else {
             return Err(format!("`{reference}` is not a source reference ({forms})"));
         };
@@ -130,6 +243,8 @@ impl SourceRef {
         } else if let Some(k) = frame.strip_prefix("neb:") {
             let frame = if k == "ts" { NebFrame::Ts } else { NebFrame::Image(index(k)?) };
             Ok(SourceRef::Neb { id, frame })
+        } else if let Some(end) = frame.strip_prefix("irc:") {
+            Ok(SourceRef::Irc { id, end: IrcFrame::parse(end)? })
         } else {
             Err(format!("`{reference}` is not a source reference ({forms})"))
         }
@@ -276,13 +391,15 @@ fn surface_frames(dir: Option<&str>) -> Result<Option<Vec<crate::results::ScanGe
     Ok(crate::results::read_scan_surface(dir).map_err(|e| e.to_string())?.map(|s| s.geometries))
 }
 
-/// The geometry a job-derived reference names. Called only for a job that ended in success.
+/// The geometry a job-derived reference names, other than an IRC end ([`irc_end_geometry`]).
+/// Called only for a job that ended in success.
 fn job_geometry(conn: &Connection, job: &Job, r: &SourceRef) -> Result<Vec<SourceAtom>, String> {
     let id = job.id.as_str();
     let dir = job.job_dir.as_deref();
     let err = |e: crate::error::AppError| e.to_string();
     match r {
-        SourceRef::Job { .. } => {
+        // `irc:TS` is the IRC job's `final_geometry`, which is its TS (measured, `wiki/orca/irc.md`).
+        SourceRef::Job { .. } | SourceRef::Irc { end: IrcFrame::Ts, .. } => {
             let results = crate::results::read_job_results(conn, id).map_err(err)?;
             let g = results.ok_or_else(|| format!("job {id} has no parsed results"))?.final_geometry;
             Ok(atoms_of(g.elements, g.xyz_angstrom))
@@ -320,8 +437,53 @@ fn job_geometry(conn: &Connection, job: &Job, r: &SourceRef) -> Result<Vec<Sourc
                 frames.into_iter().nth(*k).ok_or_else(|| format!("job {id} has ensemble members 0..{n}, not {k}"))?;
             Ok(atoms_of(elements, coords))
         }
+        SourceRef::Irc { end, .. } => Err(format!("`irc:{}` is an IRC end, read by its own reader", end.text())),
         SourceRef::Molecule { .. } | SourceRef::Smiles { .. } => Err("not a job reference".into()),
     }
+}
+
+/// An IRC end (`irc:F` / `irc:B`, ADR-029 §2): the last frame of the direction's trajectory and its
+/// stored verdict. Only stored data and the trajectory are read; `output.out` never is. In order:
+/// the job's own optimization must not have failed (`NotConverged`, the stored `converged` of a
+/// `! OptTS IRC`, E9), the stored verdict must exist (`IrcVerdictMissing`, before any end-specific
+/// reason), the direction must have run (`IrcEndAbsent`), its trajectory must be in the job
+/// directory (`IrcEndAbsent`), and the reader's post-conditions against the TS (`final_geometry`)
+/// must hold — the first-frame unit witness (`IrcUnitCheck`), the last frame not the TS
+/// (`IrcEndIsTs`, E10), and, as reader failures, the whole file read, every coordinate finite, the
+/// atom count and order. Whether a non-converged end may be used is the classifier's, which has the
+/// header.
+fn irc_end_geometry(
+    conn: &Connection,
+    job: &Job,
+    end: IrcDirection,
+) -> Result<(Vec<SourceAtom>, IrcEndStatus), ResolveError> {
+    let id = job.id.as_str();
+    let results = crate::results::read_job_results(conn, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("job {id} has no parsed results"))?;
+    // E9: the ends of an OptTS that did not converge are refused, as `irc:TS` is.
+    if results.converged == Some(false) {
+        return Err(ResolveError::Problem(SourceProblem::NotConverged));
+    }
+    let summary =
+        results.irc.ok_or(ResolveError::Problem(SourceProblem::IrcVerdictMissing { parser_version: results.parser_version }))?;
+    let verdict = summary.of(end);
+    if verdict == IrcEndVerdict::Absent {
+        return Err(ResolveError::Problem(SourceProblem::IrcEndAbsent { end, why: IrcAbsence::NotRun }));
+    }
+    let dir = job.job_dir.as_deref().ok_or_else(|| format!("job {id} has no job directory"))?;
+    let ts = &results.final_geometry;
+    let point = read_endpoint(std::path::Path::new(dir), end, &ts.elements, &ts.xyz_angstrom).map_err(|e| match e {
+        IrcEndError::Absent { .. } => ResolveError::Problem(SourceProblem::IrcEndAbsent { end, why: IrcAbsence::NoTrajectory }),
+        IrcEndError::UnitCheck { ratio } => {
+            ResolveError::Problem(SourceProblem::IrcUnitCheck { end, ratio: ratio.map(|r| format!("{r:.4}")) })
+        }
+        IrcEndError::EndIsTs { max_delta } => {
+            ResolveError::Problem(SourceProblem::IrcEndIsTs { end, max_delta: format!("{max_delta:.2e}") })
+        }
+        other => ResolveError::Other(format!("job {id}'s IRC {} end: {other}", end.letter())),
+    })?;
+    Ok((atoms_of(point.elements, point.xyz_angstrom), IrcEndStatus { end, verdict }))
 }
 
 fn job_kind(r: &SourceRef) -> Option<(&str, SourceKind)> {
@@ -330,12 +492,14 @@ fn job_kind(r: &SourceRef) -> Option<(&str, SourceKind)> {
         SourceRef::Scan { id, .. } => Some((id, SourceKind::ScanFrame)),
         SourceRef::Neb { id, .. } => Some((id, SourceKind::NebImage)),
         SourceRef::Goat { id, .. } => Some((id, SourceKind::GoatMember)),
+        SourceRef::Irc { id, end: IrcFrame::Ts } => Some((id, SourceKind::IrcTs)),
+        SourceRef::Irc { id, .. } => Some((id, SourceKind::IrcEnd)),
         SourceRef::Molecule { .. } | SourceRef::Smiles { .. } => None,
     }
 }
 
 /// Resolve a DB-backed reference (every form but `smiles:`) on the caller's connection.
-pub(crate) fn resolve_db_conn(conn: &Connection, r: &SourceRef, label: &str) -> Result<ResolvedSource, String> {
+pub(crate) fn resolve_db_conn(conn: &Connection, r: &SourceRef, label: &str) -> Result<ResolvedSource, ResolveError> {
     if let SourceRef::Molecule { id } = r {
         let m = get_molecule_conn(conn, id).map_err(|e| e.to_string())?;
         return Ok(ResolvedSource {
@@ -346,12 +510,47 @@ pub(crate) fn resolve_db_conn(conn: &Connection, r: &SourceRef, label: &str) -> 
             terminal_success: None,
             converged: None,
             opt_signature: None,
+            irc_end: None,
         });
     }
-    let Some((id, kind)) = job_kind(r) else {
+    let Some((id, _)) = job_kind(r) else {
         return Err("a SMILES is resolved through the sidecar, not the database".into());
     };
     let job = get_job_conn(conn, id).map_err(|e| e.to_string())?;
+    // An IRC job has three geometries, and the form must fit the job (ADR-029 §2, E3); a multi-step
+    // IRC job names none of them (E8).
+    let irc = is_irc(&job.input_content);
+    match r {
+        SourceRef::Irc { end, .. } if !irc => {
+            return Err(ResolveError::Problem(SourceProblem::NotAnIrcJob { form: *end }));
+        }
+        SourceRef::Job { .. } | SourceRef::Irc { .. } if irc => {
+            if let Some(at) = second_job_line(&job.input_content) {
+                return Err(ResolveError::Problem(SourceProblem::IrcMultiStep { line: at + 1 }));
+            }
+            if let SourceRef::Job { id } = r {
+                return Err(ResolveError::Problem(SourceProblem::IrcNeedsFrame { id: id.clone() }));
+            }
+        }
+        _ => {}
+    }
+    resolve_job_derived(conn, &job, r, label)
+}
+
+/// The job's own `final_geometry` as a `job:` source — its terminal-success gate, its element check,
+/// its `converged` and `opt_signature` — **without** the bare-IRC refusal of [`resolve_db_conn`]
+/// (ADR-029 E6). For an IRC job it is the TS, the value `irc:TS` gives. Internal: the base of
+/// `lineage`'s mode displacement, whose `.hess` modes belong to that TS. Never a source form.
+pub(crate) fn job_ts_geometry(conn: &Connection, id: &str, label: &str) -> Result<ResolvedSource, ResolveError> {
+    let job = get_job_conn(conn, id).map_err(|e| e.to_string())?;
+    resolve_job_derived(conn, &job, &SourceRef::Job { id: id.to_string() }, label)
+}
+
+/// A job-derived reference on a job already read and whose form fits it.
+fn resolve_job_derived(conn: &Connection, job: &Job, r: &SourceRef, label: &str) -> Result<ResolvedSource, ResolveError> {
+    let Some((_, kind)) = job_kind(r) else {
+        return Err("not a job reference".into());
+    };
     let charge_mult = locate_charge_mult(&job.input_content);
     let terminal_success = job.status.is_terminal().then(|| job.status.is_terminal_success());
 
@@ -364,16 +563,30 @@ pub(crate) fn resolve_db_conn(conn: &Connection, r: &SourceRef, label: &str) -> 
         terminal_success,
         converged: None,
         opt_signature: None,
+        irc_end: None,
     };
     if terminal_success != Some(true) {
         return Ok(source);
     }
-    source.atoms = job_geometry(conn, &job, r)?;
-    if source.charge_mult.is_ok() {
-        check_elements(&job, &source.atoms, label)?;
+    let irc_direction = match r {
+        SourceRef::Irc { end, .. } => end.direction(),
+        _ => None,
+    };
+    match irc_direction {
+        Some(direction) => {
+            let (atoms, status) = irc_end_geometry(conn, job, direction)?;
+            source.atoms = atoms;
+            source.irc_end = Some(status);
+        }
+        None => source.atoms = job_geometry(conn, job, r)?,
     }
-    if kind == SourceKind::Job {
-        source.converged = crate::results::read_job_results(conn, id).map_err(|e| e.to_string())?.and_then(|r| r.converged);
+    if source.charge_mult.is_ok() {
+        check_elements(job, &source.atoms, label)?;
+    }
+    // Only the job's own final geometry carries its optimization verdict (`takes_job_verdict`):
+    // `job:` and `irc:TS`. Every frame — an IRC end included — keeps `None`, so P3 still fires.
+    if kind.takes_job_verdict() {
+        source.converged = crate::results::read_job_results(conn, &job.id).map_err(|e| e.to_string())?.and_then(|r| r.converged);
         source.opt_signature = opt_signature_of(&job.input_content);
     }
     Ok(source)
@@ -395,16 +608,17 @@ pub(crate) fn resolve_smiles(smiles: &str, sidecar: &dyn SmilesTo3d, label: &str
         terminal_success: None,
         converged: None,
         opt_signature: None,
+        irc_end: None,
     })
 }
 
 /// Resolve `reference` (ADR-027 decision 4). `Err` holds why it did not resolve; the classifier
-/// turns it into R4. The database is locked only for a DB-backed reference, and never across the
-/// sidecar call.
-pub fn resolve_source(db: &DbState, reference: &str, sidecar: &dyn SmilesTo3d) -> Result<ResolvedSource, String> {
+/// turns it into R4 (a named problem as itself, anything else as `Unresolved`). The database is
+/// locked only for a DB-backed reference, and never across the sidecar call.
+pub fn resolve_source(db: &DbState, reference: &str, sidecar: &dyn SmilesTo3d) -> Result<ResolvedSource, ResolveError> {
     let r = SourceRef::parse(reference)?;
     if let SourceRef::Smiles { smiles } = &r {
-        return resolve_smiles(smiles, sidecar, reference);
+        return Ok(resolve_smiles(smiles, sidecar, reference)?);
     }
     let conn = db.lock().map_err(|e| e.to_string())?;
     resolve_db_conn(&conn, &r, reference)

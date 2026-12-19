@@ -22,11 +22,11 @@ use super::service::{recovery_sentence, McpService};
 use crate::mcp::create_job::CreateJobArgs;
 
 /// `create_job`'s description: what the app does with the call, the three results, the grant, and the
-/// `%docker` lists (ADR-027 W3-D, item 8).
+/// `%docker` lists (ADR-027 W3-D, item 8), and the IRC source forms (ADR-029 G1).
 pub const CREATE_JOB_DESCRIPTION: &str = concat!(
     "Create an ORCA job. The app assembles the input from the source: your header (the ! lines and % ",
     "blocks, without %maxcore) plus the source's geometry, charge and multiplicity. No coordinates are ",
-    "accepted. source is job:<id> (or job:<id>/scan:<k>, /neb:<k|ts>, /goat:<k>), molecule:<id> or ",
+    "accepted. source is job:<id> (or job:<id>/scan:<k>, /neb:<k|ts>, /goat:<k>, /irc:F|B|TS), molecule:<id> or ",
     "smiles:<s>; target is \"local\" or a server profile id from list_run_targets. The result is ",
     "SUBMITTED (handed to the target), PROPOSED (a draft Anton runs) or REFUSED, each with its ",
     "reasons. A grant Anton made governs spending: without an active grant covering the target and ",

@@ -70,7 +70,7 @@ typestate, the same shape as ADR-010's `parse_output` (uncallable without the
   checked against N from the geometry, never read off `&Dim`.
 
 ## Optimization convergence verdict — read BEFORE `.hess`
-`parse_and_store` reads `convergence::verdict_scan_of_file(output.out)` — the **last** of two
+`parse_and_store` reads `convergence::output_scan_of_file(output.out)` once — the **last** of two
 exact markers in the **whole** output, streamed line by line (rule #5), not a bounded tail: the
 converged marker of a large Opt+Freq lies ~164 KB before the end (`wiki/orca/convergence-status.md`;
 the tail read was parser v6, the stream is v7) — **before** the `.hess` branch and stores it as
@@ -90,6 +90,18 @@ wherever the tail held a marker, and the only widening is the dexketoprofen Opt+
 The same pass gives `VerdictScan::earlier_not_converged` — a not-converged marker before a converged
 last one — stored as `ParsedResults.earlier_not_converged: Option<bool>` (`None` = not checked: no
 readable output, a scan/NEB result, a pre-v7 row; `orca/convergence-status.md`).
+
+**The IRC verdict rides in the same pass (parser v8, ADR-029 §2).** `output_scan_from_reader` feeds
+every line to `parse::irc::IrcBannerScan` too, so the output is still read once. For an IRC job
+(`commands::si_export::classify::is_irc`: an `IRC` token on a `!` line, or a `%irc` block) it stores
+`ParsedResults.irc: Option<IrcSummary { forward, backward }>`, each an `IrcEndVerdict` —
+`Converged` / `MaxIterations` / `Absent` / `Unknown` (the rules in the IRC section below). For a v8
+parse of an IRC job it is always `Some`: an output with no heading is `Absent` / `Absent`. It is `None`
+for a non-IRC job, for an IRC job whose `output.out` could not be read (never a guessed verdict), and
+for a row stored before v8 (`#[serde(default)]`). `PARSER_VERSION` is **8**: every v7 row reads as
+stale in the re-parse list (`commands/reparse.rs`) and in the SI export's `old_parser_version`;
+re-parse stays manual. `convergence::verdict_scan_from_reader` / `verdict_scan_of_file` remain as
+test-only views of the optimization part (their tests are unchanged).
 
 ## The `IndexMap` post-condition (unit 1d) — one function per reader, verified not trusted
 Unit 1d pairs the readers with the ADR-016 identity core. `verify()` now takes the job's
@@ -203,7 +215,10 @@ faith.
   `first_frame_energy`, `first_frame_comment`, `frames_witness` and `frame_comments` (every frame's
   raw comment in file order, for a reader with its own comment convention — the MCP
   `get_goat_ensemble` core reads GOAT's `<Eh> converged=<bool>` through it, so its member k is the
-  frame k `job:<id>/goat:<k>` resolves).
+  frame k `job:<id>/goat:<k>` resolves). The tokenizer stops at the first line that is not a count
+  line and keeps whatever frames it read; `first_unread_line()` gives the 1-based number of the first
+  non-blank line after the last frame read (`None` when only blank lines follow), so a reader whose
+  answer is the LAST frame can refuse a file it did not read to its end (the IRC endpoint reader does).
 - **`orca_2json`** splits into two things kept apart:
   - **The spawn** (`crate::orca_json`, a top-level module, *not* under `parse/`) — process
     orchestration, so Rust owns it (ADR-009). The ORCA path comes from **settings** (rule #7, not
@@ -376,6 +391,48 @@ non-uniformly (three atoms by ~1 Å) passes with its Δ; non-SOLVATOR / no dir /
 the `%solvator` gate against the shared parity table. An `#[ignore]` sweep reads every local SOLVATOR
 job dir (read-only; it fails if it finds none); all 12 pass.
 
+## IRC endpoint reader — `parse/irc.rs` (ADR-029 Part I §2, E5)
+The geometry behind the `job:<id>/irc:F|B` sources (`mcp-server.md`). Measured in `orca/irc.md`.
+- **The verdict** (`IrcBannerScan`, fed by the streamed pass above; it reads no file). A heading is a
+  line that is exactly `*`, `FORWARD IRC` or `BACKWARD IRC` between blanks, `*` — so `Storing full IRC
+  trajectory` and `IRC PATH SUMMARY` are not headings. A heading opens its direction as `Unknown`; the
+  next banner closes it: `THE IRC HAS CONVERGED` → `Converged`,
+  `MAXIMUM NUMBER OF ITERATIONS REACHED - STOPPING IRC RUN` → `MaxIterations`. A banner with no open
+  heading is not assigned; a direction whose heading never appears is `Absent`; a heading seen twice is
+  judged by its last occurrence. ORCA exits 0 under both banners, so rule #6 cannot tell them apart.
+- **The endpoint** (`read_endpoint(dir, direction, ts_elements, ts_xyz)`, pure core `endpoint_of`):
+  the **last frame** of `input_IRC_F_trj.xyz` / `input_IRC_B_trj.xyz`, through the shared `XyzFile`
+  tokenizer (64 MB cap), Å by the xyz format. The `_IRC_*.property.txt` files are not read: the DFT
+  runs do not write them. A missing file is `IrcEndError::Absent`.
+- **Post-conditions against the TS** (the IRC job's `final_geometry`, passed in), in order:
+  - **the whole file is read** (`Unread { line }`): only blank lines may follow the last frame the
+    tokenizer read. Without it a blank line between two frames ends the tokenizer there and an earlier
+    frame would be served as the end (one blank line after frame 0 of the HCOH F trajectory did that);
+  - **every coordinate is finite**, in every frame and in the TS (`NonFinite { frame, atom }`, `frame`
+    `None` for the TS), checked before the ratio: a `NaN` in the last frame would be served, and one in
+    the first frame would reach `mo::median`'s sort, which panics on it;
+  - every frame has the TS's atom count and element order (`AtomCount` / `Element`); the **first** frame's median
+  interatomic-distance ratio to the TS (pairs whose TS distance is > 0.9 Å, through the `mo` reader's
+  own `median_distance_ratio`) lies in **[0.92, 1.08]** (`within_same_unit_band`), else
+  `IrcEndError::UnitCheck { ratio }`, whose message names ≈1.889 / ≈0.529 as the Bohr↔Å signature. No
+  Δ threshold: the first DFT step lies 0.29–0.45 Å from the TS. The last frame cannot be the witness
+  (the HCOH B end sits at 1.50 of the TS); first and last share one file and one unit;
+  - **the end is not the TS** (ADR-029 E10, `EndIsTs { max_delta }`): a last frame whose interatomic
+    distances are all within `END_IS_TS_ANG` = 1e-3 Å of the TS's (max |Δd| over every pair) is
+    refused. ORCA's `_trj` does not hold the TS, so this closes a "TS served as an endpoint" path only;
+    the six real ends lie 0.455–1.33 Å (max |Δd|) from their TS.
+
+Tests (`parse/irc/tests.rs`, fixtures `tests/fixtures/irc/`): the five real outputs give their
+measured verdicts, and the edges (`Unknown`, `Absent`/`Absent`, a stray banner, a repeated heading)
+are honest; the endpoint is the last frame and equals `_IRC_F.xyz` / `_IRC_B.xyz` to ≤ 5e-7 Å; every
+real first frame passes (0.9965–1.0053 xTB, 0.9986–1.0022 DFT); the real files scaled ×1.889 and ×0.529
+are refused with the ratio; the permuted probe against the other atom order and a short TS are
+refused; a missing `_B_trj` is `Absent`; a trajectory cut by a blank line after frame 0, or with a text
+line after its last frame, is `Unread` (trailing blank lines pass); `NaN` / `inf` in the first, a middle
+or the last frame, and `NaN` in the TS, are `NonFinite`; a one-frame trajectory equal to the TS, and one
+5e-4 Å off, are `EndIsTs` (5e-3 Å off passes). Controls: `ctl:heading`, `ctl:last`, `ctl:first`,
+`ctl:whole_file`, `ctl:finite`, `ctl:end_is_ts` (named in the tests).
+
 ## Seventh reader — `output.out` Mayer bond orders (Mayer-in-results)
 `parse/mayer.rs` is the first reader whose source is the **unbounded `output.out` log**, not a
 bounded structured artifact — so it **streams** (domain rule #5): read line-by-line, only ONE
@@ -421,6 +478,9 @@ honest fallback.
 - `parse/solvator.rs` — a SOLVATOR job's solvated cluster for display (`input.solvator.xyz` Å, else
   the last property `$Geometry` Bohr → Å; solute-prefix element, Bohr↔Å ratio / scale and solvent
   covalent-ratio post-conditions).
+- `parse/irc.rs` — IRC: the per-direction verdict scan (fed by the streamed `output.out` pass) and the
+  endpoint reader (last frame of `_IRC_F|B_trj.xyz`; the whole file read, finite coordinates, atom
+  order, the first-frame ratio witness and the end-is-not-the-TS check against the TS).
 - `parse/mayer.rs` — `output.out` Mayer bond orders (the computed, authoritative order of the final
   structure; **streamed**, last block wins, bounds-checked; absent-is-normal).
 - `orca_json.rs` (top level) — the `orca_2json` **spawn** (ADR-009), lazy-cached in the job dir.

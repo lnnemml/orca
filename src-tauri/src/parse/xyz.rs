@@ -56,6 +56,9 @@ struct RawFrame {
 #[derive(Clone, Debug)]
 pub struct XyzFile {
     frames: Vec<RawFrame>,
+    /// The 1-based number of the first non-blank line the tokenizer did not read, `None` when only
+    /// blank lines follow the last frame ([`Self::first_unread_line`]).
+    first_unread_line: Option<usize>,
 }
 
 impl XyzFile {
@@ -80,7 +83,8 @@ impl XyzFile {
 
     /// Tokenize the multi-frame grammar: `natom` / comment / `natom` rows, repeated.
     /// A malformed count line ends parsing gracefully (whatever frames were read
-    /// stand); zero frames is caught by [`Self::verify`].
+    /// stand); zero frames is caught by [`Self::verify`]. Where it ended is kept: a
+    /// reader that must have the whole file asks [`Self::first_unread_line`].
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         let lines: Vec<&str> = text.lines().collect();
         let mut frames = Vec::new();
@@ -119,7 +123,18 @@ impl XyzFile {
             frames.push(RawFrame { comment, atoms });
             i = comment_idx + 1 + natom;
         }
-        Ok(XyzFile { frames })
+        let first_unread_line =
+            lines.get(i..).and_then(|rest| rest.iter().position(|l| !l.trim().is_empty())).map(|p| i + p + 1);
+        Ok(XyzFile { frames, first_unread_line })
+    }
+
+    /// The 1-based number of the first non-blank line after the last frame read, or `None` when the
+    /// whole text was read (only blank lines may follow the last frame). [`Self::parse`] stops at the
+    /// first line that is not a count line, so a blank line inserted between two frames ends it
+    /// there and the frames after it are silently not read; a reader whose answer depends on the
+    /// LAST frame (`irc::endpoint_of`) refuses such a file through this.
+    pub fn first_unread_line(&self) -> Option<usize> {
+        self.first_unread_line
     }
 
     /// Cartesian distance (Å) between two 0-based atoms of a single frame — a

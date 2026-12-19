@@ -316,7 +316,7 @@ pub fn open_proposals_conn(conn: &Connection) -> Result<u32, AppError> {
 pub struct StepAInput<'a> {
     pub header: &'a ParsedHeader,
     /// `Err` holds why the reference did not resolve (R4).
-    pub source: &'a Result<ResolvedSource, String>,
+    pub source: &'a Result<ResolvedSource, super::resolve::ResolveError>,
     pub target: &'a Target,
     /// The memory verdict on the assembled input (decision 4), computed before step A.
     pub memory: MemoryVerdict,

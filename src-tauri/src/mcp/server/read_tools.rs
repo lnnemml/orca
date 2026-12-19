@@ -16,9 +16,9 @@
 //! - `memory_estimate` takes no lock here: its core locks `DbState` itself (twice, briefly);
 //! - `read_output` locks only to read the job's `output.out` path ([`output_path`]); the guard is
 //!   dropped before the file is read ([`read_output_at`]);
-//! - `get_geometry`, `measure` and `compare_geometry` on a `scan:`, `neb:` or `goat:` source hold the
-//!   lock across the resolver's bounded, size-capped file reads of that job's directory, as the app's
-//!   own commands that read them do. That is allowed: only an `.await` under the lock is forbidden;
+//! - `get_geometry`, `measure` and `compare_geometry` on a `scan:`, `neb:`, `goat:` or `irc:F|B`
+//!   source hold the lock across the resolver's bounded, size-capped file reads of that job's
+//!   directory, as the app's own commands that read them do. That is allowed: only an `.await` under the lock is forbidden;
 //! - `get_mode` reads the jobs' stored results under the lock and each job's `input.hess` masses after
 //!   it is released; `get_goat_ensemble` reads the job row under the lock and the ensemble and the
 //!   streamed `output.out` after it; `get_profile` reads every member's row in one statement under one

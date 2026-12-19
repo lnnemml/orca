@@ -100,6 +100,15 @@ pub fn is_irc(input_content: &str) -> bool {
     bang_lines_have_token(&without_comments(input_content), "IRC") || has_percent_block(input_content, "irc")
 }
 
+/// The 0-based index of the first line of a second job — a line whose text starts with `$`
+/// (`$new_job`), after leading blanks — or `None` for a one-job input. A `$` after a `#` is in a
+/// comment and does not count: such a line starts with `#`. The one rule of `get_job`'s header view
+/// (`mcp/tools/header_view.rs`, which shows nothing from that line on) and of the IRC sources (ADR-029
+/// E8, `mcp/resolve.rs`, which refuse a multi-step IRC job).
+pub fn second_job_line(input_content: &str) -> Option<usize> {
+    input_content.split('\n').position(|l| l.trim_start().starts_with('$'))
+}
+
 /// A molecular-dynamics run: `MD` on a `!` line, or a `%md` block, outside a comment.
 pub fn is_md(input_content: &str) -> bool {
     bang_lines_have_token(&without_comments(input_content), "MD") || has_percent_block(input_content, "md")

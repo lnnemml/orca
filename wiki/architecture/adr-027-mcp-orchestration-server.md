@@ -253,7 +253,9 @@ path refuses where the human path warns):
 - **R3** — `%pal`, `%maxcore` or a `! PAL<n>` token. Compute shape belongs to the app (ADR-025;
   ADR-024 o26). ADR-025 records as unmeasured which of `! PALn` and `%pal` ORCA honours.
 - **R4** — the source does not resolve, is not terminal-successful, or is an optimization with
-  `converged == Some(false)` (`results.rs:252`).
+  `converged == Some(false)` (`results.rs:252`). The IRC reasons (`IrcEndNotConverged`, `IrcEndAbsent`,
+  `IrcNeedsFrame`, `IrcUnitCheck`, `IrcVerdictMissing`, `NotAnIrcJob`) are
+  [ADR-029](adr-029-geometry-by-operations.md) §2 (landed with G1).
 - **R5** — the source's charge and multiplicity are parity-impossible.
 - **R6** — a constraint atom index is out of range for the source. This mirrors
   `NewJobScreen.tsx:1394–1400`, where a draft "would be an un-runnable landmine". W3-D widens it to every atom
@@ -318,6 +320,8 @@ tool's shape.
   refused);
 - `job:<id>/neb:<k|ts>` — a NEB image or the TS (`read_neb_geometries`);
 - `job:<id>/goat:<k>` — GOAT ensemble member k (`read_job_ensemble`);
+- `job:<id>/irc:F|B|TS` — an IRC end or the IRC job's TS; a bare `job:<IRC id>` is refused
+  ([ADR-029](adr-029-geometry-by-operations.md) §2, landed with G1);
 - `molecule:<id>` — always P1;
 - `smiles:<s>` — the sidecar's `/smiles-to-3d`, which Rust calls with `ureq` (always P1).
 

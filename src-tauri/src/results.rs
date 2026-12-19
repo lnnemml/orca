@@ -22,10 +22,11 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-use crate::convergence::{verdict_scan_of_file, ConvergenceEvent, ConvergenceParser, OptVerdict, VerdictScan};
+use crate::convergence::{output_scan_of_file, ConvergenceEvent, ConvergenceParser, OptVerdict, OutputScan};
 use crate::error::AppError;
 use crate::parse::elements::symbol_of;
 use crate::parse::hess::HessFile;
+use crate::parse::irc::IrcSummary;
 use crate::parse::property::{PopulationScheme, PropertyFile, Verified};
 use crate::parse::relaxscan::{parse_scan_spec, RelaxScan};
 use crate::parse::xyz::XyzFile;
@@ -47,7 +48,10 @@ use orcastudio_core::ids::{AtomId, IndexMap, OrcaIndex};
 ///   + `earlier_not_converged` (an earlier optimization in the same output did not converge) and
 ///   the NEB `barrier_forward_from_min_eh` / `barrier_reverse_from_min_eh`, all `#[serde(default)]`
 ///   (rows from v6 and earlier read back `None`).
-pub const PARSER_VERSION: u32 = 7;
+/// - v8: + `irc` — an IRC job's per-direction convergence verdict ([`IrcSummary`], ADR-029 §2),
+///   read in the same streamed pass over `output.out`; `#[serde(default)]` (rows from v7 and earlier
+///   read back `None`, which the IRC source refuses as `IrcVerdictMissing`).
+pub const PARSER_VERSION: u32 = 8;
 
 /// The prefix of the `jobs.error_message` a results-parse failure records — written by the
 /// poller's post-completion parse (`local_backend::parse_results_after_completion`) and by a
@@ -285,6 +289,14 @@ pub struct ParsedResults {
     /// stored before parser v7 (`#[serde(default)]`), never a fabricated `false`.
     #[serde(default)]
     pub earlier_not_converged: Option<bool>,
+    /// An IRC job's per-direction verdict (ADR-029 §2): how the `FORWARD IRC` and `BACKWARD IRC`
+    /// directions ended, from their headings and banners in the streamed `output.out`. For a v8 parse
+    /// of an IRC job (`is_irc`) it is always `Some` — a run with no heading at all is `Absent` /
+    /// `Absent`; `None` for a job that is not an IRC, for an IRC job whose `output.out` could not be
+    /// read at parse, and for a row stored before parser v8 (`#[serde(default)]`). Never a guessed
+    /// verdict: an IRC end is a geometry source only through it (`mcp::resolve`).
+    #[serde(default)]
+    pub irc: Option<IrcSummary>,
     /// Blocks ORCA emitted that this reader has no accessor for (rule #10).
     pub unknown_blocks: Vec<String>,
     /// Human-readable warnings for AUXILIARY properties that failed to parse but did NOT
@@ -428,6 +440,7 @@ impl ParsedResults {
             // Likewise the caller sets the convergence verdict from the output tail.
             converged: None,
             earlier_not_converged: None,
+            irc: None,
             unknown_blocks: v.unknown_block_names(),
             // Seeded with any dipole warning (an auxiliary reader that failed non-fatally
             // here); the caller (`parse_and_store`) then `append`s orbital warnings and
@@ -480,6 +493,7 @@ impl ParsedResults {
             mayer_bond_orders: None, // a scan is multi-structure — no single final table
             converged: None,         // a scan has no single-optimization verdict (NotApplicable)
             earlier_not_converged: None,
+            irc: None,
             unknown_blocks: Vec::new(),
             parse_warnings: Vec::new(),
         })
@@ -511,6 +525,7 @@ impl ParsedResults {
             mayer_bond_orders: None,
             converged: None,
             earlier_not_converged: None,
+            irc: None,
             unknown_blocks: Vec::new(),
             parse_warnings: Vec::new(),
         }
@@ -540,6 +555,7 @@ impl ParsedResults {
             mayer_bond_orders: None, // a NEB-TS run has no single final Mayer table
             converged: None,         // NEB has its own convergence; no single-opt verdict here
             earlier_not_converged: None,
+            irc: None,
             unknown_blocks: Vec::new(),
             parse_warnings: Vec::new(),
         })
@@ -760,9 +776,10 @@ pub fn parse_and_store(
     // the last one did (`earlier_not_converged`, stored beside the verdict). An unreadable output
     // gives neither: the verdict is NotApplicable and the warning `None` (not checked), never a
     // fabricated "checked, none".
-    let scanned: Option<VerdictScan> = verdict_scan_of_file(&dir.join("output.out")).ok();
-    let verdict = scanned.map_or(OptVerdict::NotApplicable, |s| s.verdict);
-    let earlier_not_converged = scanned.map(|s| s.earlier_not_converged);
+    // The same pass reads an IRC job's per-direction verdict (ADR-029 §2), stored below.
+    let scanned: Option<OutputScan> = output_scan_of_file(&dir.join("output.out")).ok();
+    let verdict = scanned.map_or(OptVerdict::NotApplicable, |s| s.verdicts.verdict);
+    let earlier_not_converged = scanned.map(|s| s.verdicts.earlier_not_converged);
     let not_converged = verdict == OptVerdict::NotConverged;
 
     // `.hess` is optional: SP/GOAT have none (a normal state). When present, verify
@@ -886,6 +903,11 @@ pub fn parse_and_store(
     // Some(true) converged, Some(false) reached max cycles, None no optimization (SP/scan/GOAT).
     results.converged = verdict.as_flag();
     results.earlier_not_converged = earlier_not_converged;
+    // An IRC job's verdict: `Some` whenever the output was read (a run with no heading is Absent /
+    // Absent); `None` only when it could not be — never a fabricated verdict.
+    if crate::commands::si_export::classify::is_irc(input_content) {
+        results.irc = scanned.map(|s| s.irc);
+    }
 
     // Drain the orbital-pipeline warnings collected above into the SAME visible sink the
     // Mayer site uses (`results.parse_warnings`). The orbitals are computed before `results`

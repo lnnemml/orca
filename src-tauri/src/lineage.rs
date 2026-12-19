@@ -12,9 +12,10 @@
 //! [`stamp_for`] — and MCP `create_job`'s step A ([`mcp_source_stamp`]).
 //!
 //! **The grammar (§2).** A lineage ref is MCP's [`SourceRef`] (`job:`, `/scan:`, `/neb:`, `/goat:`,
-//! `molecule:`, `smiles:`) or the lineage-only `job:<id>/mode:<k>:<±δ>` (F1). MCP's parser is not
-//! touched and refuses `mode:`, so `create_job` cannot take one without a change visible in the
-//! types. [`LineageRef`]'s `Display` is the **one** canonical formatter; [`LineageRef::parse_canonical`]
+//! `/irc:F|B|TS` (ADR-029 §1), `molecule:`, `smiles:`) or the lineage-only
+//! `job:<id>/mode:<k>:<±δ>` (F1). MCP's parser is not touched and refuses `mode:`, so `create_job`
+//! cannot take one without a change visible in the types. [`LineageRef`]'s `Display` is the **one**
+//! canonical formatter; [`LineageRef::parse_canonical`]
 //! accepts a text only if formatting what it parsed gives the same text back (`scan:007` and an
 //! unsigned δ are refused). A writer asserts the round-trip on the ref it records (rule #9 on our own
 //! format); a failure is a bug, an internal error that refuses the create.
@@ -41,12 +42,12 @@ use rusqlite::Connection;
 use crate::error::AppError;
 use crate::mcp::assemble::{check_same_atoms, read_coordinate_block, AtomsMismatch};
 use crate::mcp::classify::{normalise_element, SourceAtom};
-use crate::mcp::resolve::{ident, index, resolve_db_conn, SourceRef};
+use crate::mcp::resolve::{ident, index, job_ts_geometry, resolve_db_conn, ResolveError, SourceRef};
 
 /// A job's geometry source as lineage records it (ADR-031 §2).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LineageRef {
-    /// Every form MCP's grammar has: `job:`, `/scan:`, `/neb:`, `/goat:`, `molecule:`, `smiles:`.
+    /// Every form MCP's grammar has: `job:`, `/scan:`, `/neb:`, `/goat:`, `/irc:`, `molecule:`, `smiles:`.
     Mcp(SourceRef),
     /// `job:<id>/mode:<k>:<±δ>` — the TS job's final geometry displaced along `.hess` column `k`
     /// (trans/rot zero modes included, `get_mode`'s `mode_index`) so that the busiest atom moves
@@ -66,6 +67,7 @@ impl fmt::Display for LineageRef {
                 SourceRef::Neb { id, frame: crate::mcp::resolve::NebFrame::Image(k) } => write!(f, "job:{id}/neb:{k}"),
                 SourceRef::Neb { id, frame: crate::mcp::resolve::NebFrame::Ts } => write!(f, "job:{id}/neb:ts"),
                 SourceRef::Goat { id, k } => write!(f, "job:{id}/goat:{k}"),
+                SourceRef::Irc { id, end } => write!(f, "job:{id}/irc:{}", end.text()),
                 SourceRef::Molecule { id } => write!(f, "molecule:{id}"),
                 SourceRef::Smiles { smiles } => write!(f, "smiles:{smiles}"),
             },
@@ -114,9 +116,11 @@ impl LineageRef {
         match self {
             LineageRef::Mode { id, .. } => Some(id),
             LineageRef::Mcp(r) => match r {
-                SourceRef::Job { id } | SourceRef::Scan { id, .. } | SourceRef::Neb { id, .. } | SourceRef::Goat { id, .. } => {
-                    Some(id)
-                }
+                SourceRef::Job { id }
+                | SourceRef::Scan { id, .. }
+                | SourceRef::Neb { id, .. }
+                | SourceRef::Goat { id, .. }
+                | SourceRef::Irc { id, .. } => Some(id),
                 SourceRef::Molecule { .. } | SourceRef::Smiles { .. } => None,
             },
         }
@@ -333,13 +337,23 @@ fn resolve_claimed(conn: &Connection, claimed: &LineageRef, label: &str) -> Resu
     }
 }
 
-/// A DB-backed ref through MCP's resolver, on the held connection. An empty atom list is a source
-/// job that did not end in success (`resolve_db_conn` reads no geometry from one).
+/// A DB-backed ref through MCP's resolver, on the held connection.
 fn resolve_stored(conn: &Connection, r: &SourceRef, label: &str) -> Result<Vec<SourceAtom>, String> {
-    let src = resolve_db_conn(conn, r, label).map_err(|e| format!("the source `{label}` does not resolve: {e}"))?;
+    let id = LineageRef::Mcp(r.clone()).source_job_id().map(str::to_string).unwrap_or_default();
+    atoms_of_resolved(conn, resolve_db_conn(conn, r, label), &id, label)
+}
+
+/// The atoms of a resolver answer, or the Unrecorded note. An empty atom list is a source job that
+/// did not end in success (`resolve_db_conn` reads no geometry from one).
+fn atoms_of_resolved(
+    conn: &Connection,
+    resolved: Result<crate::mcp::classify::ResolvedSource, ResolveError>,
+    id: &str,
+    label: &str,
+) -> Result<Vec<SourceAtom>, String> {
+    let src = resolved.map_err(|e| format!("the source `{label}` does not resolve: {e}"))?;
     if src.atoms.is_empty() {
-        let id = LineageRef::Mcp(r.clone()).source_job_id().map(str::to_string).unwrap_or_default();
-        let status = crate::commands::jobs::get_job_conn(conn, &id)
+        let status = crate::commands::jobs::get_job_conn(conn, id)
             .map(|j| j.status.as_str().to_string())
             .unwrap_or_else(|e| format!("unreadable: {e}"));
         return Err(format!("source job `{id}` did not end in success (`{status}`)"));
@@ -347,13 +361,15 @@ fn resolve_stored(conn: &Connection, r: &SourceRef, label: &str) -> Result<Vec<S
     Ok(src.atoms)
 }
 
-/// `job:<id>/mode:<k>:<δ>` (F1), recomputed here: the TS job's `final_geometry` (through the
-/// resolver: its terminal-success gate and element check) plus `(δ / vmax) · v`, where `v` is `.hess`
-/// column `k` from `mode_column` (its post-conditions: n = 3N, n² entries, frequency ≠ 0, Σv² = 1)
-/// and `vmax` its largest atomic tri-vector norm (`maxAtomicNorm`).
+/// `job:<id>/mode:<k>:<δ>` (F1), recomputed here: the TS job's `final_geometry` plus
+/// `(δ / vmax) · v`, where `v` is `.hess` column `k` from `mode_column` (its post-conditions: n = 3N,
+/// n² entries, frequency ≠ 0, Σv² = 1) and `vmax` its largest atomic tri-vector norm
+/// (`maxAtomicNorm`). The base comes from `resolve::job_ts_geometry` — the resolver's terminal-success
+/// gate and element check, **without** the bare-`job:` refusal of an IRC job (ADR-029 E6): the
+/// `.hess` modes belong to the job's TS, so a Connectivity child of an `OptTS Freq IRC` job resolves.
 fn mode_displaced(conn: &Connection, id: &str, k: usize, delta_ang: f64, label: &str) -> Result<Vec<SourceAtom>, String> {
     use crate::mcp::tools::mode::{mode_column, outside_hess_frame};
-    let base = resolve_stored(conn, &SourceRef::Job { id: id.to_string() }, label)?;
+    let base = atoms_of_resolved(conn, job_ts_geometry(conn, id, label), id, label)?;
     let results = crate::results::read_job_results(conn, id)
         .map_err(|e| format!("the source `{label}`: job `{id}`'s results do not read: {e}"))?
         .ok_or_else(|| format!("the source `{label}`: job `{id}` has no parsed results"))?;

@@ -15,8 +15,10 @@ use super::allowlist::{
 };
 use super::charge_mult::{ChargeMult, ChargeMultError};
 use super::header::{BlockItem, ParsedHeader, TokenKind, Violation};
+use super::resolve::{IrcFrame, ResolveError};
 use super::signature::{has_keyword, is_pal_token, method_signature, MethodSignature};
 use crate::parse::elements::z_of;
+use crate::parse::irc::{IrcDirection, IrcEndVerdict};
 
 /// R8's cap: open MCP proposals beyond which `create_job` is refused.
 pub const MAX_OPEN_PROPOSALS: u32 = 50;
@@ -42,12 +44,34 @@ pub enum SourceKind {
     GoatMember,
     Molecule,
     Smiles,
+    /// `job:<id>/irc:F` or `/irc:B`: the last frame of that direction's IRC trajectory (ADR-029 §2).
+    IrcEnd,
+    /// `job:<id>/irc:TS`: the IRC job's `final_geometry`, its TS (ADR-029 §2, E3).
+    IrcTs,
 }
 
 impl SourceKind {
     /// True for a geometry taken from a job's results (the job's terminal state matters).
     pub fn is_job_derived(self) -> bool {
-        matches!(self, SourceKind::Job | SourceKind::ScanFrame | SourceKind::NebImage | SourceKind::GoatMember)
+        matches!(
+            self,
+            SourceKind::Job
+                | SourceKind::ScanFrame
+                | SourceKind::NebImage
+                | SourceKind::GoatMember
+                | SourceKind::IrcEnd
+                | SourceKind::IrcTs
+        )
+    }
+
+    /// True for the kinds that ARE the job's own final geometry — `job:<id>` and `job:<id>/irc:TS`
+    /// (ADR-029 §1) — and so carry the job's `converged` and `opt_signature`: the resolver sets the
+    /// two only for these, and P3 credits a converged optimization only to these. Every frame kind
+    /// (a scan point, a NEB image, a GOAT member, an IRC end) is `false`: none is the stationary point
+    /// of the job's optimization, so a Freq from one stays P3 PROPOSED and is never waved through by
+    /// the parent job's signature.
+    pub fn takes_job_verdict(self) -> bool {
+        matches!(self, SourceKind::Job | SourceKind::IrcTs)
     }
 }
 
@@ -75,6 +99,17 @@ pub struct ResolvedSource {
     pub converged: Option<bool>,
     /// The method signature of the source job, when it was an optimization.
     pub opt_signature: Option<MethodSignature>,
+    /// For an IRC end (`irc:F` / `irc:B`): which direction and how ORCA ended it (the stored
+    /// `ParsedResults.irc`). The classifier checks it against the header (R4
+    /// `IrcEndNotConverged`), which only it has. `None` for every other kind.
+    pub irc_end: Option<IrcEndStatus>,
+}
+
+/// An IRC end's direction and its stored verdict (ADR-029 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct IrcEndStatus {
+    pub end: IrcDirection,
+    pub verdict: IrcEndVerdict,
 }
 
 /// Where the job is to run.
@@ -120,8 +155,8 @@ pub struct GrantSnapshot {
 #[derive(Debug, Clone)]
 pub struct ClassifyInput<'a> {
     pub header: &'a ParsedHeader,
-    /// `Err` holds why the reference did not resolve.
-    pub source: &'a Result<ResolvedSource, String>,
+    /// `Err` holds why the reference did not resolve: a named R4 problem, or any other reason.
+    pub source: &'a Result<ResolvedSource, ResolveError>,
     pub target: &'a Target,
     pub memory: MemoryVerdict,
     /// `None` when no grant exists at all.
@@ -129,7 +164,8 @@ pub struct ClassifyInput<'a> {
     pub open_proposals: u32,
 }
 
-/// Why the source cannot be chained from (R4).
+/// Why the source cannot be chained from (R4). Every variant holds only `Eq` data (a ratio is held
+/// as its text, `{:.4}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum SourceProblem {
     Unresolved(String),
@@ -138,6 +174,113 @@ pub enum SourceProblem {
     NotConverged,
     NoAtoms,
     ChargeMultUnreadable(ChargeMultError),
+    /// An IRC end ORCA stopped at its maximum iterations, or with no banner, as the source of a job
+    /// that is not Opt-family (ADR-029 §2). Raised by the classifier, which has the header.
+    IrcEndNotConverged { end: IrcDirection, verdict: IrcEndVerdict },
+    /// An IRC direction that did not run, or whose trajectory file is not in the job directory.
+    IrcEndAbsent { end: IrcDirection, why: IrcAbsence },
+    /// A bare `job:<id>` of an IRC job: it has three geometries, and one must be named (E3).
+    IrcNeedsFrame { id: String },
+    /// The trajectory's first frame against the TS: a median distance ratio outside [0.92, 1.08]
+    /// (the text, `{:.4}`), or `None` when no TS pair is longer than 0.9 Å.
+    IrcUnitCheck { end: IrcDirection, ratio: Option<String> },
+    /// An IRC job whose stored `irc` verdict is `None`; the text depends on the stored parser version.
+    IrcVerdictMissing { parser_version: u32 },
+    /// An `irc:` form on a job that is not an IRC run.
+    NotAnIrcJob { form: IrcFrame },
+    /// An IRC job whose input holds a second job (a `$new_job` line, at 1-based `line`): which step
+    /// the stored TS and trajectories belong to is unmeasured, so none is named (ADR-029 E8).
+    IrcMultiStep { line: usize },
+    /// The last trajectory frame is the TS: every interatomic distance within 1e-3 Å of the TS's (the
+    /// max |Δd|, as text `{:.2e}`) (ADR-029 E10).
+    IrcEndIsTs { end: IrcDirection, max_delta: String },
+}
+
+/// Why an IRC end is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum IrcAbsence {
+    /// The stored verdict is `Absent`: the output has no heading for the direction.
+    NotRun,
+    /// The direction's `_trj.xyz` is not in the job directory.
+    NoTrajectory,
+}
+
+impl SourceProblem {
+    /// The reason for a human (and the model): the text of `RefusedReason::Source(self)`, and of a
+    /// resolver error the read tools refuse with.
+    pub fn message(&self) -> String {
+        match self {
+            SourceProblem::Unresolved(why) => format!("the source does not resolve: {why}"),
+            SourceProblem::NotTerminalSuccess => "the source job did not finish successfully".into(),
+            SourceProblem::TerminalStateUnknown => "the source job's final state is unknown".into(),
+            SourceProblem::NotConverged => "the source optimization did not converge".into(),
+            SourceProblem::NoAtoms => "the source has no atoms".into(),
+            // A kind and a line, never the source's `* xyz` text: `ChargeMultError`'s `Display`
+            // quotes the line, and this message reaches the model and the audit log (M3a; the
+            // M2b verifier's F8).
+            SourceProblem::ChargeMultUnreadable(e) => {
+                format!("source charge/multiplicity unreadable: {}", e.kind_and_line())
+            }
+            SourceProblem::IrcEndNotConverged { end, verdict } => {
+                let why = match verdict {
+                    IrcEndVerdict::MaxIterations => "ORCA stopped it at its maximum number of iterations",
+                    IrcEndVerdict::Unknown => "its output has the direction's heading but no IRC verdict banner",
+                    // Not raised for these two; stated plainly if a caller builds one.
+                    IrcEndVerdict::Converged => "its verdict is converged",
+                    IrcEndVerdict::Absent => "the direction did not run",
+                };
+                format!(
+                    "the IRC {} end is not converged ({why}), so it is not a minimum; it is a source only for an \
+                     Opt-family job (Opt, OptTS, TightOpt, VeryTightOpt, LooseOpt), which finishes the descent",
+                    end.letter()
+                )
+            }
+            SourceProblem::IrcEndAbsent { end, why } => match why {
+                IrcAbsence::NotRun => format!(
+                    "the IRC job ran no {} direction: its output has no `{}` heading",
+                    end.letter(),
+                    if *end == IrcDirection::F { "FORWARD IRC" } else { "BACKWARD IRC" }
+                ),
+                IrcAbsence::NoTrajectory => {
+                    format!("the IRC {} end has no trajectory: `{}` is not in the job directory", end.letter(), end.trj_file_name())
+                }
+            },
+            SourceProblem::IrcNeedsFrame { id } => format!(
+                "an IRC job has three geometries; name one: `job:{id}/irc:F`, `job:{id}/irc:B` or `job:{id}/irc:TS`"
+            ),
+            SourceProblem::IrcUnitCheck { end, ratio } => match ratio {
+                Some(r) => format!(
+                    "the IRC {} trajectory fails its unit check: the first frame's interatomic distances are {r}× the TS's, \
+                     outside [0.92, 1.08] (≈1.889 or ≈0.529 is the Bohr↔Å signature of a missed conversion)",
+                    end.letter()
+                ),
+                None => format!(
+                    "the IRC {} trajectory's unit cannot be checked: no interatomic distance of the TS is longer than 0.9 Å",
+                    end.letter()
+                ),
+            },
+            SourceProblem::IrcVerdictMissing { parser_version } => {
+                if *parser_version < 8 {
+                    format!("the IRC job has no stored IRC verdict (parser v{parser_version}): parsed before v8 — re-parse this job")
+                } else {
+                    "the IRC job has no stored IRC verdict: its output could not be read at parse".into()
+                }
+            }
+            SourceProblem::NotAnIrcJob { form } => format!(
+                "`irc:{}` names a geometry of an IRC run, but the job is not one (no `IRC` keyword and no `%irc` block)",
+                form.text()
+            ),
+            SourceProblem::IrcMultiStep { line } => format!(
+                "the IRC job's input holds a second job (a `$` line at line {line}): which step its TS and trajectories \
+                 belong to is not known, so none of its geometries is a source"
+            ),
+            SourceProblem::IrcEndIsTs { end, max_delta } => format!(
+                "the IRC {} end is the TS: the trajectory's last frame differs from the TS by at most {max_delta} Å in \
+                 every interatomic distance (within 1e-3 Å), so it is not an endpoint",
+                end.letter()
+            ),
+        }
+    }
 }
 
 /// A REFUSED reason, one variant per row.
@@ -207,19 +350,7 @@ impl RefusedReason {
             RefusedReason::ComputeShape { what } => {
                 format!("{what} sets the compute shape, which belongs to the app")
             }
-            RefusedReason::Source(p) => match p {
-                SourceProblem::Unresolved(why) => format!("the source does not resolve: {why}"),
-                SourceProblem::NotTerminalSuccess => "the source job did not finish successfully".into(),
-                SourceProblem::TerminalStateUnknown => "the source job's final state is unknown".into(),
-                SourceProblem::NotConverged => "the source optimization did not converge".into(),
-                SourceProblem::NoAtoms => "the source has no atoms".into(),
-                // A kind and a line, never the source's `* xyz` text: `ChargeMultError`'s `Display`
-                // quotes the line, and this message reaches the model and the audit log (M3a; the
-                // M2b verifier's F8).
-                SourceProblem::ChargeMultUnreadable(e) => {
-                    format!("source charge/multiplicity unreadable: {}", e.kind_and_line())
-                }
-            },
+            RefusedReason::Source(p) => p.message(),
             RefusedReason::UnknownElement { symbol } => format!("unknown element `{symbol}` in the source"),
             RefusedReason::ParityImpossible { electrons, multiplicity } => format!(
                 "multiplicity {multiplicity} is impossible for {electrons} electrons"
@@ -404,11 +535,11 @@ fn header_rows(header: &ParsedHeader, out: &mut Vec<RefusedReason>) {
 }
 
 /// R4, R5 and R6 from the source.
-fn source_rows(header: &ParsedHeader, source: &Result<ResolvedSource, String>, out: &mut Vec<RefusedReason>) {
+fn source_rows(header: &ParsedHeader, source: &Result<ResolvedSource, ResolveError>, out: &mut Vec<RefusedReason>) {
     let src = match source {
         Ok(s) => s,
-        Err(why) => {
-            out.push(RefusedReason::Source(SourceProblem::Unresolved(why.clone())));
+        Err(e) => {
+            out.push(RefusedReason::Source(e.problem()));
             return;
         }
     };
@@ -419,6 +550,21 @@ fn source_rows(header: &ParsedHeader, source: &Result<ResolvedSource, String>, o
     }
     if src.converged == Some(false) {
         out.push(RefusedReason::Source(SourceProblem::NotConverged));
+    }
+    // An IRC end (ADR-029 §2): a converged end is a source for any job; an end ORCA stopped at
+    // MaxIter, or left without a banner, only for an Opt-family job, which finishes the descent.
+    if let Some(e) = src.irc_end {
+        match e.verdict {
+            IrcEndVerdict::Converged => {}
+            IrcEndVerdict::Absent => {
+                out.push(RefusedReason::Source(SourceProblem::IrcEndAbsent { end: e.end, why: IrcAbsence::NotRun }));
+            }
+            IrcEndVerdict::MaxIterations | IrcEndVerdict::Unknown => {
+                if !has_keyword(header, &OPT_FAMILY) {
+                    out.push(RefusedReason::Source(SourceProblem::IrcEndNotConverged { end: e.end, verdict: e.verdict }));
+                }
+            }
+        }
     }
     if src.atoms.is_empty() {
         out.push(RefusedReason::Source(SourceProblem::NoAtoms));
@@ -658,7 +804,7 @@ pub fn classify_mcp_job(input: &ClassifyInput) -> Disposition {
     // R4 passed, so the source resolved; this `Err` arm is unreachable but fails closed.
     let src = match input.source {
         Ok(s) => s,
-        Err(why) => return Disposition::Refused(vec![RefusedReason::Source(SourceProblem::Unresolved(why.clone()))]),
+        Err(e) => return Disposition::Refused(vec![RefusedReason::Source(e.problem())]),
     };
 
     // --- PROPOSED: P1–P5 ---
@@ -673,7 +819,7 @@ pub fn classify_mcp_job(input: &ClassifyInput) -> Disposition {
     let sig = method_signature(header);
     let freq_type = has_keyword(header, &FREQ_TYPE) && !has_opt;
     let converged_opt_at_same_level =
-        src.kind == SourceKind::Job && src.converged == Some(true) && src.opt_signature.as_ref() == Some(&sig);
+        src.kind.takes_job_verdict() && src.converged == Some(true) && src.opt_signature.as_ref() == Some(&sig);
     if freq_type && !converged_opt_at_same_level {
         proposed.push(ProposedReason::FreqWithoutConvergedOpt);
     }

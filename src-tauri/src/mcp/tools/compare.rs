@@ -24,7 +24,7 @@ use super::geometry::{measure_atoms, Measured, GEOMETRY_MAX_ATOMS};
 use super::superpose::{superpose, SuperposeError, V3};
 use super::{echo, ToolError};
 use crate::error::AppError;
-use crate::mcp::classify::SourceAtom;
+use crate::mcp::classify::{IrcEndStatus, SourceAtom};
 use crate::parse::elements::{is_cation_element, perception_radius_angstrom};
 
 /// Bonded iff the distance is below this multiple of the radius sum (the sidecar's and the scene's).
@@ -223,6 +223,12 @@ pub fn compare_atoms(a: &[SourceAtom], b: &[SourceAtom], atoms: Option<&[usize]>
 pub struct CompareView {
     pub a: String,
     pub b: String,
+    /// For an IRC end as `a` / `b`: its direction and ORCA's verdict for it (ADR-029 §5). Absent for
+    /// every other source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a_irc_end: Option<IrcEndStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b_irc_end: Option<IrcEndStatus>,
     #[serde(flatten)]
     pub comparison: Comparison,
 }
@@ -240,5 +246,6 @@ pub fn compare_geometry(conn: &rusqlite::Connection, a: &str, b: &str, atoms: Op
     let (_, sa) = super::geometry::read_source(conn, a)?;
     let (_, sb) = super::geometry::read_source(conn, b)?;
     let comparison = compare_atoms(&sa.atoms, &sb.atoms, atoms)?;
-    super::within_cap(CompareView { a: a.to_string(), b: b.to_string(), comparison }, super::RESULT_CAP_BYTES)
+    let view = CompareView { a: a.to_string(), b: b.to_string(), a_irc_end: sa.irc_end, b_irc_end: sb.irc_end, comparison };
+    super::within_cap(view, super::RESULT_CAP_BYTES)
 }

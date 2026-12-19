@@ -1,6 +1,7 @@
 # ADR-029: Geometry by operations — Part I, derived sources
 
-**Status:** **Accepted** (Anton, 2026-12-18), revision 3. Anchors at `7b49718`. Units G1–G3 not started.
+**Status:** **Accepted** (Anton, 2026-12-18), revision 3. Anchors at `7b49718`. Unit G1 ✅: verified (CODE A+B, tree `8c1db80`); live and chemistry gates passed 2026-12-19. **G1b** (the `irc_end`
+ energy, gradient and frame count; the read-tool descriptions) comes next, before G2; G2–G3 not started.
 - **Forks.** D1–D12 were decided by Anton on 2026-12-18, each on the orchestrator's lean. After DESIGN round 1, Anton
   decided four more: E1–E4. After DESIGN round 2, two more: E5–E6.
 - **DESIGN round 1: FAIL** (2 HIGH, 8 MED, 7 LOW). Both HIGHs were confirmed on real files:
@@ -78,6 +79,18 @@ Anton, 2026-12-18, after DESIGN round 2, on the orchestrator's leans:
   remote collect brings it down. The `_IRC_*.property.txt` files are not used: the DFT runs do not have them.
 - **E6. `get_mode` and `mode:` on a job that also ran an IRC use its TS.** The `.hess` modes are the TS's. E3's
   refusal applies to geometry sources, where a frame must be named; it does not apply to a TS's modes.
+
+Anton, 2026-12-18, at the G1 Part B greenlight (from the G1 CODE review), each on the orchestrator's lean:
+- **E7. The TypeScript lineage grammar knows `irc:F|B|TS`** (`src/jobs/lineage-ref.ts`, shared fixture
+  `lineage_refs.json`), so a job card names the source instead of showing the raw ref.
+- **E8. `irc:*` on a multi-step input (`$new_job`) → R4.** ORCA's behaviour there is unmeasured, so `irc:TS` must not
+  name the last step's geometry as a TS.
+- **E9. The ends of an IRC job whose OptTS did not converge** (`converged = Some(false)`) → R4 `NotConverged`, as
+  `irc:TS` already is.
+  - *As built (G1 Part B):* the check sits in the resolver (`irc_end_geometry`), so the read tools refuse these
+    ends too. That is stricter, and fails closed.
+- **E10. An end equal to the TS is refused.** The last trajectory frame within 1e-3 Å (max \|Δd\|) of the TS → R4.
+  ORCA's `_trj` excludes the TS (measured), so this only closes a "TS served as an endpoint" path.
 
 ## Decision
 
@@ -162,7 +175,7 @@ lineage gains them with no second field (ADR-031 §10).
   - `ParsedResults` gains `irc: Option<IrcSummary { forward: IrcEndVerdict, backward: IrcEndVerdict }>`, where
     `IrcEndVerdict` is one of
     `Converged`, `MaxIterations`, `Absent` or `Unknown`.
-  - It is read in the existing single streaming pass over `output.out` (`convergence::verdict_scan_from_reader`,
+  - It is read in the existing single streaming pass over `output.out` (`convergence::output_scan_from_reader`,
     `convergence.rs:337`, run once in `parse_and_store`; rule #5).
   - Under the `FORWARD IRC` heading the direction ends with `THE IRC HAS CONVERGED` or
     `MAXIMUM NUMBER OF ITERATIONS REACHED - STOPPING IRC RUN`; the `BACKWARD IRC` heading works the same way (measured:
@@ -185,7 +198,8 @@ lineage gains them with no second field (ADR-031 §10).
   - A `Converged` end is a source for any job.
   - A `MaxIterations` or `Unknown` end is a source **only for an Opt-family job** (a header with an `OPT_FAMILY`
     token, `classify.rs:27`). That is what an endpoint is taken for, and the Opt finishes the descent.
-  - Any other job → R4 `IrcEndNotConverged`. `ResolvedSource` carries `irc_end: Option<IrcEndVerdict>`, and the classifier
+  - Any other job → R4 `IrcEndNotConverged`. `ResolvedSource` carries `irc_end: Option<IrcEndStatus { end, verdict }>` (the direction travels with the verdict,
+    so a refusal names F or B), and the classifier
     checks it against the header, which only it has.
   - An `Absent` end → R4 `IrcEndAbsent`.
 - **`irc:TS` (E3).** The IRC job's `final_geometry`, which is its TS. It is today's behaviour of `job:`, now named.
@@ -272,8 +286,11 @@ lineage gains them with no second field (ADR-031 §10).
   `resolve_db_conn` — `get_geometry`, `measure`, `compare_geometry` — gain them too, and report the IRC verdict
   alongside. `get_mode` keeps its own `job:<id>` parse (§2, E6).
 - **New read tool `solvent_shell` (G2).** Tools 23 → 24, read tools 17 → 18.
-- **Description sizes.** Each changed description stays under ADR-027's caps: 1,100 / 1,000 for the job reads, 800
-  for `create_job`, 700 otherwise. Each unit pins its new lengths, or names the cap it raises, in its log entry.
+- **Description sizes.** Each changed description stays under its cap, as the code pins them:
+  - `get_job` 1,200 and `list_jobs` 1,100 (`read_tools_tests.rs:266,276`);
+  - `create_job` **900**, raised from 800 for the `irc:` forms in G1 (806 measured);
+  - `move_jobs` 800;
+  - 700 for the others. Each unit pins its new lengths, or names the cap it raises, in its log entry.
 - **Row tables.**
   - New R4 reasons, carried by `ResolveError::Problem` (§1):
     - IRC: `IrcEndNotConverged`, `IrcEndAbsent`, `IrcNeedsFrame`, `IrcUnitCheck`, `IrcVerdictMissing`, `NotAnIrcJob`;
@@ -329,6 +346,14 @@ G1 and G2 are parsers with chemical consequences, so their implementer runs on *
 - **F/B direction.** Is there a sign rule? Two TSs disagree. It stays UNDETERMINED, and the labels stay neutral.
 - **Why DFT IRC runs write no `_IRC_*.property.txt`** while xTB runs do. Inferred: an xTB sub-job artifact. E5 does
   not depend on it. A charged or open-shell IRC is unmeasured.
+- **Multi-step inputs and a leftover `%irc` with `! Opt`.** ORCA's behaviour there is unmeasured. E8 refuses the
+  `$new_job` case. A plain `! Opt` input with a stray `%irc` block is still `is_irc`: its `irc:TS` would be the
+  Opt's geometry, and its ends are `Absent` (no trj), so they are refused.
+- **Whether ORCA runs the IRC after an OptTS that did not converge** is unmeasured. E9 refuses the ends either way.
+- **`mode:` / `get_mode` on a multi-step IRC job** are not refused by E8: `job_ts_geometry` does not check for a
+  second job. Which step's `.hess` that is remains unmeasured. A follow-up decides whether E8 extends to them.
+- **The `get_geometry` / `measure` descriptions** do not yet list the `irc:` forms; the tools accept them. This is a
+  follow-up, inside the 700-byte cap.
 - **Partial SOLVATOR placement** (NSOLV > 1): unseen. The split check refuses a broken cluster.
 - **The tag-versus-cluster check (§3) is vacuous on 12 of the 13 research jobs.** They have no
   `input.solvator.xyz`, so `read_cluster` reads the same property file. It bites only where both files exist, as on

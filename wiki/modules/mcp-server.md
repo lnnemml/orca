@@ -66,7 +66,8 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `group_tree.rs` | The group tree as the tools read it (pure): `GroupIndex::new(&[Group])` with `chain_at`/`chain` (the bounded walk root → group; `TreeError::DanglingParent`/`Cycle` "group hierarchy is corrupt", `Unknown`), `project_id(chain)`, `path_text(chain)` (joined by `PATH_SEPARATOR` `" › "`, cut to `GROUP_PATH_MAX_BYTES` 360), `child_count`; the path search `search_form` (NFKC + lower case), `query_tokens`, `matches_tokens`, `matches_path_query`. Tests (parity with `src/groups/destination.test.ts`) in `group_tree_tests.rs` |
 | `step_b.rs` | the real step B: `RealStepB<W: SubmitWorld>` (`StepB`), `local_step_b`, `remote_step_b` over `RemoteParts { db, in_flight, remote, memory, sink, data_dir, runner }`, the pure `closing_reason(exiting, gate_open)`; `APP_CLOSING`, `MCP_SWITCHING_OFF` |
 | `create_job_tests.rs`, `step_a_tests.rs`, `step_b_tests.rs`, `create_job_test_support.rs` | the pipeline's tests, step A's and the audit's, the real step B's (over a scratch `SubmitWorld` and the `ssh_backend` fake runners), and their shared world (a profile with known memory facts, a grant on it, a converged source job, `FakeStepB`, `RecordingEmit`) |
-| `resolve.rs` | `SourceRef::parse`, `resolve_source(&DbState, reference, &dyn SmilesTo3d)`, `resolve_db_conn`, `header_of_input`; the `SmilesTo3d` seam and `SmilesStructure` |
+| `resolve.rs` | `SourceRef::parse` (with `IrcFrame`), `resolve_source(&DbState, reference, &dyn SmilesTo3d)`, `resolve_db_conn`, `job_ts_geometry` (E6), `ResolveError`, `header_of_input`; the `SmilesTo3d` seam and `SmilesStructure` |
+| `irc_source_tests.rs` | the IRC sources (ADR-029 G1) on real parsed IRC jobs (`tests/fixtures/irc/`): the grammar, the stored verdict, each R4 reason (E8 multi-step, E9 non-converged OptTS, E10 end = TS included), the reader's refusals through the resolver, P3, the bare-IRC refusal through `create_job` and `get_geometry`, the E6 mode base, and the verdict in the read tools |
 | `sidecar_smiles.rs` | `SidecarSmiles: SmilesTo3d` (`from_status(&SidecarStatus)`), `check_reply`; `SMILES_CONNECT_TIMEOUT` (5 s), `SMILES_TIMEOUT` (30 s) |
 | `preflight.rs` | `mcp_maxcore(db, meminfo, data_dir, target) -> McpMaxcore` (= the shared `FittedMaxcore { mib, source, clamped }`), `memory_verdict_for -> MemoryVerdict`, the pure `verdict_of` |
 | `tools/mod.rs` | the read tools' shared core: `ToolError` (`Refused`, `Measure`, `TooLarge`, `App`; `from_app` reads `NotFound` as a refusal), `ToolError::refused` (message ≤ 600 bytes), `echo` (echoed input ≤ 200 bytes), `CLIENT_SPILL_CHARS` (50,000), `RESULT_CAP_BYTES` (40,000), `size_of_text` (UTF-8 bytes), `result_text`, `within_cap` (the size post-condition), `clip` (serialised bytes, escapes counted), `page_limit` |
@@ -116,12 +117,16 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 `ClassifyInput` is plain data that M1b assembles before step A:
 
 - `header: &ParsedHeader`;
-- `source: &Result<ResolvedSource, String>`. A `ResolvedSource` holds:
-  - `kind` (`Job`, `ScanFrame`, `NebImage`, `GoatMember`, `Molecule`, `Smiles`) and `label`;
+- `source: &Result<ResolvedSource, ResolveError>`. `ResolveError` is `Problem(SourceProblem)` — a
+  named R4 reason, reported as itself — or `Other(String)` (a parse, lock or read error), reported as
+  `SourceProblem::Unresolved`. A `ResolvedSource` holds:
+  - `kind` (`Job`, `ScanFrame`, `NebImage`, `GoatMember`, `IrcEnd`, `IrcTs`, `Molecule`, `Smiles`) and
+    `label`;
   - `atoms: Vec<SourceAtom>` (element and Å coordinates, rule #11);
   - `charge_mult: Result<ChargeMult, ChargeMultError>`;
   - `terminal_success: Option<bool>`, `converged: Option<bool>`;
   - `opt_signature: Option<MethodSignature>`;
+  - `irc_end: Option<IrcEndStatus { end: F | B, verdict }>` — set only for an `irc:F|B` source;
 - `target: &Target` (`Local` or `Server { profile_id }`);
 - `memory: MemoryVerdict` (`Fits`, `Warns`, `Unknown`);
 - `grant: Option<&GrantSnapshot>` (status, targets, levels, `charged_jobs`, `max_jobs`, `in_flight`,
@@ -139,7 +144,7 @@ every matching one is listed; only if none matches are the PROPOSED rows checked
 | R1 | `header.rs` `Violation::OutsideGrammar` → `RefusedReason::OutsideGrammar` | a line that is not `!`, a `%…end` block, a `#` comment or blank; text after a block's `end`; a block that never closes; a `%` block, `!` line or `$` line inside a block; an unterminated quote or brace, a `#` inside one, a control character or non-ASCII whitespace; **any line with two or more `#`**; **any non-ASCII character on a `!` line**; **a `%docker` list sub-block whose body is not exactly one non-empty `{…}` list, and a `GRIDCENTERATOMS` or `BIAS` written twice in one `%docker`; a `{…}` that is a direct item of a `%docker` block, not inside a list sub-block** (see the grammar section). The first line is quoted and the rest counted |
 | R2 | `Violation::Coordinates`, a `%coords` block anywhere, and `classify.rs` `header_rows` | any `*` line, inside a block or not; **a `%docker` top-level word whose leading `[A-Za-z0-9_]` run, ASCII case-folded, is `gridcenter`** (`GRIDCENTER 1.0, 2.0, 3.0`, `GRIDCENTER=1,2,3`, `GridCenter[0] 1.0`, `GRIDCENTER,1,2,3`, a bare `GRIDCENTER`), a Cartesian position the model would write, whatever follows. `GRIDCENTERATOMS` (run `gridcenteratoms`) is not matched, and `GUEST "file"` is not R2 (it stays P2). The excerpt is `%docker GRIDCENTER` |
 | R3 | `classify.rs` `header_rows` | a `%pal` or `%maxcore` opener anywhere, or a `!` token matching `^PAL\d*$` in any case |
-| R4 | `source_rows` | unresolved; `terminal_success == Some(false)`; a job-derived source with `terminal_success == None`; `converged == Some(false)`; no atoms; charge/multiplicity unreadable — that reason is `ChargeMultError::kind_and_line`, a kind and a line, never the source's `* xyz` text (it reaches the model and the audit log) |
+| R4 | `source_rows` | unresolved; `terminal_success == Some(false)`; a job-derived source with `terminal_success == None`; `converged == Some(false)`; no atoms; charge/multiplicity unreadable — that reason is `ChargeMultError::kind_and_line`, a kind and a line, never the source's `* xyz` text (it reaches the model and the audit log). **IRC (ADR-029 §2):** any named problem the resolver returns (`NotAnIrcJob`, `IrcMultiStep`, `IrcNeedsFrame`, `NotConverged` for an end of a non-converged OptTS, `IrcVerdictMissing`, `IrcEndAbsent`, `IrcUnitCheck`, `IrcEndIsTs` — see the resolver below); and, here, an `irc_end` whose verdict is `MaxIterations` or `Unknown` under a header with no `OPT_FAMILY` token → `IrcEndNotConverged`, an `Absent` one → `IrcEndAbsent` |
 | R5 | `source_rows` | an element unknown after case normalisation; or, with electrons = Σ Z − charge, multiplicity < 1, electrons < 0, odd (electrons + multiplicity − 1), or multiplicity − 1 > electrons. The arithmetic is checked: a charge or multiplicity that overflows the count is R5 (`ChargeMultOutOfRange`), never a wrapped number |
 | R6 | `source_rows` + `allowlist::constraint_entries` + `allowlist::docker_list_entries` | an **atom index list** that does not hold. `RefusedReason::AtomIndex { list, entry, bad, atom_count }` names the list (`constraint`, `%docker GRIDCENTERATOMS list`, `%docker BIAS list`); `AtomListForm { list, entry, why }` is the same row for a form no run recorded. n is the source's atom count (the main `* xyz` is the host in plain DOCKER and the solute in SOLVATOR mode). **Constraints:** an index token of any entry (B/A/D/C) that `parse_index` cannot read as a `u32`, or that lies outside `[0, n)`; no index token is ever dropped (`{C 99999999999999999999 C}` is R6). **`GRIDCENTERATOMS`:** every token an index or a range `a:b` with `a < b`, each end a `parse_index` index written `0` or without a leading zero, all in `[0, n)` (an index equal to n segfaults ORCA), no index twice after the ranges are expanded; a comma, sign, letter or third `:` is R6. **`BIAS`:** exactly `{ B i j }` or `{ B i j Rmin E }` with an upper-case `B`, `i` and `j` in an index form, **`j` in `[0, n)`** (ORCA accepts a `j` in `[n, n + n_guest)`: plain DOCKER silently, SOLVATOR placing no solvent with exit 0), `Rmin` and `E` matching `\d+(\.\d+)?`; `i` is checked for form only (the guest's atom count is unknown before the run; an `i` past it is a clean ORCA error, exit 25); the manual's third value `alpha` was never run and is refused. Record: `orca/docker.md` |
 | R7 | `has_scan` | a `%geom Scan` without an `OPT_FAMILY` token |
@@ -147,7 +152,7 @@ every matching one is listed; only if none matches are the PROPOSED rows checked
 | R9 | `header_rows` | a `!` token in `NEB_FAMILY` (`NEB`, `NEB-TS`, `NEB-CI`), any case |
 | P1 | `classify_mcp_job` | a `Molecule` or `Smiles` source; the reason carries the charge, the multiplicity and where they came from (a SMILES always gives multiplicity 1) |
 | P2 | `allowlist.rs` | see the allowlist below |
-| P3 | `classify_mcp_job` | a `FREQ_TYPE` token with no `OPT_FAMILY` token, unless the source is a `Job` with `converged == Some(true)` and `opt_signature` equal to this job's signature |
+| P3 | `classify_mcp_job` | a `FREQ_TYPE` token with no `OPT_FAMILY` token, unless the source's kind `takes_job_verdict()` (`Job` or `IrcTs`: the job's own final geometry) with `converged == Some(true)` and `opt_signature` equal to this job's signature. An IRC end, a scan frame, a NEB image or a GOAT member never does |
 | P4 | `classify_mcp_job` | `memory != Fits`. The `Unknown` message reads for either target: a server's facts come from its connection test, this machine's from `/proc/meminfo` and the data directory |
 | P5 | `grant_rows` | an empty method signature ("no method level stated", e.g. `! Opt Freq`, whatever the grant holds); no grant; expired; revoked; target not granted; signature not a granted level; `charged_jobs >= max_jobs`; `in_flight >= max_in_flight` |
 
@@ -1105,8 +1110,10 @@ back for it meanwhile. Tests in `commands::jobs::tests` (`delete_job_conn_refuse
 ## The source resolver (`resolve.rs`)
 
 `resolve_source(db, reference, sidecar)` parses the reference (`SourceRef::parse`) and resolves it. It
-locks the database only for a DB-backed reference, never for a SMILES. `Err` carries why the
-reference did not resolve, and the classifier turns it into R4.
+locks the database only for a DB-backed reference, never for a SMILES. `Err` is a `ResolveError`:
+`Problem(SourceProblem)` for a named R4 reason, `Other(String)` for anything else (a parse or lock
+error, a reader's error); the classifier turns it into R4. `ResolveError`'s `Display` renders a
+`Problem` through `RefusedReason::message`, so the read tools and `stamp_for` show the same text.
 
 | reference | geometry | charge / multiplicity |
 |---|---|---|
@@ -1115,6 +1122,8 @@ reference did not resolve, and the classifier turns it into R4.
 | `job:<id>/neb:<k>` | MEP image k (`read_neb_geometries`) | the same |
 | `job:<id>/neb:ts` | the converged TS (`results.neb.ts_geometry`) | the same |
 | `job:<id>/goat:<k>` | ensemble member k (`commands::jobs::read_ensemble_text`, shared with `read_job_ensemble`) | the same |
+| `job:<id>/irc:F`, `job:<id>/irc:B` | the last frame of `input_IRC_F_trj.xyz` / `input_IRC_B_trj.xyz` (`parse::irc::read_endpoint`), kind `IrcEnd` | the same |
+| `job:<id>/irc:TS` | the IRC job's `results.final_geometry` — its TS (the input TS of `! IRC`, the optimized TS of `! OptTS IRC`), kind `IrcTs` | the same |
 | `molecule:<id>` | the molecule's xyz | its `charge` and `multiplicity` columns |
 | `smiles:<s>` | the `SmilesTo3d` seam (the sidecar's `/smiles-to-3d`) | the sidecar's |
 
@@ -1125,6 +1134,53 @@ with no space; it may contain `/`. The grammar has no `mode:` kind: ADR-031's li
 `job:<id>/mode:<k>:<±δ>` is refused by `SourceRef::parse` (pinned by a test), so `create_job` cannot take
 one without a change visible in the types. `index` and `ident` (the `k` and id rules) are `pub(crate)`:
 `lineage::LineageRef::parse_canonical` reads the same rules.
+
+**IRC sources (ADR-029 Part I §2, E3/E5–E10).** An IRC job (`is_irc`: an `IRC` token on a `!` line, or a
+`%irc` block, outside a comment) has three geometries, and a source names one.
+- **Canonical text only:** `irc:F`, `irc:B`, `irc:TS` exactly; `irc:f`, `irc:ts`, `irc:`, `irc:FB` … are
+  refused at parse with the canonical spelling as the hint (`IrcFrame::parse`). The lineage `Display`
+  writes the same text, so `parse_canonical` round-trips it.
+- **A bare `job:<IRC id>` is R4 `IrcNeedsFrame`** ("an IRC job has three geometries; name one:
+  `job:<id>/irc:F`, `job:<id>/irc:B` or `job:<id>/irc:TS`"), raised in `resolve_db_conn`, so
+  `create_job`, `get_geometry`, `measure`, `compare_geometry` and `stamp_for` all refuse it. A stored
+  `source_ref` is not re-resolved.
+- **`irc:*` on a job that is not an IRC** is R4 `NotAnIrcJob`, naming the form.
+- **A multi-step IRC job names no geometry (E8).** An IRC job whose input holds a second job — a line
+  starting with `$` (`$new_job`) after leading blanks, `si_export::classify::second_job_line`, the rule
+  `get_job`'s header view also cuts at — is R4 `IrcMultiStep` for `irc:F`, `irc:B`, `irc:TS` and the bare
+  `job:` alike, naming the line: which step the stored TS and trajectories belong to is unmeasured. A
+  `# $new_job` comment is not a second job. Checked after `NotAnIrcJob`, before `IrcNeedsFrame`.
+- **`irc:TS`** is `final_geometry` with the job's own `converged` and `opt_signature`, exactly as `job:`
+  (`SourceKind::takes_job_verdict`); a `! OptTS IRC` whose OptTS did not converge is R4 `NotConverged`.
+- **`irc:F|B`** reads only stored data and the trajectory (never `output.out`), in order: the job's
+  own stored `converged == Some(false)` (an OptTS that did not converge) → R4 `NotConverged` (E9) — in
+  the resolver, so the read tools refuse such an end too, while `irc:TS` of that job is refused by the
+  classifier only; no stored `ParsedResults.irc` → R4 `IrcVerdictMissing` (stored `parser_version` < 8:
+  "parsed before v8 — re-parse this job"; else "its output could not be read at parse"), checked
+  before any end-specific reason; a stored `Absent` verdict → `IrcEndAbsent` (the direction did not
+  run); no trajectory file → `IrcEndAbsent`; the reader's first-frame unit witness → `IrcUnitCheck` (the
+  ratio as text, `{:.4}`); a last frame within 1e-3 Å of the TS in every interatomic distance →
+  `IrcEndIsTs` (E10, the max |Δd| as text, `{:.2e}`). A trajectory not read to its end (a non-blank line
+  after the last frame the tokenizer read), a coordinate that is not finite in any frame or in the TS,
+  or a frame whose atoms differ from the TS's → unresolved, the reader's named error as the text (a
+  reader failure; no `NaN` reaches the ratio's sort). The source carries
+  `converged: None`, `opt_signature: None` and `irc_end: Some(…)`, so a Freq from an end is always P3
+  PROPOSED, and the classifier refuses a `MaxIterations` / `Unknown` end for a header with no
+  `OPT_FAMILY` token (`IrcEndNotConverged`): the Opt finishes the descent.
+- **F and B mean nothing chemical** (`orca/irc.md`): the labels are ORCA's forward / backward, never
+  reactant / product.
+- **The read tools report the verdict.** `get_geometry` (`GeometryView.irc_end`), `measure`
+  (`MeasureView.irc_end`) and `compare_geometry` (`CompareView.a_irc_end` / `b_irc_end`) carry, for an
+  `irc:F|B` source, `{"end": "F"|"B", "verdict": "converged"|"max_iterations"|"unknown"}` from the stored
+  results; the field is absent (`skip_serializing_if`) for `irc:TS` and every other source, so no other
+  result changes size.
+- **The `create_job` description lists the IRC forms** (`/goat:<k>, /irc:F|B|TS`): 806 bytes, its cap raised
+  800 → 900 for them (ADR-029 G1); the job reads keep their own caps.
+- **The mode base (E6).** `job_ts_geometry(conn, id, label)` is the job's `final_geometry` as a `job:`
+  source — the terminal-success gate, the element check, `converged`, `opt_signature` — without the
+  bare-IRC refusal. `lineage::mode_displaced` takes its base from it, so a `mode:` child of an
+  `OptTS Freq IRC` job stays Recorded; `get_mode` keeps its own `job:<id>` parse and is allowed on an IRC
+  job. It is internal, never a source form.
 
 **A 2D-surface node is `scan:<k>` too (ADR-031 F2, ADR-027 amendment 1).** A 2D relaxed surface stores no
 1D profile (`results.scan` is `None`, measured — `orca/scan.md`), so `read_scan_geometries` gives `None`
@@ -1145,10 +1201,10 @@ and a 3D `.dat` are refused, and `get_geometry` reads a 2D node.
 - **`terminal_success`** is the parent job's status for every job-derived source: `Some(true)` for
   `completed` or `parsed`, `Some(false)` for `failed`, `cancelled` or `lost`, and `None` while the job is
   not terminal. Both of the last two are R4. No geometry is read from a job that did not end in success.
-- **`converged`**: `job:<id>` takes `ParsedResults.converged`, so a non-converged optimization is R4. A
-  scan frame, a NEB image or TS, and a GOAT member are `None`: none is a converged optimization for P3,
-  so a Freq from one is PROPOSED.
-- **`opt_signature`**: for `job:<id>` whose header has an Opt-family token, the signature of the header
+- **`converged`**: `job:<id>` and `job:<id>/irc:TS` take `ParsedResults.converged`, so a non-converged
+  optimization is R4. A scan frame, a NEB image or TS, a GOAT member and an IRC end are `None`: none is a
+  converged optimization for P3, so a Freq from one is PROPOSED.
+- **`opt_signature`**: for `job:<id>` (and `irc:TS`) whose header has an Opt-family token, the signature of the header
   (the input outside its coordinate block), read strictly by `of_level_text`. The app's own
   `%maxcore <n>` directive, which has no `end`, is set aside first by the memory preflight's locator,
   and only when it reads cleanly. A header the grammar refuses gives `None`, so P3 fails closed. Every
@@ -1335,7 +1391,7 @@ permit (`ConnState::drain`), is folded into the ledger's total, and only then re
   running when the connection dropped returns "outcome unknown" — check with `list_jobs` or `get_job`
   before repeating it — and if the tools stay unavailable, start a new client session (ADR-027 B13
   amendment, item 8). The description caps are pinned at the measured lengths (`get_job` 1,170 of
-  `< 1,200` and `list_jobs` 1,014 of `< 1,100` since the M4d retarget clause, `move_jobs` 789 of `< 800`, `create_job` 793 of `≤ 800` (651 before the `%docker` sentence), `wait_for_jobs` 527,
+  `< 1,200` and `list_jobs` 1,014 of `< 1,100` since the M4d retarget clause, `move_jobs` 789 of `< 800`, `create_job` 806 of `≤ 900` (651 before the `%docker` sentence, 793 before the ADR-029 G1 IRC forms), `wait_for_jobs` 527,
   `cancel_job` 521).
 - **`get_grant`** returns `{"grant": <GrantView or null>}`, read by `commands::mcp::current_grant_core`
   in `spawn_blocking` with `DbState` locked for that one read. A failure is a tool error with its
@@ -1714,8 +1770,8 @@ apart). So an unsubmitted uni draft reads `requested_target = "uni-id"`, `target
 both meanings are written into the tool descriptions `LIST_JOBS` and `GET_JOB`
 (`server/read_tools.rs`, from the shared `requested_target_meaning!` and `target_profile_id_meaning!`
 macros), under the caps the two job tools keep — 1,200 bytes for `get_job` and 1,100 for `list_jobs` (ADR-024
-o28, raised by the ADR-027 M4d amendment for the retarget clause; the other tools keep 700, `move_jobs` and
-`create_job` 800); `the_job_descriptions_say_what_each_null_target_means` pins both meanings in both,
+o28, raised by the ADR-027 M4d amendment for the retarget clause; the other tools keep 700, `move_jobs` 800 and
+`create_job` 900); `the_job_descriptions_say_what_each_null_target_means` pins both meanings in both,
 `the_job_descriptions_say_anton_may_retarget` the retarget clause inside the `requested_target` meaning
 (`ctl:desc_retarget`), and `the_job_tools_caps_are_the_amendments` the two caps (`ctl:desc_caps`). The
 measured lengths are `get_job` 1,170 and `list_jobs` 1,014 bytes (`GET_JOB_LEN`, `LIST_JOBS_LEN`). `list_jobs` has no `remote_host`, so its description points at `get_job`'s.
@@ -2111,8 +2167,8 @@ Each tool is a thin shell: typed arguments, the core's call with its lock, and t
   file. Each call takes one of the connection's 4 permits in `call_tool`, like `get_grant`.
 - **`create_job`** is the same thin shell over `create_job_call`, with two differences: `call_tool`
   takes no permit for it (the handler takes one and moves it into the task), and its work runs in the
-  tracked task, not `on_blocking_pool`. Its description (`CREATE_JOB_DESCRIPTION`, 793 bytes, cap 800 as `move_jobs`) says
-  the app assembles the input from the source, no coordinates are accepted, the result is SUBMITTED,
+  tracked task, not `on_blocking_pool`. Its description (`CREATE_JOB_DESCRIPTION`, 806 bytes, cap 900 since ADR-029 G1) says
+  the app assembles the input from the source, names the source forms (`/irc:F|B|TS` among them), no coordinates are accepted, the result is SUBMITTED,
   PROPOSED or REFUSED with its reasons, a grant Anton made governs spending, and `%docker` takes
   `GRIDCENTERATOMS {…} END` and `BIAS { B i j } END` lists, 0-based over the source's atoms, such a job being
   proposed, not submitted; it carries the recovery sentence. An unknown argument (`coordinates`, `charge`) is a tool error, and nothing is
@@ -2245,4 +2301,4 @@ Part B lists in their entries (2026-11-21), the M4a Part A list in its entry (20
 `m4a_parta_controls.py`) and the M4a Part B list in its entry (2026-11-21; script
 `m4a_partb_controls.py`) and the M4b Part A list in its entry (2026-11-22; script
 `m4b_parta_controls.py`), and the W1-M Part A list in its entry (2026-12-06), and the ADR-030 U4 A1 and A2 lists in their entries
-(2026-12-10). The ASE pin is `pytest sidecar/tests/test_geometry.py` (in the sidecar venv).
+(2026-12-10), and the ADR-029 G1 Part A list in its entry (2026-12-18). The ASE pin is `pytest sidecar/tests/test_geometry.py` (in the sidecar venv).

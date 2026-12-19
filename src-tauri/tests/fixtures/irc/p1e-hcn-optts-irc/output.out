@@ -1,0 +1,292 @@
+                        -----------------------------------------
+Magnitude (a.u.)       :      0.83262
+Magnitude (Debye)      :      2.11635
+
+                                *** OPTIMIZATION RUN DONE ***
+
+
+
+
+--------------------------------------------------------------------------------
+                   Intrinsic Reaction Coordinate Calculation
+--------------------------------------------------------------------------------
+
+System:
+Nr. of atoms                        .... 3
+Algorithm: SD (steepest descent step) plus correction
+Settings:
+Max. no of cycles        MaxIter    .... 100
+Direction                           .... Forward and backward
+Initial displacement Hessian type   .... Compute numerically
+Following Hessian mode              .... 0
+Initial displacement type           .... Energy
+  Initial displacement energy change.... 2.000 mEh
+Coordinate system following type    .... Cartesian
+Length of steepest descent step     .... 0.150 bohr
+Do parabolic fit 
+  if SD step is uphill              .... YES
+Do Correction to SD step            .... YES
+Scaling for length of correction
+  compared to SD step               .... 0.333
+Do parabolic fit to SD correction   .... YES
+Only interpolate for parabolic fit  .... YES
+Do update to length of
+  SD step and correction            .... YES
+Convergence Tolerances:
+  Max. Gradient            TolMAXG  ....  2.0000e-03 Eh/bohr
+  RMS Gradient             TolRMSG  ....  5.0000e-04 Eh/bohr
+Storing full IRC trajectory in      .... input_IRC_Full_trj.xyz
+Storing forward trajectory in       .... input_IRC_F_trj.xyz
+Storing backward trajectory in      .... input_IRC_B_trj.xyz
+
+
+
+----------------------------------------------------------------------------
+                           ORCA NUMERICAL FREQUENCIES
+----------------------------------------------------------------------------
+
+Number of atoms                ... 3
+Central differences            ... NOT used
+Translation invariance         ... used
+Number of displacements        ... 9 - 3
+Numerical increment            ... 5.000e-03 bohr
+IR-spectrum generation         ... on
+Raman-spectrum generation      ... off
+Surface Crossing Hessian       ... off
+
+The output will be reduced. Please look at the following files:
+SCF program output             ... >input.lastscf
+Integral program output        ... >input.lastint
+Gradient program output        ... >input.lastgrad
+Dipole moment program output   ... >input.lastmom
+
+	<< Calculating gradient on displaced geometry   1 (of   7) >>
+	<< Calculating gradient on displaced geometry   2 (of   7) >>
+	<< Calculating gradient on displaced geometry   3 (of   7) >>
+	<< Calculating gradient on displaced geometry   4 (of   7) >>
+	<< Calculating gradient on displaced geometry   5 (of   7) >>
+	<< Calculating gradient on displaced geometry   6 (of   7) >>
+	<< Calculating gradient on displaced geometry   7 (of   7) >>
+
+The first frequency considered to be a vibration is 7
+The total number of vibrations considered is 2
+
+
+--------------------------
+THERMOCHEMISTRY AT 298.15K
+--------------------------
+
+Temperature         ...   298.15 K
+Pressure            ...     1.00 atm
+Total Mass          ...    27.03 AMU
+Quasi RRHO          ...     True
+Cut-Off Frequency   ...     1.00 cm^-1
+
+Throughout the following assumptions are being made:
+  (1) The electronic state is orbitally nondegenerate
+  (2) There are no thermally accessible electronically excited states
+  (3) Hindered rotations indicated by low frequency modes are not
+      treated as such but are treated as vibrations and this may
+      cause some error
+  (4) All equations used are the standard statistical mechanics
+      equations for an ideal gas
+  (5) All vibrations are strictly harmonic
+
+freq.    1996.70  E(vib)   ...       0.00 
+freq.    2393.76  E(vib)   ...       0.00 
+
+------------
+INNER ENERGY
+------------
+
+The inner energy is: U= E(el) + E(ZPE) + E(vib) + E(rot) + E(trans)
+    E(el)   - is the total energy from the electronic structure calculation
+              = E(kin-el) + E(nuc-el) + E(el-el) + E(nuc-nuc)
+    E(ZPE)  - the the zero temperature vibrational energy from the frequency calculation
+    E(vib)  - the the finite temperature correction to E(ZPE) due to population
+              of excited vibrational states
+    E(rot)  - is the rotational thermal energy
+    E(trans)- is the translational thermal energy
+
+Summary of contributions to the inner energy U:
+Electronic energy                ...     -5.38737352 Eh
+Zero point energy                ...      0.01000222 Eh       6.28 kcal/mol
+Thermal vibrational correction   ...      0.00000070 Eh       0.00 kcal/mol
+Thermal rotational correction    ...      0.00141627 Eh       0.89 kcal/mol
+Thermal translational correction ...      0.00141627 Eh       0.89 kcal/mol
+-----------------------------------------------------------------------
+Total thermal energy                     -5.37453806 Eh
+
+
+Summary of corrections to the electronic energy:
+(perhaps to be used in another calculation)
+Total thermal correction                  0.00283324 Eh       1.78 kcal/mol
+Non-thermal (ZPE) correction              0.01000222 Eh       6.28 kcal/mol
+-----------------------------------------------------------------------
+Total correction                          0.01283546 Eh       8.05 kcal/mol
+
+
+--------
+ENTHALPY
+--------
+
+The enthalpy is H = U + kB*T
+                kB is Boltzmann's constant
+Total thermal energy              ...     -5.37453806 Eh 
+Thermal Enthalpy correction       ...      0.00094421 Eh       0.59 kcal/mol
+-----------------------------------------------------------------------
+Total Enthalpy                    ...     -5.37359385 Eh
+
+
+WARNING (ORCA/SYM): The number of Z matrix atoms does not agree with
+the number of centers in the basis set. The point group will therefore
+be determined without considering basis set information.
+
+
+Note: Rotational entropy computed according to Herzberg 
+Infrared and Raman Spectra, Chapter V,1, Van Nostrand Reinhold, 1945 
+Point Group:  Cs, Symmetry Number:   1  
+Rotational constants in cm-1:    15.083072     1.792866     1.602395 
+
+Vibrational entropy computed according to the QRRHO of S. Grimme
+Chem.Eur.J. 2012 18 9955 using a reference frequency of 100.0 cm-1
+
+
+-------
+ENTROPY
+-------
+
+The entropy contributions are T*S = T*(S(el)+S(vib)+S(rot)+S(trans))
+     S(el)   - electronic entropy
+     S(vib)  - vibrational entropy
+     S(rot)  - rotational entropy
+     S(trans)- translational entropy
+The entropies will be listed as multiplied by the temperature to get
+units of energy
+
+Electronic entropy                ...      0.00000000 Eh      0.00 kcal/mol
+Vibrational entropy               ...      0.00000077 Eh      0.00 kcal/mol
+Rotational entropy                ...      0.00773155 Eh      4.85 kcal/mol
+Translational entropy             ...      0.01701823 Eh     10.68 kcal/mol
+-----------------------------------------------------------------------
+Final entropy term                ...      0.02475056 Eh     15.53 kcal/mol
+
+In case the symmetry of your molecule has not been determined correctly
+or in case you have a reason to use a different symmetry number we print 
+out the resulting rotational entropy values for sn=1,12:
+
+ non-linear molecules -----------------------------------
+|  sn= 1 | S(rot)=       0.00773155 Eh      4.85 kcal/mol|
+|  sn= 2 | S(rot)=       0.00707710 Eh      4.44 kcal/mol|
+|  sn= 3 | S(rot)=       0.00669427 Eh      4.20 kcal/mol|
+|  sn= 4 | S(rot)=       0.00642264 Eh      4.03 kcal/mol|
+|  sn= 5 | S(rot)=       0.00621195 Eh      3.90 kcal/mol|
+|  sn= 6 | S(rot)=       0.00603981 Eh      3.79 kcal/mol|
+|  sn= 7 | S(rot)=       0.00589426 Eh      3.70 kcal/mol|
+|  sn= 8 | S(rot)=       0.00576818 Eh      3.62 kcal/mol|
+|  sn= 9 | S(rot)=       0.00565698 Eh      3.55 kcal/mol|
+|  sn=10 | S(rot)=       0.00555750 Eh      3.49 kcal/mol|
+|  sn=11 | S(rot)=       0.00546751 Eh      3.43 kcal/mol|
+|  sn=12 | S(rot)=       0.00538535 Eh      3.38 kcal/mol|
+ linear molecules ---------------------------------------
+|  Dinfh | S(rot)=       0.00488063 Eh      3.06 kcal/mol|
+|  Cinfv | S(rot)=       0.00553508 Eh      3.47 kcal/mol|
+ --------------------------------------------------------
+
+
+-------------------
+GIBBS FREE ENERGY
+-------------------
+
+The Gibbs free energy is G = H - T*S
+
+Total enthalpy                    ...     -5.37359385 Eh 
+Total entropy correction          ...     -0.02475056 Eh    -15.53 kcal/mol
+-----------------------------------------------------------------------
+Final Gibbs free energy         ...     -5.39834441 Eh
+
+For completeness - the Gibbs free energy minus the electronic energy
+G-E(el)                           ...     -0.01097089 Eh     -6.88 kcal/mol
+
+
+Reading the hessian file           ...... done
+Determining length of initial displacement:
+  Requested energy change (quadratic behavior): 2.000 mEh
+  Resulting scaling factor for initial displacement along normalized TS mode: 0.2118
+
+         *************************************************************
+         *                          FORWARD IRC                      *
+         *************************************************************
+
+Iteration    E(Eh)      dE(kcal/mol)  max(|G|)   RMS(G) 
+Convergence thresholds                0.002000  0.000500            
+    0        -5.389119   -1.095522    0.013293  0.007616
+    1        -5.393678   -3.956049    0.019376  0.011850
+    2        -5.398690   -7.101129    0.021877  0.012161
+    3        -5.404864   -10.975217    0.029448  0.016491
+    4        -5.410974   -14.809574    0.028228  0.015871
+    5        -5.418558   -19.568535    0.031216  0.017795
+    6        -5.426728   -24.695141    0.033381  0.018707
+    7        -5.435217   -30.021997    0.033597  0.018893
+    8        -5.443562   -35.258857    0.031570  0.018141
+    9        -5.451204   -40.054002    0.029041  0.016498
+   10        -5.457827   -44.210196    0.022625  0.013937
+   11        -5.463227   -47.598739    0.021550  0.011123
+   12        -5.467325   -50.170129    0.013522  0.007968
+   13        -5.470146   -51.940245    0.010618  0.005163
+   14        -5.471720   -52.928104    0.005115  0.002393
+   15        -5.471833   -52.999293    0.012480  0.005876
+   16        -5.471892   -53.035776    0.006993  0.002952
+   17        -5.471916   -53.050966    0.004556  0.001961
+   18        -5.471953   -53.074149    0.003736  0.001687
+   19        -5.471992   -53.098755    0.002554  0.001419
+   20        -5.472029   -53.122129    0.002725  0.001295
+   21        -5.472061   -53.141819    0.002008  0.001092
+   22        -5.472088   -53.159298    0.002016  0.000958
+   23        -5.472111   -53.173452    0.001409  0.000765
+   24        -5.472130   -53.185262    0.001317  0.000623
+   25        -5.472144   -53.193928    0.000808  0.000441
+
+                      ***********************HURRAY********************
+                      ***            THE IRC HAS CONVERGED          ***
+                      *************************************************
+
+
+         *************************************************************
+         *                          BACKWARD IRC                     *
+         *************************************************************
+
+Iteration    E(Eh)      dE(kcal/mol)  max(|G|)   RMS(G) 
+Convergence thresholds                0.002000  0.000500            
+    0        -5.389514   -1.343062    0.018612  0.010936
+    1        -5.397610   -6.423541    0.053271  0.025433
+    2        -5.408935   -13.530144    0.049881  0.029568
+    3        -5.423266   -22.522996    0.060381  0.033192
+    4        -5.437785   -31.633573    0.054852  0.032443
+    5        -5.451965   -40.531452    0.050265  0.030354
+    6        -5.464909   -48.654222    0.045246  0.027135
+    7        -5.476091   -55.670890    0.052974  0.024403
+    8        -5.485154   -61.357917    0.035578  0.019352
+    9        -5.492809   -66.161791    0.037634  0.016010
+   10        -5.498248   -69.574805    0.023605  0.010927
+   11        -5.502052   -71.961570    0.015363  0.007583
+   12        -5.502445   -72.208540    0.012724  0.006595
+   13        -5.502808   -72.436011    0.010990  0.005794
+   14        -5.503258   -72.718701    0.009247  0.004108
+   15        -5.503646   -72.961775    0.005742  0.003206
+   16        -5.503774   -73.042077    0.005540  0.002843
+   17        -5.503881   -73.109336    0.004409  0.001967
+   18        -5.503973   -73.167331    0.002975  0.001559
+   19        -5.503996   -73.181350    0.002811  0.001412
+   20        -5.504022   -73.197720    0.002150  0.000963
+   21        -5.504044   -73.211902    0.001526  0.000774
+   22        -5.504049   -73.214828    0.001322  0.000680
+   23        -5.504053   -73.217236    0.001232  0.000615
+   24        -5.504056   -73.218898    0.001034  0.000534
+   25        -5.504058   -73.220419    0.001023  0.000499
+
+                      ***********************HURRAY********************
+                      ***            THE IRC HAS CONVERGED          ***
+                      *************************************************
+
+

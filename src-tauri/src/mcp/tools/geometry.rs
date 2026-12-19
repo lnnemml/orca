@@ -1,10 +1,17 @@
 //! `get_geometry` and `measure` (ADR-027 decisions 4 and 7; M2 amendment, item 8).
 //!
 //! **Sources.** Both read a database source through [`resolve_db_conn`]: `job:<id>`,
-//! `job:<id>/scan:<k>`, `job:<id>/neb:<k|ts>`, `job:<id>/goat:<k>` and `molecule:<id>`. A `smiles:`
-//! reference is refused: the read tools do not call the sidecar. A job-derived source whose job has
-//! not ended in success has no geometry, and is refused with that reason. Coordinates are Å
-//! (rule #11): the resolver's readers convert at their boundary.
+//! `job:<id>/scan:<k>`, `job:<id>/neb:<k|ts>`, `job:<id>/goat:<k>`, `job:<id>/irc:F|B|TS` and
+//! `molecule:<id>`. A `smiles:` reference is refused: the read tools do not call the sidecar. A
+//! job-derived source whose job has not ended in success has no geometry, and is refused with that
+//! reason; a bare `job:<IRC id>` and every other named R4 problem of the resolver are refused with its
+//! text (`ResolveError`'s `Display`). Coordinates are Å (rule #11): the resolver's readers convert at
+//! their boundary.
+//!
+//! **An IRC end reports how it ended.** On an `irc:F` / `irc:B` source, `get_geometry`, `measure`
+//! (and `compare_geometry`, per side) carry `irc_end`: the direction (`F` / `B`, never "reactant" /
+//! "product") and ORCA's verdict for it (`converged`, `max_iterations` or `unknown`), from the stored
+//! results (ADR-029 §2, §5). The field is absent for every other source.
 //!
 //! **`get_geometry`** returns the source as xyz text (`xyz_ang`, 8 decimals) with its charge and
 //! multiplicity and where they come from. It is **refused above [`GEOMETRY_MAX_ATOMS`] atoms**, with a
@@ -35,7 +42,7 @@ use thiserror::Error;
 
 use super::jobs::ChargeMultView;
 use super::{echo, within_cap, ToolError, RESULT_CAP_BYTES};
-use crate::mcp::classify::{ResolvedSource, SourceAtom, SourceKind};
+use crate::mcp::classify::{IrcEndStatus, ResolvedSource, SourceAtom, SourceKind};
 use crate::mcp::resolve::{resolve_db_conn, SourceRef};
 use crate::parse::xyz::XyzFile;
 
@@ -226,6 +233,8 @@ fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::GoatMember => "goat_member",
         SourceKind::Molecule => "molecule",
         SourceKind::Smiles => "smiles",
+        SourceKind::IrcEnd => "irc_end",
+        SourceKind::IrcTs => "irc_ts",
     }
 }
 
@@ -233,9 +242,11 @@ fn kind_name(kind: SourceKind) -> &'static str {
 fn charge_mult_source(src: &ResolvedSource, r: &SourceRef) -> String {
     match r {
         SourceRef::Molecule { id } => format!("molecule {id}'s stored charge and multiplicity"),
-        SourceRef::Job { id } | SourceRef::Scan { id, .. } | SourceRef::Neb { id, .. } | SourceRef::Goat { id, .. } => {
-            format!("the `* xyz` line of job {id}'s input")
-        }
+        SourceRef::Job { id }
+        | SourceRef::Scan { id, .. }
+        | SourceRef::Neb { id, .. }
+        | SourceRef::Goat { id, .. }
+        | SourceRef::Irc { id, .. } => format!("the `* xyz` line of job {id}'s input"),
         SourceRef::Smiles { .. } => format!("{}: the sidecar", src.label),
     }
 }
@@ -256,7 +267,8 @@ pub(super) fn read_source(conn: &Connection, reference: &str) -> Result<(SourceR
             "a smiles: reference has no stored geometry; the read tools read job: and molecule: sources only",
         ));
     }
-    let src = resolve_db_conn(conn, &r, reference).map_err(ToolError::refused)?;
+    // A named R4 problem renders through `RefusedReason::message` (`ResolveError`'s `Display`).
+    let src = resolve_db_conn(conn, &r, reference).map_err(|e| ToolError::refused(e.to_string()))?;
     if src.kind.is_job_derived() {
         match src.terminal_success {
             Some(true) => {}
@@ -287,6 +299,9 @@ pub struct GeometryView {
     pub source_kind: &'static str,
     pub atom_count: usize,
     pub charge_mult: ChargeMultView,
+    /// For an IRC end: its direction and ORCA's verdict for it. Absent for every other source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub irc_end: Option<IrcEndStatus>,
     /// Standard xyz text: the atom count, a comment line, then `element x y z` per atom, Å.
     pub xyz_ang: String,
 }
@@ -335,6 +350,7 @@ pub fn get_geometry(conn: &Connection, reference: &str) -> Result<GeometryView, 
         source_kind: kind_name(src.kind),
         atom_count: src.atoms.len(),
         charge_mult: ChargeMultView::of(&src.charge_mult, charge_mult_source(&src, &r)),
+        irc_end: src.irc_end,
         xyz_ang,
     };
     within_cap(view, RESULT_CAP_BYTES)
@@ -349,6 +365,9 @@ pub struct MeasureView {
     pub elements: Vec<String>,
     #[serde(flatten)]
     pub value: Measured,
+    /// For an IRC end: its direction and ORCA's verdict for it. Absent for every other source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub irc_end: Option<IrcEndStatus>,
 }
 
 /// `measure`: a distance, angle or dihedral on the source, by 0-based indices.
@@ -360,6 +379,7 @@ pub fn measure(conn: &Connection, reference: &str, indices: &[usize]) -> Result<
         atom_indices: indices.to_vec(),
         elements: indices.iter().map(|&i| src.atoms[i].element.clone()).collect(),
         value,
+        irc_end: src.irc_end,
     };
     within_cap(view, RESULT_CAP_BYTES)
 }

@@ -1,0 +1,22 @@
+Determining length of initial displacement:
+  Requested energy change (quadratic behavior): 2.000 mEh
+  Resulting scaling factor for initial displacement along normalized TS mode: 1.4323
+
+         *************************************************************
+         *                          FORWARD IRC                      *
+         *************************************************************
+
+Iteration    E(Eh)      dE(kcal/mol)  max(|G|)   RMS(G) 
+Convergence thresholds                0.002000  0.000500            
+    0      -138.301004    0.974562    0.022994  0.005235
+    1      -138.303936   -0.865326    0.005390  0.001686
+    2      -138.304260   -1.068463    0.006589  0.001599
+    3      -138.304361   -1.132234    0.004033  0.001076
+    4      -138.304586   -1.273189    0.002488  0.000648
+    5      -138.304752   -1.377478    0.001560  0.000473
+
+                      ***********************HURRAY********************
+                      ***            THE IRC HAS CONVERGED          ***
+                      *************************************************
+
+

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::{stamp_for, LineageRef, SourceStamp, SOURCE_NOTE_MAX_BYTES};
-use crate::mcp::resolve::{NebFrame, SourceRef};
+use crate::mcp::resolve::{IrcFrame, NebFrame, SourceRef};
 use crate::mcp::test_db::TestDb;
 use crate::parse::xyz::XyzFile;
 use orcastudio_core::emit::fmt_coord;
@@ -38,6 +38,15 @@ fn expected_ref(case: &Value) -> LineageRef {
         "neb" => LineageRef::Mcp(SourceRef::Neb { id: id(), frame: NebFrame::Image(k()) }),
         "neb_ts" => LineageRef::Mcp(SourceRef::Neb { id: id(), frame: NebFrame::Ts }),
         "goat" => LineageRef::Mcp(SourceRef::Goat { id: id(), k: k() }),
+        "irc" => {
+            let end = match case["end"].as_str().unwrap() {
+                "F" => IrcFrame::F,
+                "B" => IrcFrame::B,
+                "TS" => IrcFrame::Ts,
+                other => panic!("unknown IRC end {other}"),
+            };
+            LineageRef::Mcp(SourceRef::Irc { id: id(), end })
+        }
         "mode" => LineageRef::Mode { id: id(), k: k(), delta_ang: case["delta_ang"].as_f64().unwrap() },
         "molecule" => LineageRef::Mcp(SourceRef::Molecule { id: id() }),
         "smiles" => LineageRef::Mcp(SourceRef::Smiles { smiles: case["smiles"].as_str().unwrap().to_string() }),

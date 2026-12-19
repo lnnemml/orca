@@ -18604,3 +18604,184 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
   while uni was not a run target, then run locally.
 - **Left from the W3-D live check:** finding 1 (the R6 message "0..27" reads as if 27 were admitted) and finding
   3 (New Job's estimate reads the inherited `%maxcore 2000`). Each is a separate follow-up.
+
+## [2026-12-18] feat | G1 Part A — IRC derived sources irc:F|B|TS (ADR-029 Part I, B2)
+- **What changed (pure core + resolver; no schema change; Part B — the read tools reporting the verdict and the
+  `create_job` description — not started).**
+  - `parse/irc.rs` (new): `IrcBannerScan` — the per-direction verdict from the boxed `FORWARD IRC` / `BACKWARD IRC`
+    heading and the banner after it (`Converged` / `MaxIterations` / `Absent` / `Unknown`); `read_endpoint` /
+    `endpoint_of` — the **last frame** of `input_IRC_F|B_trj.xyz` through the shared `XyzFile` tokenizer, with the
+    atom count and element order asserted against the TS on every frame and the **first-frame** median distance-ratio
+    witness in [0.92, 1.08] (the `mo` reader's own `median_distance_ratio` / `within_same_unit_band`), no Δ threshold.
+  - `convergence.rs`: `output_scan_from_reader` / `output_scan_of_file` — the one streamed pass now also feeds the
+    IRC scan; `verdict_scan_from_reader` / `verdict_scan_of_file` are test-only views (their tests unchanged).
+  - `results.rs`: `ParsedResults.irc: Option<IrcSummary>` (`#[serde(default)]`), set for an `is_irc` job from that
+    pass — `Some` whenever the output was read, `None` only when it could not be. **`PARSER_VERSION` 7 → 8.**
+  - `mcp/resolve.rs`: `IrcFrame` and `SourceRef::Irc { id, end }` (canonical `irc:F|B|TS` only, any other spelling
+    refused with the canonical hint); `ResolveError::Problem(SourceProblem) | Other(String)` through
+    `resolve_db_conn`, `resolve_source`, `ClassifyInput.source`, `StepAInput.source`, `assemble_for`, the read tools
+    (`Display` = `RefusedReason::message`) and `stamp_for`; the bare-`job:<IRC id>` refusal (`IrcNeedsFrame`) and
+    `NotAnIrcJob` in `resolve_db_conn`; `irc_end_geometry` (`IrcVerdictMissing` first, then `IrcEndAbsent` for an
+    `Absent` verdict or a missing trajectory, then `IrcUnitCheck`); `job_ts_geometry` (E6).
+  - `mcp/classify.rs`: `SourceKind::IrcEnd` / `IrcTs` (job-derived); `SourceKind::takes_job_verdict()` (`Job | IrcTs`)
+    used by both the resolver (who gets `converged` / `opt_signature`) and P3; `ResolvedSource.irc_end:
+    Option<IrcEndStatus { end, verdict }>`; the six IRC `SourceProblem`s (`Eq` data only, the ratio as `{:.4}` text)
+    and `IrcAbsence`; `SourceProblem::message()` (the old `RefusedReason::Source` arm, moved verbatim); R4
+    `IrcEndNotConverged` for a `MaxIterations` / `Unknown` end under a header with no `OPT_FAMILY` token.
+  - `lineage.rs`: `Display` / `source_job_id` for `irc:`; `mode_displaced`'s base through `job_ts_geometry`.
+  - `mcp/tools/geometry.rs`: the `irc_end` / `irc_ts` kind names; resolver errors rendered by `Display`.
+  - Existing tests touched for the type change only: `ResolvedSource` literals gain `irc_end: None`
+    (`classify_tests`, `step_a_tests`); `Result<_, String>` → `Result<_, ResolveError>` in three helpers; one
+    `.unwrap_err().contains` → `.to_string().contains` (`resolve_tests`). No assertion changed.
+- **Tests, each control shown red then restored byte-identical (sha256), one driver at a time**
+  (script `g1_parta_controls.py` in the session scratchpad, copy in `~/orcastudio-worktree-backups-2026-12-18/`; seven
+  controls, each run on its `--exact` test):
+  - `ctl:heading` (swap the two heading texts) → `parse::irc::tests::each_direction_takes_the_banner_under_its_own_heading`
+    red: "[ctl:heading] HCOH: F converged, B MaxIter 20".
+  - `ctl:last` (return the first frame) → `the_endpoint_is_the_last_frame_and_equals_the_one_frame_xyz` red ("the last
+    frame") and `mcp::irc_source_tests::an_irc_end_is_the_last_trajectory_frame_with_its_verdict` red.
+  - `ctl:first` (witness on the last frame) → `a_scaled_trajectory_fails_the_unit_witness_and_the_real_b_end_passes`
+    red: "[ctl:first] the real HCOH B end must pass: UnitCheck { ratio: Some(1.5018352497462286) }".
+  - `ctl:optfamily` (drop the `IrcEndNotConverged` rule) → `a_max_iterations_end_is_a_source_only_for_an_opt_family_job`
+    red: "[ctl:optfamily]" (the Freq from `irc:B` admitted).
+  - `ctl:p3` (`takes_job_verdict` also `IrcEnd` = copy the `Job` branch into an IRC end) →
+    `a_freq_from_an_irc_end_is_p3_even_under_a_matching_grant` red: "[ctl:p3]".
+  - `ctl:bare` (remove the `IrcNeedsFrame` arm) → `a_bare_irc_job_is_refused_with_the_three_forms` red (the TS served)
+    and `create_job_refuses_a_bare_irc_job_and_takes_a_named_end` red ("[ctl:bare] … disposition: Submitted").
+  - `ctl:e6` (mode base through `SourceRef::Job`) → `a_mode_child_of_an_optts_freq_irc_job_stays_recorded` red:
+    "[ctl:e6] job:ts/mode:6:+0.5".
+  - Green without a control of their own: the canonical-text refusals (`irc:f`, `irc:b`, `irc:ts`, `irc:Ts`, `irc:`,
+    `irc:FB`, `irc: F`, `irc:0`, `irc:forward`), `irc:TS` = `final_geometry` on `! IRC` and `! OptTS IRC`,
+    `NotAnIrcJob`, `IrcVerdictMissing` (v7 and v8 texts, checked before an end reason), `IrcEndAbsent` (not run; no
+    trajectory), `IrcUnitCheck` through the resolver (×1.889 → "1.88…"), the v8 parse (`Some` on all four IRC
+    fixtures, `Absent`/`Absent` with no heading, `None` for a non-IRC input and for an unreadable output), the
+    verdict edges, the atom order (the permuted probe against C,N,H refused at atom 0) and count.
+- **Counts.** Full `cargo test -j 2 -- --test-threads=2`: lib **2,119 passed, 0 failed, 42 ignored**;
+  `tests/mcp_relay_bin.rs` 7 passed. New: `parse::irc::tests` 7, `mcp::irc_source_tests` 13. After that run only doc
+  comments changed (`resolve.rs`, `lineage.rs`, `tools/geometry.rs`); the seven controls were re-run on the final
+  tree (all red, all restored by sha256) and `mcp::irc_source_tests` 13, `parse::irc` 7, `lineage` 58 (2 ignored),
+  `mcp::resolve_tests` 16, `mcp::tools::geometry` 13 are green. No new compiler warning.
+- **PARSER_VERSION 8.** No Rust test pins the literal 7: the re-parse and SI-export tests read the constant
+  (`reparse_tests`, `si_export_run/tests`), and `profile_tests` stores `"parser_version": 7` as row data only. The
+  frontend's `7`s (`reparse.test.ts`, `ReparseSection.test.tsx`) are mocked scan payloads, not the constant. At
+  runtime every v7 results row becomes stale in the re-parse list and in the SI export's `old_parser_version`;
+  re-parse stays manual. An IRC end of a job parsed before v8 is refused ("parsed before v8 — re-parse this job").
+- **Fixtures** (`src-tauri/tests/fixtures/irc/`, README with line ranges): from `~/orcastudio-probes/wave3-2026-12-17/`
+  `p1c-h2co-irc` (F converged, B MaxIter), `p1d-hcn-permuted`, `p1e-hcn-optts-irc`; from the job dirs
+  `~/.local/share/orcastudio/jobs/71eb295a-…` (r2SCAN-3c, both directions) and `a7ae475b-…` (wB97X-3c, forward only)
+  — `input.inp`, the `_IRC_*_trj.xyz` files, `input.property.txt` lines 1–42 (through the TS `$Geometry`) and the
+  banner region of `output.out`. The database was never opened. 252 KB in all. First-frame ratios to the TS:
+  0.9965–1.0053 (xTB), 0.9986–1.0022 (DFT); the HCOH B last frame is 1.5018.
+- **Pages:** `modules/artifact-readers.md` (the IRC reader, the `irc` field, v8, the one pass), `modules/mcp-server.md`
+  (the IRC forms, the R4 reasons, `ResolveError`, P3's `takes_job_verdict`, `job_ts_geometry`), ADR-027 decision 3
+  (R4) and decision 4 (sources) pointers to ADR-029 §2.
+- **Reported to the orchestrator, not resolved:** the P3 gate generalised from `kind == Job` to `takes_job_verdict()`
+  so `irc:TS` behaves as `job:`; `irc_end` carries the direction with the verdict; `IrcVerdictMissing` applies to
+  `irc:F|B` only; a frame/TS atom mismatch is an unnamed reader failure (`Unresolved`); the TS `lineage-ref.ts` and the
+  shared `lineage_refs.json` do not know `irc:` yet (the card shows the raw ref).
+- Next: verifier CODE on Part A; then Part B on Anton's greenlight.
+
+## [2026-12-18] feat | G1 Part B — IRC sources: reader hardening, E7–E10, the verdict in the reads
+- **What changed (on top of the verified, uncommitted G1 Part A; no schema change).**
+  - **F1, the whole file** (`parse/xyz.rs`, `parse/irc.rs`): `XyzFile::parse` keeps where it stopped;
+    `first_unread_line()` is the 1-based number of the first non-blank line after the last frame read. `endpoint_of`
+    refuses a trajectory not read to its end (`IrcEndError::Unread { line }`): a blank line after frame 0 of the HCOH F
+    trj had made `irc:F` resolve to frame 0. Trailing blank lines pass. Other `XyzFile` readers are unchanged.
+  - **F2, finite coordinates** (`parse/irc.rs`): `endpoint_of` refuses a non-finite coordinate in any frame, and in
+    the TS, before the ratio (`IrcEndError::NonFinite { frame, atom }`). A `NaN` in the last frame was served; one in
+    the first frame panicked in `mo::median` (`expect("interatomic distances are finite")`) through `resolve_db_conn`.
+  - **E10** (`parse/irc.rs`): a last frame within `END_IS_TS_ANG` = 1e-3 Å of the TS in every interatomic distance
+    (max |Δd|) is `IrcEndError::EndIsTs` → R4 `IrcEndIsTs { end, max_delta }` (text `{:.2e}`). The six real ends lie
+    0.455–1.33 Å from their TS.
+  - **E9** (`mcp/resolve.rs` `irc_end_geometry`): an IRC job whose stored `converged` is `Some(false)` → R4
+    `NotConverged` for `irc:F|B`, first, from the stored results row (no `output.out`). It is raised in the resolver,
+    so the read tools refuse such an end too; `irc:TS` of that job still resolves and is refused by the classifier.
+  - **E8** (`mcp/resolve.rs` `resolve_db_conn`): an IRC job whose input holds a `$` line (`$new_job`) → R4
+    `IrcMultiStep { line }` for `irc:F|B|TS` and the bare `job:`, after `NotAnIrcJob`, before `IrcNeedsFrame`. The
+    detector is `si_export::classify::second_job_line`, extracted from `get_job`'s header view
+    (`tools/header_view.rs`), which now calls it (same expression; its 14 tests unchanged and green).
+  - **The verdict in the reads** (`tools/geometry.rs`, `tools/compare.rs`): `GeometryView.irc_end`,
+    `MeasureView.irc_end`, `CompareView.a_irc_end` / `b_irc_end` — `{"end":"F"|"B","verdict":"converged"|
+    "max_iterations"|"unknown"}` for an `irc:F|B` source, absent otherwise (`skip_serializing_if`).
+  - **E7** (`src/jobs/lineage-ref.ts`): `parseCanonicalRef` reads `job:<id>/irc:F|B|TS` exactly (kind `irc`, `end`);
+    labels "IRC F" / "IRC B" / "IRC TS". `lineage_refs.json` gains the three canonical forms (field `end`) and five
+    invalid spellings (`irc:f`, `irc:ts`, `irc:Ts`, `irc:`, `irc:FB`); `lineage/tests.rs` maps kind `irc`.
+  - **The `create_job` description** first stayed at 793 bytes, because the clause would have made it 806 against the
+    800 cap. It was then changed on the orchestrator's decision; see the "Then" bullet below.
+- **Tests and controls — break, run, red, restore byte-identical (sha256); one driver at a time** (script
+  `g1_partb_controls.py` in the session scratchpad):
+  - `ctl:whole_file` (drop the `first_unread_line` check) → `parse::irc::tests::a_trajectory_not_read_to_its_end_is_refused`
+    red: "[ctl:whole_file] a trajectory cut after frame 0 must be refused, got Ok(IrcEndpoint { … frames: 1 …"; and
+    `mcp::irc_source_tests::a_cut_or_non_finite_trajectory_is_refused_through_the_resolver` red.
+  - `ctl:finite` (drop both `first_non_finite` checks) → `a_non_finite_coordinate_is_refused_in_any_frame_and_in_the_ts`
+    red: "[ctl:finite] NaN in frame 13 must be refused, got Ok(… [NaN, -0.128181, …"; the resolver test red with a
+    **panic at `parse/mo.rs:133`** (the first-frame `NaN`). With the guard neither panics.
+  - `ctl:end_is_ts` (drop the `END_IS_TS_ANG` check) → `an_end_equal_to_the_ts_is_refused` red: "[ctl:end_is_ts] a
+    one-frame trajectory equal to the TS must be refused, got Ok(…"; `an_end_equal_to_the_ts_is_refused_through_the_resolver` red.
+  - `ctl:optts_fail` (drop the `converged == Some(false)` check) → `the_ends_of_a_non_converged_optts_are_refused` red:
+    "job:optts/irc:F: expected a named R4 problem, got Ok(ResolvedSource { kind: IrcEnd …".
+  - `ctl:multistep` (drop the `second_job_line` arm) → `a_multi_step_irc_job_names_no_geometry` red:
+    "job:multi/irc:F: expected a named R4 problem, got Ok(ResolvedSource { kind: IrcEnd …".
+  - `ctl:read_verdict` (`irc_end: None` in `get_geometry`'s view) → `the_read_tools_report_an_irc_ends_direction_and_verdict`
+    red: "assertion `left == right` failed: [ctl:read_verdict]".
+  - `ctl:ts_irc` (disable the `irc:` branch of `parseCanonicalRef`) → `lineage-ref.test.ts` 2 failed: the parity test
+    ("job:71eb295a-…/irc:F: expected null not to be null") and the IRC label test.
+- **Counts.** Full `cargo test -j 2 -- --test-threads=2`: lib **2,127 passed, 0 failed, 42 ignored** (Part A 2,119 + 8:
+  `parse::irc::tests` 7 → 10, `mcp::irc_source_tests` 13 → 18); `tests/mcp_relay_bin.rs` 7 passed; no compiler warning
+  from the crate. `npx tsc --noEmit` clean. `npx vitest run --maxWorkers=2`: **157 files, 2,199 tests passed**
+  (`lineage-ref.test.ts` 22, one new). Also green on their own: `lineage` 58 (2 ignored), `header_view` 14,
+  `si_export` 38, `mcp::tools` 164 (1 ignored).
+- **Pages:** `modules/mcp-server.md` (E8/E9/E10, the reader refusals, the verdict in the reads, the description and
+  its 900 cap), `modules/artifact-readers.md` (`first_unread_line`, the whole-file, finite and end-is-TS checks),
+  `modules/frontend.md` (the IRC labels). The orchestrator edited ADR-029: E9 as built, the open questions, and the
+  §5 caps.
+- **Reported to the orchestrator, not resolved:** the `create_job` clause (806 > 800); E9 refuses the ends in the read
+  tools too (the resolver), while `irc:TS` of a non-converged OptTS is refused by the classifier only; E8 does not
+  reach `job_ts_geometry` (E6), so `mode:` and `get_mode` on a multi-step IRC job are not refused; the
+  `get_geometry` description (398 bytes) does not list the IRC forms, which ADR-029 §5 says the read tools gain.
+- **Then, on the orchestrator's decision:** `CREATE_JOB_DESCRIPTION` gains `, /irc:F|B|TS` after `/goat:<k>` — **806 bytes**,
+  its cap raised 800 → 900 in `create_job_tool_tests.rs` (ADR-029 G1; the job reads keep `get_job` 1,200 / `list_jobs`
+  1,100), the length pinned, the says-phrase `/goat:<k>, /irc:F|B|TS)` added. Control `ctl:desc_irc` (the clause replaced
+  by a same-length filler) → `create_job_is_listed_with_its_description_and_schema` red on the says-loop.
+- Next: verifier CODE on Part B; then the chemistry gate (Anton opens an endpoint of a real IRC) and the commit.
+
+## [2026-12-19] milestone | G1 (IRC derived sources) — verified, live and chemistry gates passed
+- **Verifier CODE on G1 Part A+B: PASS WITH FINDINGS**, every finding LOW.
+  - Tree `8c1db80` matched at the start and again after the restores.
+  - cargo: lib 2127 passed, `mcp_relay_bin` 7 passed. tsc clean. vitest: 2197 passed, 2 skipped.
+  - All 11 controls bit: Part B's 8, and Part A's `bare`, `first` and `p3`.
+  - The hunt found no path past the checks and no panic: a blank line mid-trajectory, NaN or inf, trailing garbage,
+    CRLF, `$new_job` in a comment, an end 0.0009 / 0.0011 Å from the TS.
+  - The LOW fixed here: this log's Part B entry contradicted itself about the description.
+- **Before the gates (Anton):**
+  - DB backup `~/.local/share/orcastudio/bak-2026-12-18-pre-g1-v8.db`, through the SQLite backup API;
+  - `tauri dev` started from the G1 tree;
+  - the bulk re-parse of every v7 job to PARSER_VERSION 8.
+- **Live gate (research session, MCP, 2026-12-19).** The research session reported the working-tree diff it ran
+  against (sha256 `61870002…`), and the binary was newer than every source file.
+  - **`71eb295a`:** `irc:F` → `{F, converged}`; `irc:B` → `{B, max_iterations}`; `irc:TS` → the TS.
+  - **`a7ae475b`:** `irc:F` → `{F, converged}`; `irc:B` → refused ("ran no B direction").
+  - **A bare `job:71eb295a…`** → refused, naming the three forms.
+  - **`compare_geometry` and `measure`** carry `irc_end`.
+  - **Opt from the non-converged `irc:B`** → SUBMITTED, `5e7da697…`, `source_ref` = `job:…/irc:B`. The same end with
+    Freq → REFUSED, R4 `IrcEndNotConverged`, with its explanatory text.
+  - **The job card** shows "IRC B" as the last link of the source chain (Anton's screenshot).
+- **Chemistry gate: passed (Anton).**
+  - On `71eb295a`, F is the tetrahedral intermediate (C0–C9 1.615 Å, C9–O⁻) and B is the open reactant (C0···C9
+    2.745 Å). The labels F/B carry no chemistry, as `irc.md` says.
+  - **ORCA's "converged" is the IRC gradient criterion, not a minimum.** `a7ae475b` F converged after 6 frames, only
+    −1.38 kcal/mol below the TS. Its first step went up by 0.97 kcal/mol. Recorded in `orca/irc.md`.
+  - E10 (1e-3 Å) guards only against "the TS served as an endpoint"; it is not a quality signal.
+  - The Opt from `71eb295a` B descended to the same reactant, in a different, unfolded conformer: −8.05 kcal/mol
+    below the TS, RMSD 1.25 Å from the end. On a flat surface, "an Opt finishes the descent" does not keep the
+    conformer basin.
+  - A Freq from any end is P3 PROPOSED (`ctl:p3`), so nothing is accepted as a minimum without Anton.
+- **Follow-ups → unit G1b (Anton, before G2):**
+  - add to `irc_end` the end's energy relative to the TS, max|G| / RMS(G) of the last frame, and the frame count,
+    taken from the IRC PATH SUMMARY. This needs a rule-#10 probe of that block's format, and PARSER_VERSION 9;
+  - add the `irc:` forms to the `get_geometry` / `measure` descriptions.
+- **Other notes from the live check:**
+  - `get_results.converged` is null for IRC jobs; it could be derived from the two verdicts (a candidate for G1b).
+  - The research session notes that ωB97X-3c energies count valence electrons only (ECP); no test compares energies
+    across levels.
+

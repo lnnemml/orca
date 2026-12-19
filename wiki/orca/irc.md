@@ -140,6 +140,23 @@ never written (I: an xTB sub-job artifact). Measured from the trj files against 
   `MAXIMUM NUMBER OF ITERATIONS REACHED`) are the same on both DFT outputs as on xTB.
 - **So the trj last frame is the one endpoint source present for xTB and DFT alike** (ADR-029 E5).
 
+## "Converged" is ORCA's gradient criterion, not a minimum (M, the research DFT runs, read 2026-12-19, G1 live check)
+
+- **`a7ae475b` F** (wB97X-3c, `Direction forward`) prints `THE IRC HAS CONVERGED` after 6 frames.
+  - In its IRC PATH SUMMARY the first step after the displacement went **up** by 0.974562 kcal/mol. The whole descent
+    is only −1.377478 kcal/mol.
+  - The criterion met is the IRC gradient: max|G| 0.001560 < 0.002, RMS 0.000473 < 0.0005.
+  - The structure is still on the flat region next to the TS: it is 0.457 Å (max |Δd|) from the TS.
+- **`71eb295a`** (r2SCAN-3c): F converged at step 40, 8.61 kcal/mol below the TS. B stopped at its 20th frame,
+  −1.70 kcal/mol, with max|G| 0.003272.
+- **An Opt from the non-converged `71eb295a` B end** reached the same reactant, but in a different, unfolded
+  conformer: 8.05 kcal/mol below the TS, RMSD 1.25 Å from the end. On a flat surface the Opt does not stay in the
+  conformer basin connected to the TS.
+
+So a "converged" end is a geometry on the reaction path, not a stationary point. A Freq from it needs an Opt first;
+the app makes such a Freq P3 PROPOSED. The values come from each run's IRC PATH SUMMARY in `output.out`, as read by
+the research session on 2026-12-19.
+
 ## Contradictions with the manual
 
 The manual (`resources/manual/6.1/contents/structurereactivity/irc.md.txt:130-137`) names the xyz/trj files

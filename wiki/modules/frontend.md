@@ -1545,8 +1545,11 @@ and 2D-surface OptTS refines) share, so each guarantee is held and tested once.
   shows `raw`; `raw` is always the tooltip. The labels use the numbering of the source's own panel:
   scan "точка k+1" (`ScanProfilePanel` `point {clamped + 1}`), GOAT "конформер k+1" (the re-opt title
   `#index+1`), NEB "TS" / "образ k" (the NEB panel's 0-based `Image k`), mode `col<k>, ±δ Å`
-  (`modeLabelOrColumn(k, [])` — the raw `.hess` column, never a table `#` — and the stored δ verbatim);
-  a whole-job ref (`job:<id>`), `molecule:` and `smiles:` carry no frame label. `chainLinks(chain)` gives
+  (`modeLabelOrColumn(k, [])` — the raw `.hess` column, never a table `#` — and the stored δ verbatim),
+  IRC "IRC F" / "IRC B" / "IRC TS" (`job:<id>/irc:F|B|TS`, kind `irc` with `end`; ADR-029 E7 — ORCA's
+  direction or the IRC job's TS, never "reactant" / "product"; only Rust's exact spelling, so `irc:ts`
+  is not canonical and is shown raw); a whole-job ref (`job:<id>`), `molecule:` and `smiles:` carry no
+  frame label. `chainLinks(chain)` gives
   each element the frame its successor was seeded from; `chainEndText(end)` is the end of the chain as
   stored ("джерело видалено (<ref>)", "молекула <id>", "SMILES <s>", a cycle or cap saying the chain is not
   whole, an unreadable ref shown raw), `null` for a root. `chainEnding(chain)` is the old end of the

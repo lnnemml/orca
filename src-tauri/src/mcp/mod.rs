@@ -103,6 +103,8 @@ mod group_tree_tests;
 #[cfg(test)]
 mod header_tests;
 #[cfg(test)]
+mod irc_source_tests;
+#[cfg(test)]
 mod organize_tests;
 #[cfg(test)]
 mod preflight_tests;
