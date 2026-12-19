@@ -147,7 +147,8 @@ never written (I: an xTB sub-job artifact). Measured from the trj files against 
     is only −1.377478 kcal/mol.
   - The criterion met is the IRC gradient: max|G| 0.001560 < 0.002, RMS 0.000473 < 0.0005.
   - The structure is still on the flat region next to the TS: it is 0.457 Å (max |Δd|) from the TS.
-- **`71eb295a`** (r2SCAN-3c): F converged at step 40, 8.61 kcal/mol below the TS. B stopped at its 20th frame,
+- **`71eb295a`** (r2SCAN-3c): F converged at its own iteration 18 (row 40 of the combined PATH SUMMARY, which lists B reversed, then the TS,
+  then F), 8.61 kcal/mol below the TS. B stopped at its 20th frame,
   −1.70 kcal/mol, with max|G| 0.003272.
 - **An Opt from the non-converged `71eb295a` B end** reached the same reactant, but in a different, unfolded
   conformer: 8.05 kcal/mol below the TS, RMSD 1.25 Å from the end. On a flat surface the Opt does not stay in the

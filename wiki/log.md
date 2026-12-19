@@ -18776,12 +18776,20 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
     below the TS, RMSD 1.25 Å from the end. On a flat surface, "an Opt finishes the descent" does not keep the
     conformer basin.
   - A Freq from any end is P3 PROPOSED (`ctl:p3`), so nothing is accepted as a minimum without Anton.
-- **Follow-ups → unit G1b (Anton, before G2):**
+- **Follow-ups → unit G1d (Anton, before G2):**
   - add to `irc_end` the end's energy relative to the TS, max|G| / RMS(G) of the last frame, and the frame count,
     taken from the IRC PATH SUMMARY. This needs a rule-#10 probe of that block's format, and PARSER_VERSION 9;
   - add the `irc:` forms to the `get_geometry` / `measure` descriptions.
 - **Other notes from the live check:**
-  - `get_results.converged` is null for IRC jobs; it could be derived from the two verdicts (a candidate for G1b).
+  - `get_results.converged` is null for IRC jobs; it could be derived from the two verdicts (a candidate for G1d).
   - The research session notes that ωB97X-3c energies count valence electrons only (ECP); no test compares energies
     across levels.
+
+## [2026-12-19] lint | G1 docs: the follow-up unit renamed G1d; IRC step numbering made exact
+- The G1 follow-up unit (the `irc_end` energy, gradient and frame count; the read-tool descriptions) is renamed from
+  "G1b" to **G1d**. "G1b" already names the Phase-5 overnight-suspend check ("not ticked before G1b", ROADMAP 5.4).
+  Found by the narrow re-verify of G1; changed in the milestone entry above, the ADR-029 status line and the ROADMAP
+  wave-3 line.
+- `orca/irc.md`: "F converged at step 40" read like F's own step. It is now F's own iteration 18, which is row 40 of
+  the combined IRC PATH SUMMARY (B reversed, the TS, then F).
 

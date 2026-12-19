@@ -1,6 +1,6 @@
 # ADR-029: Geometry by operations — Part I, derived sources
 
-**Status:** **Accepted** (Anton, 2026-12-18), revision 3. Anchors at `7b49718`. Unit G1 ✅: verified (CODE A+B, tree `8c1db80`); live and chemistry gates passed 2026-12-19. **G1b** (the `irc_end`
+**Status:** **Accepted** (Anton, 2026-12-18), revision 3. Anchors at `7b49718`. Unit G1 ✅: verified (CODE A+B, tree `8c1db80`); live and chemistry gates passed 2026-12-19. **G1d** (the `irc_end`
  energy, gradient and frame count; the read-tool descriptions) comes next, before G2; G2–G3 not started.
 - **Forks.** D1–D12 were decided by Anton on 2026-12-18, each on the orchestrator's lean. After DESIGN round 1, Anton
   decided four more: E1–E4. After DESIGN round 2, two more: E5–E6.
