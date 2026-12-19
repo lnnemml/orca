@@ -1,7 +1,7 @@
 # ADR-029: Geometry by operations — Part I, derived sources
 
-**Status:** **Accepted** (Anton, 2026-12-18), revision 3. Anchors at `7b49718`. Unit G1 ✅: verified (CODE A+B, tree `8c1db80`); live and chemistry gates passed 2026-12-19. **G1d** (the `irc_end`
- energy, gradient and frame count; the read-tool descriptions) comes next, before G2; G2–G3 not started.
+**Status:** **Accepted** (Anton, 2026-12-18), revision 3. Anchors at `7b49718`. Unit G1 ✅ (`19b8609`). Unit G1d ✅: verified (CODE A+B, tree `b9a25a9`); live and chemistry gates passed
+ 2026-12-19; G2–G3 not started.
 - **Forks.** D1–D12 were decided by Anton on 2026-12-18, each on the orchestrator's lean. After DESIGN round 1, Anton
   decided four more: E1–E4. After DESIGN round 2, two more: E5–E6.
 - **DESIGN round 1: FAIL** (2 HIGH, 8 MED, 7 LOW). Both HIGHs were confirmed on real files:
@@ -91,6 +91,14 @@ Anton, 2026-12-18, at the G1 Part B greenlight (from the G1 CODE review), each o
     ends too. That is stricter, and fails closed.
 - **E10. An end equal to the TS is refused.** The last trajectory frame within 1e-3 Å (max \|Δd\|) of the TS → R4.
   ORCA's `_trj` excludes the TS (measured), so this only closes a "TS served as an endpoint" path.
+
+Anton, 2026-12-19, from the G1 live check (unit G1d):
+- **E11. An IRC end shows its energy relative to the TS, its gradient and its frame count** (§2a), read at parse from
+  ORCA's IRC PATH SUMMARY. The `get_geometry` / `measure` descriptions list the `irc:` forms. **Accepted by Anton, 2026-12-19,**
+  after a narrow DESIGN review (PASS WITH FINDINGS, all applied).
+- **E12. No parse warning for a direction that did not run.** An `Absent` verdict already says "not run". A warning
+  would be listed by `get_results` and the results card on every forward-only IRC, as if it were a parse problem.
+  Per-end check 1 therefore leaves the detail `None` silently. Anton decided this on 2026-12-19, at G1d Part B.
 
 ## Decision
 
@@ -222,6 +230,84 @@ lineage gains them with no second field (ADR-031 §10).
 - **F and B mean nothing chemical.** The sign relative to the `.hess` mode flipped between the two measured xTB TSs.
   Every label, in MCP results and in the UI, is "F" / "B" (ORCA's forward / backward), never "reactant" /
   "product". The read tools report each end's verdict alongside its geometry.
+
+### 2a. The end's detail — unit G1d (E11; measured: [irc.md](../orca/irc.md) § The IRC PATH SUMMARY block)
+
+*(Narrow DESIGN review, 2026-12-19: PASS WITH FINDINGS. Every finding is applied in this text: the TS index is pinned
+to the trj counts, the stored shape is additive, the cross-check has its own constant, and the field names carry
+their sign.)*
+
+**The stored shape is additive.** The shape is fixed, so v8 rows still read.
+- `IrcSummary` keeps `forward` / `backward: IrcEndVerdict` unchanged, and gains two optional fields:
+  `forward_detail` / `backward_detail: Option<IrcEndDetail>`, with `#[serde(default)]`.
+- `IrcEndDetail { frames: u32, end_minus_ts_eh: f64, max_grad_eh_per_bohr: f64, rms_grad_eh_per_bohr: f64 }`.
+- `IrcSummary` stops deriving `Eq` (it now holds `f64`). So does `convergence::OutputScan`, which carries the
+  scanned block (as built, G1d Part A). Wherever an `Eq` bound needs it, the verdict-only types keep
+  theirs.
+- **Test:** a literal v8 JSON row (`{"forward":"converged","backward":"max_iterations"}`) reads back with its verdicts
+  intact and both details `None`.
+- PARSER_VERSION 8 → 9. The re-parse is the full bulk one, because `reparse_stale_jobs` is keyed on the version.
+- **Rejected alternative:** computing the detail at resolve time. That would stream `output.out` on every MCP call
+  (rule #5).
+
+**How it is read.** In the existing single streaming pass (`convergence::output_scan_from_reader`, rule #5), the pass
+keeps fixed-size state: the header lines, the first row, the TS row (with a count of TS tags), the running last row,
+the step counter and the block count. It never holds the whole file.
+- **Block-level checks.** A failure leaves **both** details `None` and records a `parse_warnings` entry naming the
+  check:
+  - exactly one `IRC PATH SUMMARY` block;
+  - the literal line `All gradients are in Eh/Bohr.` is present;
+  - the column header carries the literals `E(Eh)` and `dE(kcal/mol)`, so the units come from the file (rule #11);
+  - exactly one row tagged ` <= TS`;
+  - `Step` runs 1..N without a gap;
+  - the block is terminated: the scan does not end inside the rows (`BlockCheck::Unterminated`; as built in G1d Part B,
+    from the Part A CODE review).
+- **Per-end checks, for direction D.** A failure leaves **that** direction's detail `None`, with a `parse_warnings`
+  entry. The banner verdict is kept either way, because it has its own source.
+  1. `verdict(D) ≠ Absent`. When it fails, **no warning** is written (E12): the verdict already records "not run";
+  2. **the TS index is pinned to the trj counts:** t == |B trj| and N − 1 − t == |F trj|. A missing trj file counts as
+     0, and both equalities must hold for either detail;
+  3. the end row is row 0 for B, only when t > 0, and row N − 1 for F, only when N − 1 > t. It is never located by
+     position alone;
+  4. `round(E_trj_last(D), 6)` equals the end row's `E(Eh)`, where `E_trj_last(D)` comes from **D's own** trj file.
+     The comparison is made after rounding, never as float equality;
+  5. the TS row's dE is exactly `0.000000`;
+  6. **the cross-check:** |dE_row − (E_end − E_TS) × 627.508| < 1e-3 kcal/mol.
+     - 627.508 is **ORCA's print factor**, named as its own constant (`ORCA_IRC_DE_FACTOR`), used only here, and never
+       used to display a value.
+     - Worst case at |ΔE| = 0.12 Eh: 6.40e-4 kcal. Measured residual: at most 6.21e-4.
+     - The app's `HARTREE_TO_KCAL_MOL` (627.5094740631) would go red above about 0.6 Eh, which is why it is not used.
+- **What the fields hold.**
+  - `frames` = t for B, and N − 1 − t for F.
+  - `end_minus_ts_eh` = E_end − E_TS, from the `E(Eh)` column: Eh, the canonical unit.
+  - The gradients are the end row's last two numbers, in Eh/Bohr.
+  - The TS row's own gradient is never read as data. Measured: it printed `0.000000` in the forward-only run.
+- **Parsing.** Rows are whitespace-split, because the columns shift when |dE| ≥ 10 (measured). The block ends at the
+  first line that is not a row.
+- **Errors.** A trj read error during parse gives `detail = None` with a warning. It never fails the parse; the Mayer
+  reader set the precedent.
+
+**How it is shown.**
+- The read tools' `irc_end` gains `frames`, `end_minus_ts_eh`, `end_minus_ts_kcal_mol`, `max_grad_eh_per_bohr` and
+  `rms_grad_eh_per_bohr`, always beside `verdict`.
+- The sign is "the end minus the TS": negative means the end lies below the TS.
+- kcal/mol is computed once, at display, with `parse::units::HARTREE_TO_KCAL_MOL`. It differs from ORCA's printed
+  column by at most 1.8e-4 kcal at 74 kcal/mol.
+- An absent detail is **omitted** from `irc_end`, and a `detail_absent` reason says why:
+  - "parsed before v9 — re-parse this job" (`parser_version` < 9);
+  - or the failed check named by the parse warning.
+- The values of a `max_iterations` end are those of a point on the path, not of a stationary point. The verdict
+  beside them says so.
+- Size: up to about 550 bytes per `irc_end` (a quoted warning is capped at 400), far inside `RESULT_CAP_BYTES`
+  (40 000).
+
+**Descriptions.** `get_geometry` lists `/irc:F|B|TS` (629 bytes as built, inside its 700-byte cap) and names the sign of
+`end_minus_ts`. `measure` and `compare_geometry` inherit this through "as in get_geometry".
+
+**Not in G1d:**
+- `get_results.converged` for an IRC job. Deriving it from the verdicts would change P3 for job sources, so it is
+  decided separately.
+- E8 for `mode:` / `get_mode` on a multi-step IRC job (§7).
 
 ### 3. B3 — SOLVATOR (measured: [solvator.md](../orca/solvator.md))
 

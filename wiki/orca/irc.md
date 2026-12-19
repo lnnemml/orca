@@ -69,6 +69,53 @@ per-direction banner is the only text signal. Each endpoint was then optimized (
 
 Bond connectivity (covalent radii × 1.2) did not change between an endpoint and its minimum in any case.
 
+## The IRC PATH SUMMARY block (M, 8 outputs, read 2026-12-19, G1d probe)
+
+One block per `output.out`, printed **after both directions finish** (not per direction), immediately before the
+`SUGGESTED CITATIONS` list. Read from 8 IRC outputs: the six xTB probes (`p1a`, `p1a-m100`, `p1c`, `p1c-m100`, `p1d`,
+`p1e` = `! OptTS IRC`) and the two research DFT jobs (`71eb295a` r2SCAN-3c both directions, `a7ae475b` wB97X-3c
+forward only). Layout is identical in all of them (no DFT/xTB/OptTS difference, no scientific notation, no extra columns):
+
+```text
+---------------------------------------------------------------
+                       IRC PATH SUMMARY
+---------------------------------------------------------------
+All gradients are in Eh/Bohr.
+
+Step        E(Eh)      dE(kcal/mol)  max(|G|)   RMS(G)
+   1        -5.503996   -73.181350    0.002811  0.001412
+   ...
+  21        -5.387374    0.000000    0.000060  0.000034 <= TS
+   ...
+  41        -5.471992   -53.098755    0.002554  0.001419
+
+--------------------------------
+SUGGESTED CITATIONS FOR THIS RUN
+```
+
+- **Rows.** `Step` runs 1..N. Order is **B reversed (B end first), the TS, then F (F end last)**; `N = nB + 1 + nF`, the
+  TS row is step `nB + 1` and is marked with the suffix ` <= TS` (once per block). `nB`/`nF` equal the frame counts of
+  `input_IRC_B_trj.xyz`/`input_IRC_F_trj.xyz` (`Full_trj` has N frames). Every non-TS row equals, digit for digit, the row of the
+  direction's own iteration table (iteration 0 = the first displaced point; the B table runs outward from the TS).
+- **A forward-only run** (`Direction forward`) has the TS as **row 1**, then F: the first row is not a B end. Locate the
+  ends relative to the `<= TS` row, never by "first row = B". A backward-only run was not run (UNDETERMINED).
+- **`dE` is relative to the TS row**: `dE = (E - E_TS) * 627.508` kcal/mol (max residual 6.21e-4 kcal with 627.508 (6.6e-4 with 627.5095) against the 6-decimal `E`, 8/8;
+  not relative to the lowest point or the first row). Against the 12-decimal `Full_trj` energies the best constant is 627.508(1),
+  not 627.5095 (a 2e-6 relative difference). The TS row's `dE` is exactly `0.000000`. dE is almost always negative but not always:
+  `a7ae475b` step 2 (the first displaced F point) is **+0.974562**.
+- **`E` agrees with the trj files**: `round(E_trj, 6) == E(Eh)` for every frame of every `_F_trj`/`_B_trj` (the comments hold 11-12 decimals);
+  the end rows equal the last trj frames, and the TS row equals the `Full_trj` frame `nB` and the run's `FINAL SINGLE POINT ENERGY`.
+- **Gradients** are in Eh/Bohr (file literal; the TS row equals the SCF `MAX gradient`/`RMS gradient` printed for the TS to the
+  printed precision). They are the per-iteration values. A direction prints `THE IRC HAS CONVERGED` **iff its last iteration has
+  max|G| < 0.002 and RMS < 0.0005 (Eh/Bohr)** (15/15 directions; `p1c-m100` B met max but not RMS and stopped at MaxIter).
+  The TS row's own gradient is not data: it is small (3e-6 .. 1.8e-4) except in the forward-only run, where it printed `0.000000`
+  although the SCF gradient at the TS was 5e-5.
+- **Parsing.** Columns are not fixed width after `E`: a dE with a 2-digit integer part shifts the last two columns one place.
+  Split on whitespace; stop at the first line that is not a row (the blank line before the 32-dash terminator). Rows are
+  55-56 characters, 61 with the tag. One block per output; a restart is UNDETERMINED.
+- The block does not mark which end is converged: the per-direction banner above it is the only text signal (see
+  "Endpoints are not guaranteed minima"). A max-iterations end has the same row shape.
+
 ## F / B is not reactant / product (UNDETERMINED as a rule)
 
 In all four observations the F end was the higher-energy one (HCN: F = HNC; HCOH: F = HCOH, B = H₂ + CO), but

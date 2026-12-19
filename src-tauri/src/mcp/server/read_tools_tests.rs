@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::lifecycle::{Hooks, LifecycleEnv, McpLifecycle};
 use super::listener::{kernel_peer_uid, own_uid};
-use super::read_tools::{error_text, output_request, respond, served_text, ReadOutputArgs, GET_JOB, LIST_JOBS};
+use super::read_tools::{error_text, output_request, respond, served_text, ReadOutputArgs, COMPARE_GEOMETRY, GET_GEOMETRY, GET_JOB, LIST_JOBS, MEASURE};
 use super::service::{bounded_error_text, ConnState, HostPaths, ARGUMENT_ERROR_PREFIX, BUSY, RECOVERY_SENTENCE};
 use super::test_support::{eventually, no_write_seams, tool_text, Client, Ran, RecordingDb, Scratch};
 use super::REQUESTS_PER_CONNECTION;
@@ -320,6 +320,38 @@ fn get_job_describes_the_retry_links() {
     assert_eq!(GET_JOB.len(), GET_JOB_LEN, "[ctl:desc_retry] the measured length");
     assert!(GET_JOB.len() < description_cap("get_job"));
 }
+
+/// ADR-029 §2a: `get_geometry`'s description lists the `irc:` forms, the `irc_end` fields and the sign
+/// of `end_minus_ts`, word for word, under its cap, at the measured length; `measure` and
+/// `compare_geometry` point to it for `irc_end`. NEGATIVE CONTROL (`ctl:desc_geom_irc`): replace the
+/// sign clause with a same-length filler → the length pin stays green and the says-loop is red.
+#[test]
+fn get_geometry_describes_the_irc_ends_and_their_sign() {
+    for says in [
+        "job:<id>/goat:<k>, job:<id>/irc:F|B|TS or molecule:<id>",
+        "An irc:F|B end adds irc_end: end, verdict, frames, end_minus_ts_eh and _kcal_mol",
+        "(end_minus_ts < 0 means the end lies below the TS)",
+        "max_ and rms_grad_eh_per_bohr, or detail_absent saying why they are missing.",
+    ] {
+        assert!(GET_GEOMETRY.contains(says), "[ctl:desc_geom_irc] get_geometry says `{says}`: {GET_GEOMETRY}");
+    }
+    assert!(MEASURE.contains("source and irc_end as in get_geometry."), "{MEASURE}");
+    assert!(COMPARE_GEOMETRY.contains("(sources, and a_/b_irc_end, as in get_geometry)"), "{COMPARE_GEOMETRY}");
+    assert_eq!(
+        (GET_GEOMETRY.len(), MEASURE.len(), COMPARE_GEOMETRY.len()),
+        (GET_GEOMETRY_LEN, MEASURE_LEN, COMPARE_GEOMETRY_LEN),
+        "the measured description lengths"
+    );
+    for (name, d) in [("get_geometry", GET_GEOMETRY), ("measure", MEASURE), ("compare_geometry", COMPARE_GEOMETRY)] {
+        assert!(d.contains(RECOVERY_SENTENCE) && d.len() < description_cap(name), "{name}: {} bytes", d.len());
+    }
+}
+
+/// The measured lengths of the three geometry reads' descriptions, bytes, with the 55-byte recovery
+/// sentence (ADR-029 G1d: 398 → 629, 454 → 466, 612 → 631, each of `< 700`).
+const GET_GEOMETRY_LEN: usize = 629;
+const MEASURE_LEN: usize = 466;
+const COMPARE_GEOMETRY_LEN: usize = 631;
 
 /// The measured description lengths, bytes, with the 55-byte recovery sentence (ADR-027 B13
 /// amendment, item 8) and the 75-byte retarget clause (M4d amendment, item 5: 1,095 → 1,170 of

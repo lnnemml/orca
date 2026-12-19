@@ -20,11 +20,11 @@
 
 use serde::Serialize;
 
-use super::geometry::{measure_atoms, Measured, GEOMETRY_MAX_ATOMS};
+use super::geometry::{irc_end_of, measure_atoms, IrcEndView, Measured, GEOMETRY_MAX_ATOMS};
 use super::superpose::{superpose, SuperposeError, V3};
 use super::{echo, ToolError};
 use crate::error::AppError;
-use crate::mcp::classify::{IrcEndStatus, SourceAtom};
+use crate::mcp::classify::SourceAtom;
 use crate::parse::elements::{is_cation_element, perception_radius_angstrom};
 
 /// Bonded iff the distance is below this multiple of the radius sum (the sidecar's and the scene's).
@@ -223,12 +223,12 @@ pub fn compare_atoms(a: &[SourceAtom], b: &[SourceAtom], atoms: Option<&[usize]>
 pub struct CompareView {
     pub a: String,
     pub b: String,
-    /// For an IRC end as `a` / `b`: its direction and ORCA's verdict for it (ADR-029 §5). Absent for
-    /// every other source.
+    /// For an IRC end as `a` / `b`: its direction, ORCA's verdict and the end's detail, or why it is
+    /// absent, as `get_geometry`'s `irc_end` (ADR-029 §2a, §5). Absent for every other source.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub a_irc_end: Option<IrcEndStatus>,
+    pub a_irc_end: Option<IrcEndView>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub b_irc_end: Option<IrcEndStatus>,
+    pub b_irc_end: Option<IrcEndView>,
     #[serde(flatten)]
     pub comparison: Comparison,
 }
@@ -243,9 +243,10 @@ pub fn compare_geometry(conn: &rusqlite::Connection, a: &str, b: &str, atoms: Op
             return Err(ToolError::refused(format!("`atoms` has {} indices, above the cap of {GEOMETRY_MAX_ATOMS}", at.len())));
         }
     }
-    let (_, sa) = super::geometry::read_source(conn, a)?;
-    let (_, sb) = super::geometry::read_source(conn, b)?;
+    let (ra, sa) = super::geometry::read_source(conn, a)?;
+    let (rb, sb) = super::geometry::read_source(conn, b)?;
     let comparison = compare_atoms(&sa.atoms, &sb.atoms, atoms)?;
-    let view = CompareView { a: a.to_string(), b: b.to_string(), a_irc_end: sa.irc_end, b_irc_end: sb.irc_end, comparison };
+    let (a_irc_end, b_irc_end) = (irc_end_of(conn, &ra, &sa)?, irc_end_of(conn, &rb, &sb)?);
+    let view = CompareView { a: a.to_string(), b: b.to_string(), a_irc_end, b_irc_end, comparison };
     super::within_cap(view, super::RESULT_CAP_BYTES)
 }

@@ -17,6 +17,11 @@
 //! The scan is fed line by line from the one streamed pass over `output.out`
 //! (`convergence::output_scan_from_reader`, rule #5); nothing here reads a file.
 //!
+//! # The end's detail ([`path_summary`], ADR-029 §2a)
+//! The same pass reads ORCA's `IRC PATH SUMMARY` block; after its checks against the two
+//! trajectories, each end gets an [`IrcEndDetail`] (frames, `E(end) − E(TS)`, gradient) beside its
+//! verdict, or `None` with a `parse_warnings` entry naming the failed check.
+//!
 //! # The endpoint ([`read_endpoint`])
 //! The **last frame** of `input_IRC_F_trj.xyz` / `input_IRC_B_trj.xyz` (E5): the one endpoint source
 //! that both xTB and DFT runs write and that a remote collect brings down. The files are read whole
@@ -108,14 +113,28 @@ pub enum IrcEndVerdict {
     Unknown,
 }
 
-/// Both directions' verdicts, stored in `ParsedResults.irc` (parser v8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Both directions' verdicts (parser v8) and each end's detail (parser v9, ADR-029 §2a), stored in
+/// `ParsedResults.irc`. The shape is additive: a v8 row (`{"forward":…,"backward":…}`) reads back
+/// with its verdicts and both details `None`. No `Eq`: the detail holds `f64`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct IrcSummary {
     pub forward: IrcEndVerdict,
     pub backward: IrcEndVerdict,
+    /// The F end's detail from the `IRC PATH SUMMARY` block, or `None`: the block or one of the
+    /// F end's checks failed (the reason is a `parse_warnings` entry), or the row predates v9.
+    #[serde(default)]
+    pub forward_detail: Option<IrcEndDetail>,
+    /// The B end's detail, as [`Self::forward_detail`].
+    #[serde(default)]
+    pub backward_detail: Option<IrcEndDetail>,
 }
 
 impl IrcSummary {
+    /// The verdicts alone, with no detail (what the banner scan knows).
+    pub fn verdicts(forward: IrcEndVerdict, backward: IrcEndVerdict) -> Self {
+        IrcSummary { forward, backward, forward_detail: None, backward_detail: None }
+    }
+
     /// The verdict of direction `d`.
     pub fn of(&self, d: IrcDirection) -> IrcEndVerdict {
         match d {
@@ -123,6 +142,23 @@ impl IrcSummary {
             IrcDirection::B => self.backward,
         }
     }
+}
+
+/// One IRC end as ORCA's `IRC PATH SUMMARY` block prints it (ADR-029 §2a, decision E11), read at
+/// parse by [`path_summary::end_details`] after its checks. Energies are Eh, gradients Eh/Bohr: the
+/// units come from the block's own literals (rule #11). Measured: `wiki/orca/irc.md`
+/// § The IRC PATH SUMMARY block.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct IrcEndDetail {
+    /// The end's frame count: the rows on its side of the TS row, which equals its trajectory's
+    /// frame count (checked).
+    pub frames: u32,
+    /// `E(end) − E(TS)` from the block's `E(Eh)` column, Eh. Negative: the end lies below the TS.
+    pub end_minus_ts_eh: f64,
+    /// The end row's `max(|G|)`, Eh/Bohr.
+    pub max_grad_eh_per_bohr: f64,
+    /// The end row's `RMS(G)`, Eh/Bohr.
+    pub rms_grad_eh_per_bohr: f64,
 }
 
 /// The banner that ends a converged direction (measured, `wiki/orca/irc.md`).
@@ -161,7 +197,7 @@ impl Default for IrcBannerScan {
     fn default() -> Self {
         IrcBannerScan {
             open: None,
-            summary: IrcSummary { forward: IrcEndVerdict::Absent, backward: IrcEndVerdict::Absent },
+            summary: IrcSummary::verdicts(IrcEndVerdict::Absent, IrcEndVerdict::Absent),
         }
     }
 }
@@ -331,6 +367,8 @@ fn max_distance_change(frame: &[[f64; 3]], ts: &[[f64; 3]]) -> f64 {
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
+
+pub mod path_summary;
 
 #[cfg(test)]
 pub(crate) mod tests;

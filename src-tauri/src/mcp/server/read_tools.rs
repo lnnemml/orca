@@ -18,7 +18,8 @@
 //!   dropped before the file is read ([`read_output_at`]);
 //! - `get_geometry`, `measure` and `compare_geometry` on a `scan:`, `neb:`, `goat:` or `irc:F|B`
 //!   source hold the lock across the resolver's bounded, size-capped file reads of that job's
-//!   directory, as the app's own commands that read them do. That is allowed: only an `.await` under the lock is forbidden;
+//!   directory, as the app's own commands that read them do (an `irc:F|B` end's detail is read from
+//!   the stored results under the same hold). That is allowed: only an `.await` under the lock is forbidden;
 //! - `get_mode` reads the jobs' stored results under the lock and each job's `input.hess` masses after
 //!   it is released; `get_goat_ensemble` reads the job row under the lock and the ensemble and the
 //!   streamed `output.out` after it; `get_profile` reads every member's row in one statement under one
@@ -133,20 +134,23 @@ const GET_RESULTS: &str = concat!(
     recovery_sentence!()
 );
 
-const GET_GEOMETRY: &str = concat!(
+pub(super) const GET_GEOMETRY: &str = concat!(
     "A stored geometry as xyz text (Å), with charge, multiplicity and their source. source is ",
-    "job:<id>, job:<id>/scan:<k>, job:<id>/neb:<k|ts>, job:<id>/goat:<k> or molecule:<id>; a job ",
-    "source needs a job that finished successfully. Atom indices here and in measure are 0-based ",
-    "(the first atom is 0). Refused above 600 atoms: use measure instead. ",
+    "job:<id>, job:<id>/scan:<k>, job:<id>/neb:<k|ts>, job:<id>/goat:<k>, job:<id>/irc:F|B|TS or ",
+    "molecule:<id>; a job source needs a job that finished successfully. An irc:F|B end adds ",
+    "irc_end: end, verdict, frames, end_minus_ts_eh and _kcal_mol (end_minus_ts < 0 means the end ",
+    "lies below the TS), max_ and rms_grad_eh_per_bohr, or detail_absent saying why they are missing. ",
+    "Atom indices here and in measure are 0-based (the first atom is 0). Refused above 600 atoms: ",
+    "use measure instead. ",
     recovery_sentence!()
 );
 
-const MEASURE: &str = concat!(
+pub(super) const MEASURE: &str = concat!(
     "A distance (Å), angle (degrees, 0 to 180, the middle index is the vertex) or dihedral (degrees, ",
     "0 to 360) on a stored geometry, by 2, 3 or 4 atom indices, 0-based (the first atom is 0), in ",
     "ASE's convention. Quote this number rather than computing it. Degenerate input (an index out of ",
-    "range, a repeated index, coincident atoms, collinear atoms in a dihedral) is refused. source as ",
-    "in get_geometry. ",
+    "range, a repeated index, coincident atoms, collinear atoms in a dihedral) is refused. source and ",
+    "irc_end as in get_geometry. ",
     recovery_sentence!()
 );
 
@@ -192,8 +196,9 @@ const LIST_GROUPS: &str = concat!(
     recovery_sentence!()
 );
 
-const COMPARE_GEOMETRY: &str = concat!(
-    "Compares two stored geometries a and b (sources as in get_geometry) atom by atom, 0-based: ",
+pub(super) const COMPARE_GEOMETRY: &str = concat!(
+    "Compares two stored geometries a and b (sources, and a_/b_irc_end, as in get_geometry) atom by ",
+    "atom, 0-based: ",
     "rmsd_ang after superposing b on a (rotation_determined false for <3 or collinear atoms), ",
     "max_abs_distance_delta_ang with its pair_indices, and pairs that became bonded or not ",
     "(d < 1.2 x the covalent radius sum; distances Å) in bonds_formed/broken, s-block contacts ",

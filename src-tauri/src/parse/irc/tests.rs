@@ -53,7 +53,7 @@ fn max_abs(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
 #[test]
 fn each_direction_takes_the_banner_under_its_own_heading() {
     use IrcEndVerdict::*;
-    let want = |f, b| IrcSummary { forward: f, backward: b };
+    let want = IrcSummary::verdicts;
     assert_eq!(verdicts("p1c-h2co-irc"), want(Converged, MaxIterations), "[ctl:heading] HCOH: F converged, B MaxIter 20");
     assert_eq!(verdicts("dft-a7ae475b"), want(Converged, Absent), "[ctl:heading] `Direction forward`: no BACKWARD heading");
     assert_eq!(verdicts("dft-71eb295a"), want(Converged, MaxIterations), "r2SCAN-3c: F converged, B MaxIter");
@@ -76,7 +76,7 @@ fn the_verdict_edges_are_honest() {
     let bwd = "         *                          BACKWARD IRC                     *\n";
     let conv = "                      ***            THE IRC HAS CONVERGED          ***\n";
     let max = "         *  MAXIMUM NUMBER OF ITERATIONS REACHED - STOPPING IRC RUN  *\n";
-    let both = |f, b| IrcSummary { forward: f, backward: b };
+    let both = IrcSummary::verdicts;
     assert_eq!(scan(""), both(Absent, Absent));
     assert_eq!(scan("Storing full IRC trajectory in .... input_IRC_Full_trj.xyz\n IRC PATH SUMMARY\n"), both(Absent, Absent));
     assert_eq!(scan(&format!("{fwd}    0  -6.99\n")), both(Unknown, Absent), "a heading cut off before its banner");

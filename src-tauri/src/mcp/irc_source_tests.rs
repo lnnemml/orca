@@ -155,16 +155,19 @@ fn a_v8_parse_stores_the_irc_verdict_of_an_irc_job() {
     use IrcEndVerdict::*;
     let db = TestDb::new("irc-parse");
     let stored = |id: &str| read_job_results(&db.conn, id).unwrap().unwrap();
+    // The verdicts alone: from v9 the stored summary also carries each end's detail (tested in
+    // `a_v9_parse_stores_each_irc_end_detail`).
+    let verdicts = |id: &str| stored(id).irc.map(|s| IrcSummary::verdicts(s.forward, s.backward));
     irc_job(&db, "hcoh", "p1c-h2co-irc");
     irc_job(&db, "fwd", "dft-a7ae475b");
     irc_job(&db, "both", "dft-71eb295a");
     irc_job(&db, "optts", "p1e-hcn-optts-irc");
-    assert_eq!(PARSER_VERSION, 8);
-    assert_eq!(stored("hcoh").parser_version, 8);
-    assert_eq!(stored("hcoh").irc, Some(IrcSummary { forward: Converged, backward: MaxIterations }));
-    assert_eq!(stored("fwd").irc, Some(IrcSummary { forward: Converged, backward: Absent }));
-    assert_eq!(stored("both").irc, Some(IrcSummary { forward: Converged, backward: MaxIterations }));
-    assert_eq!(stored("optts").irc, Some(IrcSummary { forward: Converged, backward: Converged }));
+    assert_eq!(PARSER_VERSION, 9);
+    assert_eq!(stored("hcoh").parser_version, 9);
+    assert_eq!(verdicts("hcoh"), Some(IrcSummary::verdicts(Converged, MaxIterations)));
+    assert_eq!(verdicts("fwd"), Some(IrcSummary::verdicts(Converged, Absent)));
+    assert_eq!(verdicts("both"), Some(IrcSummary::verdicts(Converged, MaxIterations)));
+    assert_eq!(verdicts("optts"), Some(IrcSummary::verdicts(Converged, Converged)));
     assert_eq!(stored("optts").converged, Some(true), "the OptTS of `! OptTS IRC` converged");
     assert_eq!(stored("hcoh").converged, None, "a plain IRC has no optimization verdict");
 
@@ -172,7 +175,7 @@ fn a_v8_parse_stores_the_irc_verdict_of_an_irc_job() {
     let dir = parsed_job(&db.conn, &db.dir, "silent", "p1c-h2co-irc", &input_of_case("p1c-h2co-irc"));
     std::fs::write(dir.join("output.out"), "no IRC heading here\n").unwrap();
     assert!(matches!(parse_and_store(&db.conn, "silent", dir.to_str().unwrap(), &input_of_case("p1c-h2co-irc")), ParseOutcome::Parsed));
-    assert_eq!(stored("silent").irc, Some(IrcSummary { forward: Absent, backward: Absent }));
+    assert_eq!(verdicts("silent"), Some(IrcSummary::verdicts(Absent, Absent)));
 
     // The same files under a non-IRC input: no verdict stored.
     parsed_job(&db.conn, &db.dir, "plain", "p1c-h2co-irc", &inline_input("p1c-h2co-irc", "! XTB\n"));
@@ -183,6 +186,73 @@ fn a_v8_parse_stores_the_irc_verdict_of_an_irc_job() {
     std::fs::remove_file(dir.join("output.out")).unwrap();
     assert!(matches!(parse_and_store(&db.conn, "noout", dir.to_str().unwrap(), &input_of_case("p1c-h2co-irc")), ParseOutcome::Parsed));
     assert_eq!(stored("noout").irc, None);
+}
+
+// ───────────────────────────── the end's detail (§2a, G1d) ─────────────────────────────
+
+/// A v9 parse stores each IRC end's detail from the `IRC PATH SUMMARY` block, through the real
+/// `parse_and_store`: both ends of the r2SCAN-3c run (B 20 frames, −1.7033 kcal/mol at ORCA's
+/// 627.508; F 19 frames, −8.6143), the forward-only run's F end with its B detail `None` and no IRC
+/// warning at all (ADR-029 E12: the `Absent` verdict says "not run"; NEGATIVE CONTROL
+/// `ctl:absent_warn`). A trajectory that cannot be read leaves the details `None` with a
+/// warning and the job still `Parsed`; a non-IRC job gets no IRC warning.
+#[test]
+fn a_v9_parse_stores_each_irc_end_detail() {
+    use crate::parse::irc::path_summary::BLOCK_WARNING_PREFIX;
+    let db = TestDb::new("irc-detail");
+    let stored = |id: &str| read_job_results(&db.conn, id).unwrap().unwrap();
+    let is_irc_warning = |w: &String| w.starts_with("IRC end detail (");
+    irc_job(&db, "both", "dft-71eb295a");
+    irc_job(&db, "fwd", "dft-a7ae475b");
+
+    let both = stored("both");
+    let irc = both.irc.unwrap();
+    let (b, f) = (irc.backward_detail.unwrap(), irc.forward_detail.unwrap());
+    assert_eq!((b.frames, f.frames), (20, 19));
+    assert!((b.end_minus_ts_eh - (-1048.824085 - -1048.821370)).abs() < 1e-9);
+    assert!((b.end_minus_ts_eh * 627.508 - -1.703300).abs() < 1e-3);
+    assert!((f.end_minus_ts_eh * 627.508 - -8.614264).abs() < 1e-3);
+    assert_eq!((b.max_grad_eh_per_bohr, b.rms_grad_eh_per_bohr), (0.003272, 0.000549));
+    assert!(!both.parse_warnings.iter().any(is_irc_warning), "{:?}", both.parse_warnings);
+
+    let fwd = stored("fwd");
+    let irc = fwd.irc.unwrap();
+    assert_eq!(irc.backward_detail, None);
+    let f = irc.forward_detail.unwrap();
+    assert_eq!((f.frames, f.max_grad_eh_per_bohr, f.rms_grad_eh_per_bohr), (6, 0.001560, 0.000473));
+    assert!((f.end_minus_ts_eh * 627.508 - -1.377478).abs() < 1e-3);
+    assert_eq!(irc.backward, IrcEndVerdict::Absent, "the verdict records that B did not run");
+    assert!(!fwd.parse_warnings.iter().any(|w| w.contains("IRC end detail")), "[ctl:absent_warn] E12: {:?}", fwd.parse_warnings);
+
+    // A trajectory that is not an xyz the tokenizer reads to its end: details None, a warning, Parsed.
+    let dir = irc_job(&db, "cut", "dft-71eb295a");
+    let trj = dir.join(IrcDirection::B.trj_file_name());
+    let text = std::fs::read_to_string(&trj).unwrap();
+    std::fs::write(&trj, format!("{text}not a frame\n")).unwrap();
+    let input = input_of_case("dft-71eb295a");
+    assert!(matches!(parse_and_store(&db.conn, "cut", dir.to_str().unwrap(), &input), ParseOutcome::Parsed));
+    let cut = stored("cut");
+    let irc = cut.irc.unwrap();
+    assert_eq!((irc.forward_detail, irc.backward_detail), (None, None));
+    assert_eq!((irc.forward, irc.backward), (IrcEndVerdict::Converged, IrcEndVerdict::MaxIterations), "the verdicts are kept");
+    let warnings: Vec<&String> = cut.parse_warnings.iter().filter(|w| is_irc_warning(w)).collect();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().all(|w| w.contains("`input_IRC_B_trj.xyz` could not be read")), "{warnings:?}");
+
+    // An output with no block: one block-level warning, both None.
+    let dir = irc_job(&db, "noblock", "dft-71eb295a");
+    let out = std::fs::read_to_string(dir.join("output.out")).unwrap();
+    let cut_at = out.find("IRC PATH SUMMARY").unwrap();
+    std::fs::write(dir.join("output.out"), &out[..cut_at]).unwrap();
+    assert!(matches!(parse_and_store(&db.conn, "noblock", dir.to_str().unwrap(), &input), ParseOutcome::Parsed));
+    let noblock = stored("noblock");
+    assert_eq!(noblock.irc.map(|s| (s.forward_detail, s.backward_detail)), Some((None, None)));
+    let warnings: Vec<&String> = noblock.parse_warnings.iter().filter(|w| is_irc_warning(w)).collect();
+    assert_eq!(warnings, vec![&format!("{BLOCK_WARNING_PREFIX}expected exactly one `IRC PATH SUMMARY` block, found 0")]);
+
+    // The same files under a non-IRC input: no IRC summary, no IRC warning.
+    parsed_job(&db.conn, &db.dir, "plain", "p1c-h2co-irc", &inline_input("p1c-h2co-irc", "! XTB\n"));
+    assert!(!stored("plain").parse_warnings.iter().any(is_irc_warning));
 }
 
 // ───────────────────────────── the resolution rules (§2) ─────────────────────────────
@@ -563,21 +633,181 @@ fn the_read_tools_report_an_irc_ends_direction_and_verdict() {
     let b = IrcEndStatus { end: IrcDirection::B, verdict: IrcEndVerdict::MaxIterations };
     let f = IrcEndStatus { end: IrcDirection::F, verdict: IrcEndVerdict::Converged };
 
+    // From G1d the view also carries the end's detail (`the_read_tools_show_each_irc_ends_detail_beside_its_verdict`);
+    // here only the direction and the verdict are compared.
+    let status = |j: &serde_json::Value| serde_json::json!({ "end": j["end"], "verdict": j["verdict"] });
     let g = get_geometry(&db.conn, "job:hcoh/irc:B").unwrap();
-    assert_eq!(g.irc_end, Some(b), "[ctl:read_verdict]");
+    assert_eq!(g.irc_end.as_ref().map(|v| v.status), Some(b), "[ctl:read_verdict]");
     let json = serde_json::to_value(&g).unwrap();
-    assert_eq!(json["irc_end"], serde_json::json!({ "end": "B", "verdict": "max_iterations" }), "[ctl:read_verdict] {json}");
+    assert_eq!(status(&json["irc_end"]), serde_json::json!({ "end": "B", "verdict": "max_iterations" }), "[ctl:read_verdict] {json}");
     assert_eq!(g.source_kind, "irc_end");
 
     let m = serde_json::to_value(measure(&db.conn, "job:hcoh/irc:F", &[0, 1]).unwrap()).unwrap();
-    assert_eq!(m["irc_end"], serde_json::json!({ "end": "F", "verdict": "converged" }), "{m}");
+    assert_eq!(status(&m["irc_end"]), serde_json::json!({ "end": "F", "verdict": "converged" }), "{m}");
 
     let c = compare_geometry(&db.conn, "job:hcoh/irc:F", "job:hcoh/irc:TS", None).unwrap();
-    assert_eq!((c.a_irc_end, c.b_irc_end), (Some(f), None));
+    assert_eq!((c.a_irc_end.as_ref().map(|v| v.status), c.b_irc_end.as_ref().map(|v| v.status)), (Some(f), None));
     let c = serde_json::to_value(&c).unwrap();
     assert_eq!(c["a_irc_end"]["verdict"], "converged", "{c}");
     assert!(c.get("b_irc_end").is_none(), "{c}");
 
     let ts = serde_json::to_value(get_geometry(&db.conn, "job:hcoh/irc:TS").unwrap()).unwrap();
     assert!(ts.get("irc_end").is_none(), "{ts}");
+}
+
+// ───────────────────────────── G1d Part B: the end's detail in the read tools ─────────────────────────────
+
+/// The `irc_end` object of a read tool's JSON result, by key.
+fn irc_end_json(v: &serde_json::Value, key: &str) -> serde_json::Map<String, serde_json::Value> {
+    v[key].as_object().unwrap_or_else(|| panic!("no `{key}` object in {v}")).clone()
+}
+
+fn num(o: &serde_json::Map<String, serde_json::Value>, key: &str) -> f64 {
+    o.get(key).and_then(serde_json::Value::as_f64).unwrap_or_else(|| panic!("no number `{key}` in {o:?}"))
+}
+
+/// The numeric detail keys, which an absent detail omits.
+const DETAIL_KEYS: [&str; 5] = ["frames", "end_minus_ts_eh", "end_minus_ts_kcal_mol", "max_grad_eh_per_bohr", "rms_grad_eh_per_bohr"];
+
+/// `get_geometry`, `measure` and `compare_geometry` show an IRC end's detail beside its verdict, in
+/// the JSON the client receives (ADR-029 §2a): the r2SCAN-3c B end (MaxIter) 20 frames, −1.70
+/// kcal/mol, max|G| 0.003272; its F end −8.61; the forward-only run's F end −1.38, 6 frames. The sign
+/// is the end minus the TS: every end lies below its TS, so every value is negative. kcal/mol is
+/// exactly `end_minus_ts_eh × HARTREE_TO_KCAL_MOL`, and within 1e-3 of ORCA's printed dE. Every
+/// numeric key names its unit (rule #11). The forward-only run's B end is refused as not run, never
+/// shown as a failed parse. NEGATIVE CONTROLS: `ctl:sign` — compute `E_TS − E_end` in
+/// `path_summary::end_detail` → red; `ctl:kcal_factor` — convert with `ORCA_IRC_DE_FACTOR` in
+/// `IrcEndView::of` → the exact equality is red.
+#[test]
+fn the_read_tools_show_each_irc_ends_detail_beside_its_verdict() {
+    use super::tools::compare::compare_geometry;
+    use super::tools::geometry::{get_geometry, measure};
+    use super::tools::test_support::unitless_numeric_keys;
+    use crate::parse::units::HARTREE_TO_KCAL_MOL;
+    let db = TestDb::new("irc-detail-reads");
+    irc_job(&db, "both", "dft-71eb295a");
+    irc_job(&db, "fwd", "dft-a7ae475b");
+
+    // Each end: (verdict, frames, the printed dE in kcal/mol, max|G|, RMS(G)) from its PATH SUMMARY row.
+    let check = |o: &serde_json::Map<String, serde_json::Value>, label: &str, want: (&str, u64, f64, f64, f64)| {
+        let (verdict, frames, printed_kcal, max, rms) = want;
+        assert_eq!(o["verdict"], verdict, "{label}: the verdict beside the numbers");
+        assert_eq!(o["frames"], frames, "{label}");
+        let (eh, kcal) = (num(o, "end_minus_ts_eh"), num(o, "end_minus_ts_kcal_mol"));
+        assert!(eh < 0.0 && kcal < 0.0, "[ctl:sign] {label}: the end lies below the TS, so end − TS < 0: {eh} Eh, {kcal} kcal/mol");
+        assert!((kcal - printed_kcal).abs() < 1e-3, "[ctl:sign] {label}: {kcal} kcal/mol against ORCA's printed {printed_kcal}");
+        assert_eq!(kcal, eh * HARTREE_TO_KCAL_MOL, "[ctl:kcal_factor] {label}: kcal/mol is converted with HARTREE_TO_KCAL_MOL, once");
+        assert_eq!((num(o, "max_grad_eh_per_bohr"), num(o, "rms_grad_eh_per_bohr")), (max, rms), "{label}");
+        assert!(!o.contains_key("detail_absent"), "{label}: {o:?}");
+        assert_eq!(unitless_numeric_keys(&serde_json::Value::Object(o.clone()), &["frames"]), Vec::<String>::new(), "{label}");
+    };
+
+    let g = serde_json::to_value(get_geometry(&db.conn, "job:both/irc:B").unwrap()).unwrap();
+    let b = irc_end_json(&g, "irc_end");
+    assert_eq!(b["end"], "B");
+    check(&b, "71eb B", ("max_iterations", 20, -1.703300, 0.003272, 0.000549));
+    assert!((num(&b, "end_minus_ts_eh") - (-1048.824085 - -1048.821370)).abs() < 1e-9);
+
+    let m = serde_json::to_value(measure(&db.conn, "job:both/irc:F", &[0, 1]).unwrap()).unwrap();
+    check(&irc_end_json(&m, "irc_end"), "71eb F", ("converged", 19, -8.614264, 0.001265, 0.000498));
+
+    let c = serde_json::to_value(compare_geometry(&db.conn, "job:fwd/irc:F", "job:fwd/irc:TS", None).unwrap()).unwrap();
+    check(&irc_end_json(&c, "a_irc_end"), "a7ae F", ("converged", 6, -1.377478, 0.001560, 0.000473));
+    assert!(c.get("b_irc_end").is_none(), "irc:TS has no irc_end: {c}");
+    let c = serde_json::to_value(compare_geometry(&db.conn, "job:both/irc:F", "job:both/irc:B", None).unwrap()).unwrap();
+    assert_eq!((irc_end_json(&c, "a_irc_end")["frames"].clone(), irc_end_json(&c, "b_irc_end")["frames"].clone()), (serde_json::json!(19), serde_json::json!(20)));
+
+    // The forward-only run's B end did not run: the source is refused as not run, and no read path
+    // calls that a parse failure (its stored warning is never shown as a detail_absent).
+    for refused in [
+        get_geometry(&db.conn, "job:fwd/irc:B").map(|_| ()),
+        measure(&db.conn, "job:fwd/irc:B", &[0, 1]).map(|_| ()),
+        compare_geometry(&db.conn, "job:fwd/irc:F", "job:fwd/irc:B", None).map(|_| ()),
+    ] {
+        let text = refused.expect_err("a direction that did not run is not a source").to_string();
+        assert!(text.contains("the IRC job ran no B direction"), "{text}");
+        assert!(!text.contains("not read") && !text.contains("parse") && !text.contains("detail"), "{text}");
+    }
+}
+
+/// An absent detail is omitted, never zeroed or guessed, and `detail_absent` says why: a row parsed
+/// before v9 asks for a re-parse; a v9 row quotes the parse warning for that end — the end's own
+/// check (the other end still shown) or the block-level one (both ends). The pure core: a direction
+/// that did not run says so (not a parse failure); a v9 row with no warning says that no warning
+/// names why; a long warning is cut to `DETAIL_ABSENT_MAX_BYTES`. NEGATIVE CONTROL
+/// (`ctl:absent_reason`): leave `detail_absent` out of the result (`#[serde(skip_serializing)]` on
+/// it) → red.
+#[test]
+fn an_absent_irc_end_detail_is_omitted_with_its_reason() {
+    use super::tools::compare::compare_geometry;
+    use super::tools::geometry::{get_geometry, IrcEndDetailView, IrcEndView, DETAIL_ABSENT_MAX_BYTES};
+    use crate::parse::irc::path_summary::{end_warning_prefix, BLOCK_WARNING_PREFIX};
+    let db = TestDb::new("irc-detail-absent");
+    let input = input_of_case("dft-71eb295a");
+    let shown_keys = |o: &serde_json::Map<String, serde_json::Value>| DETAIL_KEYS.iter().filter(|k| o.contains_key(**k)).copied().collect::<Vec<_>>();
+    let absent = |reference: &str| {
+        let v = serde_json::to_value(get_geometry(&db.conn, reference).unwrap()).unwrap();
+        let o = irc_end_json(&v, "irc_end");
+        assert_eq!(shown_keys(&o), Vec::<&str>::new(), "{reference}: an absent detail is omitted: {o:?}");
+        assert!(o.contains_key("verdict"), "{reference}: the verdict stays: {o:?}");
+        o.get("detail_absent").and_then(|r| r.as_str()).map(str::to_string).unwrap_or_else(|| panic!("[ctl:absent_reason] {reference}: no reason: {o:?}"))
+    };
+
+    // Parsed before v9: the stored row as a v8 parse wrote it (verdicts, no details, no IRC warning).
+    irc_job(&db, "old", "dft-71eb295a");
+    let json: String = db.conn.query_row("SELECT data_json FROM results WHERE job_id = 'old'", [], |r| r.get(0)).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    v["parser_version"] = serde_json::json!(8);
+    let irc = v["irc"].as_object_mut().unwrap();
+    irc.remove("forward_detail");
+    irc.remove("backward_detail");
+    db.conn.execute("UPDATE results SET data_json = ?1, parser_version = 8 WHERE job_id = 'old'", [v.to_string()]).unwrap();
+    for end in ["F", "B"] {
+        assert_eq!(absent(&format!("job:old/irc:{end}")), "the end's detail is not stored (parser v8): parsed before v9 — re-parse this job", "[ctl:absent_reason]");
+    }
+
+    // A failed per-end check: the B end row's printed dE off by 6e-3 kcal/mol, re-parsed. B quotes its
+    // own warning; F is still shown.
+    let dir = irc_job(&db, "bad", "dft-71eb295a");
+    let out = std::fs::read_to_string(dir.join("output.out")).unwrap();
+    let block = out.find("IRC PATH SUMMARY").unwrap();
+    let edited = format!("{}{}", &out[..block], out[block..].replacen("-1048.824085   -1.703300", "-1048.824085   -1.709300", 1));
+    assert_ne!(edited, out);
+    std::fs::write(dir.join("output.out"), edited).unwrap();
+    assert!(matches!(parse_and_store(&db.conn, "bad", dir.to_str().unwrap(), &input), ParseOutcome::Parsed));
+    let why = absent("job:bad/irc:B");
+    assert!(why.starts_with(&end_warning_prefix(IrcDirection::B)) && why.contains("dE -1.709300 kcal/mol") && why.contains("over the 1e-3 budget"), "[ctl:absent_reason] {why}");
+    let f = serde_json::to_value(get_geometry(&db.conn, "job:bad/irc:F").unwrap()).unwrap();
+    assert_eq!(irc_end_json(&f, "irc_end")["frames"], 19, "the F end is not blamed for B's check: {f}");
+
+    // A failed block-level check: the `Eh/Bohr` line gone, re-parsed. Both ends quote it.
+    let dir = irc_job(&db, "noeh", "dft-71eb295a");
+    let out = std::fs::read_to_string(dir.join("output.out")).unwrap();
+    std::fs::write(dir.join("output.out"), out.replacen("All gradients are in Eh/Bohr.\n", "", 1)).unwrap();
+    assert!(matches!(parse_and_store(&db.conn, "noeh", dir.to_str().unwrap(), &input), ParseOutcome::Parsed));
+    let block_why = format!("{BLOCK_WARNING_PREFIX}the line `All gradients are in Eh/Bohr.` is missing, so the gradient unit is not the file's");
+    assert_eq!((absent("job:noeh/irc:F"), absent("job:noeh/irc:B")), (block_why.clone(), block_why), "[ctl:absent_reason]");
+    let c = serde_json::to_value(compare_geometry(&db.conn, "job:noeh/irc:F", "job:noeh/irc:B", None).unwrap()).unwrap();
+    for side in ["a_irc_end", "b_irc_end"] {
+        let o = irc_end_json(&c, side);
+        assert!(o.contains_key("detail_absent") && shown_keys(&o).is_empty(), "[ctl:absent_reason] {side}: {o:?}");
+    }
+
+    // The pure core on the stored v9 row of a run where both details were read.
+    let stored = read_job_results(&db.conn, "old").unwrap().unwrap();
+    let mut v9 = read_job_results(&db.conn, "noeh").unwrap().unwrap();
+    assert_eq!(stored.parser_version, 8);
+    let reason = |view: IrcEndView| match view.detail {
+        IrcEndDetailView::Absent { detail_absent } => detail_absent,
+        shown => panic!("expected an absent detail, got {shown:?}"),
+    };
+    let not_run = IrcEndStatus { end: IrcDirection::B, verdict: IrcEndVerdict::Absent };
+    let why = reason(IrcEndView::of(not_run, &v9));
+    assert_eq!(why, "the IRC B direction did not run");
+    v9.parse_warnings.clear();
+    let f = IrcEndStatus { end: IrcDirection::F, verdict: IrcEndVerdict::Converged };
+    assert_eq!(reason(IrcEndView::of(f, &v9)), "the end's detail is not stored, and no parse warning of parser v9 names why");
+    v9.parse_warnings = vec![format!("{}{}", end_warning_prefix(IrcDirection::F), "x".repeat(2_000))];
+    let long = reason(IrcEndView::of(f, &v9));
+    assert!(long.len() <= DETAIL_ABSENT_MAX_BYTES && long.ends_with('…') && long.starts_with(&end_warning_prefix(IrcDirection::F)), "{} bytes", long.len());
 }

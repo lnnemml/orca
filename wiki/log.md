@@ -18793,3 +18793,183 @@ Closes the fail-open the Part A CODE review found (ADR-027 W3-D amendment, item 
 - `orca/irc.md`: "F converged at step 40" read like F's own step. It is now F's own iteration 18, which is row 40 of
   the combined IRC PATH SUMMARY (B reversed, the TS, then F).
 
+## [2026-12-19] probe | IRC PATH SUMMARY block format (G1d; 8 outputs, read-only)
+Prober, with no new ORCA run. It read the six xTB probes and the two research DFT IRC jobs. Recorded in `orca/irc.md`
+§ The IRC PATH SUMMARY block.
+- **One block per output**, printed after both directions. The TS row is tagged ` <= TS`, and its dE is exactly 0.
+- **Row order:** B reversed, then the TS, then F, with N = nB + 1 + nF (8/8). The frame counts equal the trj counts.
+  A forward-only run puts the **TS in row 1**, so the ends must be located relative to the tag.
+- **dE is relative to the TS:** (E − E_TS) × 627.508(1) kcal/mol. A positive dE occurs once (+0.974562).
+- `round(E_trj, 6) == E(Eh)` for every trj frame.
+- **Gradients are in Eh/Bohr.** The banner reads converged exactly when max|G| < 0.002 and RMS < 0.0005 (15/15).
+- **The TS row's gradient is not data:** it printed 0.000000 in the forward-only run.
+- The columns shift when |dE| ≥ 10, so rows are split on whitespace.
+- **Undetermined:** a backward-only run, and a restart.
+
+## [2026-12-19] decision | ADR-029 E11 drafted — the IRC end's ΔE, gradient and frame count (unit G1d)
+- New §2a, from the probe above. The design:
+  - the detail is read at parse from the PATH SUMMARY;
+  - the ends are located relative to the TS tag;
+  - ΔE is computed in Eh from the `E(Eh)` column, with the kcal/mol column as a cross-check;
+  - gradients are in Eh/Bohr by the literal line;
+  - the TS row's gradient is never used;
+  - a failed post-condition (one block and one TS row; TS dE = 0; N = nB + 1 + nF equal to the trj counts; the end E
+    equal to the trj last frame to 6 decimals; the dE cross-check) gives `detail` None and keeps the verdict;
+  - PARSER_VERSION 9;
+  - the `get_geometry` description lists `irc:`.
+- Out of G1d: `get_results.converged` for IRC jobs (it would change P3), and E8 for `mode:`/`get_mode`.
+- Next: a narrow verifier DESIGN on §2a, then Anton's acceptance, then implementer G1d.
+- **Narrow DESIGN on §2a: PASS WITH FINDINGS** (3 MED, 5 LOW). All of them are applied:
+  - the TS index is pinned to the trj counts (t == |B trj|, N − 1 − t == |F trj|), each end is checked against its
+    own trj, and `verdict ≠ Absent` is required;
+  - block-level and per-end checks are separated, each with a `parse_warnings` entry;
+  - the stored shape is additive (`forward_detail` / `backward_detail` with `serde(default)`), and a v8 row still
+    reads;
+  - the cross-check has its own constant, `ORCA_IRC_DE_FACTOR` = 627.508; the app's 627.5094740631 would go red
+    above about 0.6 Eh;
+  - the column-header literals are asserted;
+  - the field names are `end_minus_ts_*`, with the sign stated;
+  - an absent detail is omitted with a reason (stale vs. failed check);
+  - the residual figure is 6.21e-4.
+- **E11 / §2a accepted by Anton, 2026-12-19.** Next: implementer G1d, opus (Part A: the parse, the storage, the tests;
+  Part B: the reads and the descriptions).
+
+## [2026-12-19] feat | G1d Part A — the IRC end's detail at parse (ADR-029 §2a)
+Implementer, opus. Uncommitted, STOP-AND-REPORT before Part B (the read tools' `irc_end` and the descriptions).
+- **Shape (additive).** `IrcSummary` keeps `forward` / `backward` and gains `forward_detail` / `backward_detail:
+  Option<IrcEndDetail>` with `#[serde(default)]`. `IrcEndDetail { frames, end_minus_ts_eh, max_grad_eh_per_bohr,
+  rms_grad_eh_per_bohr }`. `IrcSummary` and `OutputScan` drop `Eq` (both now hold `f64`). `IrcSummary::verdicts(f, b)`
+  builds the verdict-only value.
+- **Reader** (`parse/irc/path_summary.rs`). `PathSummaryScan` rides the one streamed pass (`output_scan_from_reader`)
+  with fixed-size state. Then `end_details` checks the block against `read_trj` (shared `XyzFile`, 64 MB cap; new
+  `frame_count` / `last_frame_energy`).
+  - Block-level checks: one block, the `Eh/Bohr` literal, `E(Eh)` + `dE(kcal/mol)`, one ` <= TS`, `Step` 1..N.
+  - Per-end checks: not `Absent`; t == |B trj| and N − 1 − t == |F trj|; end row by the TS index; own-trj energy to
+    6 dp; TS dE = 0; the cross-check at `ORCA_IRC_DE_FACTOR` = 627.508.
+  - A failure is `None` plus a `parse_warnings` entry. A trj read error never fails the parse.
+- **`PARSER_VERSION` 8 → 9.** The pins in `mcp/irc_source_tests.rs` move to 9. Every v8 row now reads as stale.
+- **Fixtures.** The `output.out` excerpts of `p1c`, `p1e`, `71eb295a` and `a7ae475b` are extended verbatim through
+  the block (README updated).
+- **Tests and controls** (`parse/irc/path_summary/tests.rs`, 13 tests; plus `a_v9_parse_stores_each_irc_end_detail`
+  in `mcp/irc_source_tests.rs`). Each control was applied, run, then restored with its sha256 confirmed:
+  - `the_end_row_is_located_from_the_ts_row`, control `ctl:end_row` (drop `if t > 0`): red, "[ctl:end_row] a
+    forward-only run has no B end row". Through `end_details` the a7ae B end is also held by checks 1 and 4.
+  - `the_ts_index_is_pinned_to_the_trajectory_counts`, control `ctl:ts_pin` (drop `t != b_frames`): red, "[ctl:ts_pin]
+    lost: a detail was stored". The "lost TS row" case is the one only the B equality sees. A tag moved one row
+    breaks both equalities.
+  - `each_end_is_checked_against_its_own_trajectory`, control `ctl:own_trj` (use the other trj): red, "[ctl:own_trj]".
+  - `the_cross_check_uses_orcas_print_factor`, control `ctl:de_factor` (`HARTREE_TO_KCAL_MOL`): red, "differs from …
+    by 1.47e-3, over the 1e-3 budget" on the synthetic 1 Eh end.
+  - `a_block_level_failure_leaves_both_details_absent_and_names_the_check` (9 cases), control `ctl:block_header` (drop
+    the columns check): red, "[ctl:block_header] header without E(Eh): a detail was stored".
+  - `the_ts_row_gradient_is_not_read_as_data`, control `ctl:ts_grad` (take the TS row's gradient): red.
+  - `a_v8_irc_row_still_reads`, control `ctl:v8_shape`. **Finding:** removing `#[serde(default)]` alone stays
+    **green**, because serde reads a missing `Option` field as `None`. The alternative control (make the field
+    required with `deserialize_with`) goes red: "missing field `forward_detail`".
+  - Also: `every_real_end_detail_equals_its_path_summary_row`, `the_re_emitted_block_reads_as_the_original`,
+    `the_trajectory_energy_is_compared_after_rounding`, `a_ts_row_with_a_nonzero_de_is_refused`,
+    `rows_are_whitespace_tokens_and_the_block_ends_at_the_first_non_row`,
+    `an_unreadable_trajectory_gives_absent_details_with_a_warning`.
+- **Counts:** the full `cargo test -j 2 -- --test-threads=2` gives lib **2141 passed, 0 failed, 42 ignored**, plus
+  7 passed in the integration target. No new warning.
+- Next: verifier CODE on Part A, then Anton's greenlight, then Part B.
+
+## [2026-12-19] feat | G1d Part B — the IRC end's detail in the reads, F-side pin control, unterminated block
+Implementer, opus. This builds on Part A (tree `d14791c`, verifier CODE PASS WITH FINDINGS). It is uncommitted, and stops
+to report before the verifier.
+- **The reads (ADR-029 §2a, "How it is shown").** `get_geometry`, `measure` and `compare_geometry`
+  (`a_irc_end` / `b_irc_end`) carry an `IrcEndView` on an `irc:F|B` source:
+  - `end` and `verdict`, then either:
+    - `frames`, `end_minus_ts_eh`, `end_minus_ts_kcal_mol`, `max_grad_eh_per_bohr` and `rms_grad_eh_per_bohr`; or
+    - no numbers, and `detail_absent` with the reason.
+  - The type rules out a number without its verdict and an omission without a reason. `IrcEndDetailView` is
+    `Shown {…}` or `Absent { detail_absent }`, flattened beside the flattened `IrcEndStatus`.
+  - kcal/mol is `end_minus_ts_eh × HARTREE_TO_KCAL_MOL`, computed once, in `IrcEndView::of`.
+  - The reasons, in order:
+    - `parser_version` < 9 → "the end's detail is not stored (parser v8): parsed before v9 — re-parse this job";
+    - else the stored warning for that end (its own entry, else the block-level one), verbatim, cut to 400 bytes;
+    - else a statement that no parse warning names why.
+  - A direction that did not run is still refused by the resolver (`IrcEndAbsent`).
+- **E12 (Anton, 2026-12-19, from this unit's fork).** A direction that did not run gets no `parse_warnings` entry:
+  `end_details` maps `EndCheck::Absent` to a silent `None`. A forward-only run now carries no IRC-detail warning, and
+  the two Part A assertions say so. Control `ctl:absent_warn` (write the warning for `Absent` again) → red in both tests: "[ctl:absent_warn] a7ae: not run is no parse warning (E12)", left `["IRC end detail (B) not read: the
+  direction did not run (verdict absent)"]`, and "[ctl:absent_warn] E12: […]" in `a_v9_parse_stores_each_irc_end_detail`.
+  - `irc_end_of` re-reads the job's stored results under the same lock. The resolver and the classifier types are
+    unchanged.
+  - `UNIT_SUFFIXES` (the unit walk in test support) gains `_eh_per_bohr`.
+- **Descriptions.**
+  - `get_geometry` lists `job:<id>/irc:F|B|TS`, the `irc_end` fields, and "(end_minus_ts < 0 means the end lies below
+    the TS)": 398 → **629** bytes.
+  - `measure` says "source and irc_end as in get_geometry": 454 → **466**.
+  - `compare_geometry` says "(sources, and a_/b_irc_end, as in get_geometry)": 612 → **631**.
+  - All three are pinned, each under 700.
+- **Part A findings, applied.**
+  - MED: the F half of the TS pin now has its own cases.
+  - LOW: a block that the output ends inside is a block-level failure, `BlockCheck::Unterminated`.
+  - LOW: the doc figure is now "6.21e-4 at 627.508".
+- **Tests → control → red line.** Each control was applied, run, then restored, with its sha256 confirmed.
+  - `the_ts_index_is_pinned_to_the_trajectory_counts` (cases added: "lost F row" and "long F trj"). Control
+    `ctl:ts_pin_f` (drop `|| after != f_frames`) → red: "[ctl:ts_pin_f] lost F row: a detail was stored" (F
+    `frames: 18`).
+  - `a_block_cut_inside_its_rows_leaves_both_details_absent` (`output.out` cut to `0.001265  0.0004` at EOF). Control
+    `ctl:block_unterminated` (drop the `At::Rows` check) → red: "[ctl:block_unterminated] a truncated RMS was stored",
+    left `Some(0.0004)`.
+  - `the_read_tools_show_each_irc_ends_detail_beside_its_verdict`. Values: 71eb B 20 frames, −1.7037 kcal/mol
+    (printed −1.703300), max 0.003272; 71eb F 19 frames, −8.6144; a7ae F 6 frames, −1.3774. Three controls:
+    - `ctl:sign` (`E_TS − E_end` in `end_detail`) → red at `frames`: the parse cross-check refuses the flipped end,
+      so the read shows `detail_absent`.
+    - A display-side variant (both values negated in `IrcEndView::of`) → red: "[ctl:sign] 71eb B: … 0.002715… Eh,
+      1.7036… kcal/mol".
+    - `ctl:kcal_factor` (`ORCA_IRC_DE_FACTOR` at display) → red: "[ctl:kcal_factor] 71eb B", −1.7036842 against
+      −1.7036882. A tolerance check would miss a 4e-6 difference, so the assertion is value-exact.
+  - `an_absent_irc_end_detail_is_omitted_with_its_reason`. The cases: a v8-shaped row; a B dE edited by 6e-3, where
+    B quotes its cross-check warning and F is still shown; no `Eh/Bohr` line, where both ends quote the block
+    warning; and the pure core (not run, no warning, a 2 000-byte warning cut). Control `ctl:absent_reason`
+    (`#[serde(skip_serializing)]` on `detail_absent`) → red: "[ctl:absent_reason] job:old/irc:F: no reason".
+  - `get_geometry_describes_the_irc_ends_and_their_sign`. Control `ctl:desc_geom_irc` (a same-length filler for
+    "(end_minus_ts < 0 means the end ") → the length pin stays green, and the says-loop goes red.
+  - `the_read_tools_report_an_irc_ends_direction_and_verdict` (G1) now compares only `end` and `verdict`. Its control
+    `ctl:read_verdict` was re-run → red: left `None`.
+- **Counts.** The full `cargo test -j 2 -- --test-threads=2` gives lib **2145 passed, 0 failed, 42 ignored** (Part A
+  had 2141, plus 4 new tests), and 7 passed in the integration target. No new warning. The first full run was red on
+  the description test. The controls driver restored each file with `shutil.copy2`, which keeps the old mtime, so cargo
+  reused the build of the last control (the filler). The contents were identical by sha256. After a `touch`, the
+  re-run is green. The earlier red lines stand, because each control writes its file fresh, which forces a rebuild.
+- Next: verifier CODE on Part A + B, then Anton's live check of an `irc_end` in a real session, then the commit.
+
+## [2026-12-19] milestone | G1d (the IRC end's detail) — verified, live and chemistry gates passed
+- **Verifier CODE on G1d Part A+B, with E12: PASS WITH FINDINGS.** The findings are LOW and INFO only.
+  - Tree `b9a25a9` matched at the start and after the restores.
+  - It is the first full run of this tree, after the laptop rebooted during the implementer's last run: lib 2145
+    passed, `mcp_relay_bin` 7 passed.
+  - All 12 controls bit, each restored with a fresh write plus `touch`, so cargo rebuilt.
+  - The hunt checked: a v8 row shows "parsed before v9"; a forward-only run has no warning in `get_results` or in
+    `parse_warnings`; a long reason is cut at 400 bytes; the result sizes are far under the cap.
+- **The LOW applied here:** ADR §2a now lists the unterminated-block check.
+- **Live gate (research session, MCP, 2026-12-19).** Anton re-parsed `71eb295a` and `a7ae475b` between the two steps.
+  - Before the re-parse: `irc_end` = `{verdict, detail_absent: "…parsed before v9 — re-parse this job"}`, with no
+    numbers.
+  - After the re-parse:
+    - `71eb295a` B: 20 frames, `end_minus_ts_eh` −0.002715, −1.7037 kcal/mol, max 0.003272 / RMS 0.000549,
+      `max_iterations`.
+    - `71eb295a` F: 19 frames, −0.013728 Eh, −8.6145 kcal/mol, 0.001265 / 0.000498, `converged`.
+    - `a7ae475b` F: 6 frames, −0.002195 Eh, −1.3774 kcal/mol, 0.001560 / 0.000473.
+    - Frames, Eh differences, gradients and verdicts equal the PATH SUMMARY exactly. The sign is right: negative
+      means the end lies below the TS.
+  - `get_results` for the forward-only run: `warnings: []`. That is E12.
+  - `compare_geometry` and `measure` carry the full `irc_end`.
+  - Anton checked the results card of `a7ae475b` in the app: no spurious warning.
+- **Chemistry gate: passed (Anton).**
+  - kcal/mol is (E_end − E_TS) × 627.5095, computed from the 6-decimal Eh column. It differs from ORCA's printed dE
+    column by at most 4e-4 kcal/mol, which is no chemical difference.
+- **Follow-ups, to the start of G2 (Anton):**
+  - round at display: Eh to 6 decimals, kcal/mol to 4. This removes float noise such as −0.002715000000080181, and
+    needs no re-parse;
+  - reword the two comments made stale by E12 (`parse/irc.rs:123-124`, `mcp/irc_source_tests.rs:721`).
+- **Candidates, not decided:**
+  - a `max_above_ts` field. The highest point of the path above the TS would show a non-monotonic start such as
+    `a7ae475b`'s +0.97 kcal/mol without reading `output.out`;
+  - `get_results.converged` for IRC jobs, which would change P3.
+- **Process note.** E12 was Anton's direct decision. The verifier's CODE pass checked that ADR E12 matches the code;
+  no separate DESIGN round was run for it.
+

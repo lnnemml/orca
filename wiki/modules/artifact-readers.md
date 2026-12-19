@@ -98,9 +98,11 @@ every line to `parse::irc::IrcBannerScan` too, so the output is still read once.
 `Converged` / `MaxIterations` / `Absent` / `Unknown` (the rules in the IRC section below). For a v8
 parse of an IRC job it is always `Some`: an output with no heading is `Absent` / `Absent`. It is `None`
 for a non-IRC job, for an IRC job whose `output.out` could not be read (never a guessed verdict), and
-for a row stored before v8 (`#[serde(default)]`). `PARSER_VERSION` is **8**: every v7 row reads as
-stale in the re-parse list (`commands/reparse.rs`) and in the SI export's `old_parser_version`;
-re-parse stays manual. `convergence::verdict_scan_from_reader` / `verdict_scan_of_file` remain as
+for a row stored before v8 (`#[serde(default)]`). The same pass also feeds `parse::irc::path_summary::
+PathSummaryScan`, which reads the `IRC PATH SUMMARY` block (parser v9, ADR-029 §2a): `IrcSummary` then
+carries each end's detail beside its verdict (the IRC section below). `PARSER_VERSION` is **9**: every
+v8 row reads as stale in the re-parse list (`commands/reparse.rs`) and in the SI export's
+`old_parser_version`; re-parse stays manual. `convergence::verdict_scan_from_reader` / `verdict_scan_of_file` remain as
 test-only views of the optimization part (their tests are unchanged).
 
 ## The `IndexMap` post-condition (unit 1d) — one function per reader, verified not trusted
@@ -391,7 +393,7 @@ non-uniformly (three atoms by ~1 Å) passes with its Δ; non-SOLVATOR / no dir /
 the `%solvator` gate against the shared parity table. An `#[ignore]` sweep reads every local SOLVATOR
 job dir (read-only; it fails if it finds none); all 12 pass.
 
-## IRC endpoint reader — `parse/irc.rs` (ADR-029 Part I §2, E5)
+## IRC endpoint reader — `parse/irc.rs` (ADR-029 Part I §2, E5; the end's detail §2a, E11)
 The geometry behind the `job:<id>/irc:F|B` sources (`mcp-server.md`). Measured in `orca/irc.md`.
 - **The verdict** (`IrcBannerScan`, fed by the streamed pass above; it reads no file). A heading is a
   line that is exactly `*`, `FORWARD IRC` or `BACKWARD IRC` between blanks, `*` — so `Storing full IRC
@@ -422,6 +424,45 @@ The geometry behind the `job:<id>/irc:F|B` sources (`mcp-server.md`). Measured i
     refused. ORCA's `_trj` does not hold the TS, so this closes a "TS served as an endpoint" path only;
     the six real ends lie 0.455–1.33 Å (max |Δd|) from their TS.
 
+- **The end's detail** (`parse/irc/path_summary.rs`, ADR-029 §2a, decision E11; measured in
+  `orca/irc.md` § The IRC PATH SUMMARY block). `IrcSummary` keeps `forward` / `backward` and carries
+  `forward_detail` / `backward_detail: Option<IrcEndDetail>` (`#[serde(default)]`, so a v8 row reads with
+  both `None`; no `Eq`, the detail holds `f64`). `IrcEndDetail { frames: u32, end_minus_ts_eh: f64,
+  max_grad_eh_per_bohr: f64, rms_grad_eh_per_bohr: f64 }`: `frames` = the rows on the end's side of the
+  TS row, `end_minus_ts_eh` = E(end) − E(TS) from the `E(Eh)` column (negative: below the TS), the
+  gradients = the end row's last two numbers. The TS row's own gradient is never read (the forward-only
+  run prints `0.000000` there).
+  - **The scan** (`PathSummaryScan`, fed every line by `output_scan_from_reader`) keeps fixed-size state:
+    the block count, the `Eh/Bohr` and column-header flags, the first row, the TS row with the tag count,
+    the running last row, the row counter and the first `Step` gap. A row is whitespace tokens (an
+    unsigned step, four finite numbers, optionally exactly `<=` `TS`): the columns shift when |dE| ≥ 10.
+    The block ends at the first line that is not a row; an output that ends while still inside the rows
+    is a cut block (`BlockCheck::Unterminated`). `finish` gives `Result<PathBlock, BlockCheck>`, stored
+    as `OutputScan::irc_path` (`OutputScan` does not derive `Eq`).
+  - **Block-level checks** (`BlockCheck`, in this order; a failure leaves both details `None` and one
+    `parse_warnings` entry prefixed `BLOCK_WARNING_PREFIX`): exactly one block; the block terminated —
+    the output does not end inside its rows (`Unterminated`: an output cut mid-row can end on a row that
+    still parses, `0.000498` read as `0.0004`, and every other check would pass); the literal
+    `All gradients are in Eh/Bohr.`; a `Step` header carrying `E(Eh)` and `dE(kcal/mol)` (rule #11: the
+    units are the file's); exactly one ` <= TS` row; `Step` 1..N with no gap.
+  - **Per-end checks** (`EndCheck`, in this order; a failure leaves that end's detail `None` with an
+    entry prefixed `end_warning_prefix(d)`, the verdict kept): the direction ran (not `Absent`; this
+    one failure writes **no** warning, ADR-029 E12 — the verdict already says "not run", so a
+    forward-only run carries no IRC-detail warning); the TS index `t` is pinned to both trajectories, `t == |B trj|`
+    and `N − 1 − t == |F trj|` (a missing file is 0; both hold for either end); the end row is row 0 for B
+    only when `t > 0`, row `N − 1` for F only when `N − 1 > t` (`end_row`); the end row's `E(Eh)` equals
+    the end's **own** trajectory's last-frame energy after rounding both to 6 decimals; the TS row's dE is
+    exactly 0; |dE − (E_end − E_TS) × `ORCA_IRC_DE_FACTOR`| < `DE_CROSS_CHECK_KCAL_MOL` = 1e-3 kcal/mol.
+    `ORCA_IRC_DE_FACTOR` = 627.508 is ORCA's print factor, used only by this check; the app's
+    `HARTREE_TO_KCAL_MOL` would miss the printed dE by more than 1e-3 above |ΔE| ≈ 0.6 Eh.
+  - **The trajectories** (`read_trj` → `TrjRead::{Missing, Frames { count, last_energy_eh }, Unreadable}`)
+    are read whole by the shared `XyzFile` under its 64 MB cap (`frame_count`, `last_frame_energy`), only
+    for an IRC job whose block passed. A read error, or a file not read to its end (its count would be
+    short), is `Unreadable`: both details `None` with a warning naming the file (the pin needs both
+    counts), and the parse still succeeds — the Mayer precedent.
+  - `parse_and_store` runs `end_details(verdicts, block, b_trj, f_trj)` for an IRC job and appends its
+    warnings after the orbital ones.
+
 Tests (`parse/irc/tests.rs`, fixtures `tests/fixtures/irc/`): the five real outputs give their
 measured verdicts, and the edges (`Unknown`, `Absent`/`Absent`, a stray banner, a repeated heading)
 are honest; the endpoint is the last frame and equals `_IRC_F.xyz` / `_IRC_B.xyz` to ≤ 5e-7 Å; every
@@ -432,6 +473,18 @@ line after its last frame, is `Unread` (trailing blank lines pass); `NaN` / `inf
 or the last frame, and `NaN` in the TS, are `NonFinite`; a one-frame trajectory equal to the TS, and one
 5e-4 Å off, are `EndIsTs` (5e-3 Å off passes). Controls: `ctl:heading`, `ctl:last`, `ctl:first`,
 `ctl:whole_file`, `ctl:finite`, `ctl:end_is_ts` (named in the tests).
+
+Tests of the end's detail (`parse/irc/path_summary/tests.rs`; the fixture `output.out` excerpts run
+through the block): every real end equals its PATH SUMMARY row (`71eb295a` B 20 frames / −1.7033
+kcal/mol / 0.003272, F 19 / −8.6143; `a7ae475b` F 6 / −1.377478 / 0.001560 / 0.000473 and B `None`;
+`p1c`, `p1e`); the end row comes from the TS row (`ctl:end_row`); the TS row's gradient is not read
+(`ctl:ts_grad`); a moved or lost TS row fails the pin (`ctl:ts_pin`), and so do a lost F-side row and
+an F trajectory one frame longer than the rows after the TS, which only `N − 1 − t == |F trj|` sees
+(`ctl:ts_pin_f`); a block cut mid-row at EOF is refused (`ctl:block_unterminated`); swapped trajectory energies fail
+(`ctl:own_trj`); rounding to 6 decimals; a dE off by 2e-3 fails and a 1 Eh end passes at 627.508
+(`ctl:de_factor`); a nonzero TS dE; each block-level failure names its check (`ctl:block_header`); a forward-only run gives no IRC-detail warning (`ctl:absent_warn`, E12);
+row tokens and the block's end; an unreadable trajectory; a literal v8 row reads (`ctl:v8_shape`). In
+`mcp/irc_source_tests.rs`, `a_v9_parse_stores_each_irc_end_detail` runs the real `parse_and_store`.
 
 ## Seventh reader — `output.out` Mayer bond orders (Mayer-in-results)
 `parse/mayer.rs` is the first reader whose source is the **unbounded `output.out` log**, not a
@@ -480,7 +533,9 @@ honest fallback.
   covalent-ratio post-conditions).
 - `parse/irc.rs` — IRC: the per-direction verdict scan (fed by the streamed `output.out` pass) and the
   endpoint reader (last frame of `_IRC_F|B_trj.xyz`; the whole file read, finite coordinates, atom
-  order, the first-frame ratio witness and the end-is-not-the-TS check against the TS).
+  order, the first-frame ratio witness and the end-is-not-the-TS check against the TS);
+  `parse/irc/path_summary.rs` — each end's detail from the `IRC PATH SUMMARY` block (same pass),
+  checked against both trajectories.
 - `parse/mayer.rs` — `output.out` Mayer bond orders (the computed, authoritative order of the final
   structure; **streamed**, last block wins, bounds-checked; absent-is-normal).
 - `orca_json.rs` (top level) — the `orca_2json` **spawn** (ADR-009), lazy-cached in the job dir.

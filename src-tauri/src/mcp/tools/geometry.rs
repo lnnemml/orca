@@ -9,9 +9,16 @@
 //! their boundary.
 //!
 //! **An IRC end reports how it ended.** On an `irc:F` / `irc:B` source, `get_geometry`, `measure`
-//! (and `compare_geometry`, per side) carry `irc_end`: the direction (`F` / `B`, never "reactant" /
-//! "product") and ORCA's verdict for it (`converged`, `max_iterations` or `unknown`), from the stored
-//! results (ADR-029 §2, §5). The field is absent for every other source.
+//! (and `compare_geometry`, per side) carry `irc_end` ([`IrcEndView`]): the direction (`F` / `B`,
+//! never "reactant" / "product") and ORCA's verdict for it (`converged`, `max_iterations` or
+//! `unknown`), from the stored results (ADR-029 §2, §5), and beside the verdict the end's detail
+//! (§2a): `frames`, `end_minus_ts_eh` and `end_minus_ts_kcal_mol` (the end minus the TS: negative
+//! means the end lies below the TS), `max_grad_eh_per_bohr`, `rms_grad_eh_per_bohr`. kcal/mol is
+//! converted here, once, with `units::HARTREE_TO_KCAL_MOL` (rule #11), never with ORCA's print
+//! factor. When the detail is not stored the numbers are omitted and `detail_absent` says why: a row
+//! parsed before v9, or the parse warning naming the failed check. A direction that did not run is
+//! not an `irc_end` at all: the resolver refuses the source (`IrcEndAbsent`). The field is absent for
+//! every other source.
 //!
 //! **`get_geometry`** returns the source as xyz text (`xyz_ang`, 8 decimals) with its charge and
 //! multiplicity and where they come from. It is **refused above [`GEOMETRY_MAX_ATOMS`] atoms**, with a
@@ -41,10 +48,15 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::jobs::ChargeMultView;
-use super::{echo, within_cap, ToolError, RESULT_CAP_BYTES};
+use super::{clip, echo, within_cap, ToolError, RESULT_CAP_BYTES};
+use crate::error::AppError;
 use crate::mcp::classify::{IrcEndStatus, ResolvedSource, SourceAtom, SourceKind};
 use crate::mcp::resolve::{resolve_db_conn, SourceRef};
+use crate::parse::irc::path_summary::{end_warning_prefix, BLOCK_WARNING_PREFIX};
+use crate::parse::irc::{IrcDirection, IrcEndVerdict};
+use crate::parse::units::HARTREE_TO_KCAL_MOL;
 use crate::parse::xyz::XyzFile;
+use crate::results::ParsedResults;
 
 /// `get_geometry` refuses a source with more atoms than this (decision 7).
 pub const GEOMETRY_MAX_ATOMS: usize = 600;
@@ -292,6 +304,97 @@ pub(super) fn read_source(conn: &Connection, reference: &str) -> Result<(SourceR
     Ok((r, src))
 }
 
+/// The first parser version that stores an IRC end's detail (ADR-029 §2a, `results::PARSER_VERSION`).
+pub const IRC_DETAIL_PARSER_VERSION: u32 = 9;
+
+/// A `detail_absent` reason quoting a parse warning is cut to this many bytes.
+pub const DETAIL_ABSENT_MAX_BYTES: usize = 400;
+
+/// An IRC end as the read tools show it: the direction, ORCA's verdict, and beside the verdict
+/// either the end's detail or why it is absent ([`IrcEndDetailView`]). No number goes out without
+/// its verdict, and no detail is omitted without a reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IrcEndView {
+    /// `end` (`F` / `B`) and `verdict`, as the resolver read them.
+    #[serde(flatten)]
+    pub status: IrcEndStatus,
+    #[serde(flatten)]
+    pub detail: IrcEndDetailView,
+}
+
+/// An IRC end's detail as shown (flattened into [`IrcEndView`]).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum IrcEndDetailView {
+    /// From the stored `IrcEndDetail`. Energies are the end minus the TS (negative: the end lies
+    /// below the TS); gradients are the end row's, Eh/Bohr. Of a `max_iterations` end they describe
+    /// a point on the path, not a stationary point: the verdict beside them says so.
+    Shown {
+        frames: u32,
+        end_minus_ts_eh: f64,
+        /// `end_minus_ts_eh × HARTREE_TO_KCAL_MOL`, computed here, once.
+        end_minus_ts_kcal_mol: f64,
+        max_grad_eh_per_bohr: f64,
+        rms_grad_eh_per_bohr: f64,
+    },
+    /// No detail is stored; the numbers are omitted and this says why.
+    Absent { detail_absent: String },
+}
+
+impl IrcEndView {
+    /// The end `status` with its detail from the job's stored results. Pure. In order: a stored
+    /// detail is shown; a direction that did not run says so (the resolver refuses that source, so
+    /// this is not reached through it); a row parsed before v9 asks for a re-parse; otherwise the
+    /// parse warning for this end (its own, else the block-level one) is quoted, cut to
+    /// [`DETAIL_ABSENT_MAX_BYTES`].
+    pub fn of(status: IrcEndStatus, stored: &ParsedResults) -> IrcEndView {
+        let detail = stored.irc.and_then(|s| match status.end {
+            IrcDirection::F => s.forward_detail,
+            IrcDirection::B => s.backward_detail,
+        });
+        let detail = match detail {
+            Some(x) => IrcEndDetailView::Shown {
+                frames: x.frames,
+                end_minus_ts_eh: x.end_minus_ts_eh,
+                end_minus_ts_kcal_mol: x.end_minus_ts_eh * HARTREE_TO_KCAL_MOL,
+                max_grad_eh_per_bohr: x.max_grad_eh_per_bohr,
+                rms_grad_eh_per_bohr: x.rms_grad_eh_per_bohr,
+            },
+            None => IrcEndDetailView::Absent { detail_absent: absent_reason(status, stored) },
+        };
+        IrcEndView { status, detail }
+    }
+}
+
+/// Why end `status` has no stored detail (see [`IrcEndView::of`]).
+fn absent_reason(status: IrcEndStatus, stored: &ParsedResults) -> String {
+    if status.verdict == IrcEndVerdict::Absent {
+        return format!("the IRC {} direction did not run", status.end.letter());
+    }
+    let version = stored.parser_version;
+    if version < IRC_DETAIL_PARSER_VERSION {
+        return format!("the end's detail is not stored (parser v{version}): parsed before v{IRC_DETAIL_PARSER_VERSION} — re-parse this job");
+    }
+    let own = end_warning_prefix(status.end);
+    let warnings = &stored.parse_warnings;
+    match warnings.iter().find(|w| w.starts_with(&own)).or_else(|| warnings.iter().find(|w| w.starts_with(BLOCK_WARNING_PREFIX))) {
+        Some(w) => clip(w, DETAIL_ABSENT_MAX_BYTES).0,
+        None => format!("the end's detail is not stored, and no parse warning of parser v{version} names why"),
+    }
+}
+
+/// The read tools' `irc_end` for a source read by [`read_source`]: `None` unless it is an IRC end.
+/// The resolver carries only the verdict; the detail is read from the same job's stored results, on
+/// the caller's connection, under the same lock as the resolve.
+pub(super) fn irc_end_of(conn: &Connection, r: &SourceRef, src: &ResolvedSource) -> Result<Option<IrcEndView>, ToolError> {
+    let (Some(status), SourceRef::Irc { id, .. }) = (src.irc_end, r) else {
+        return Ok(None);
+    };
+    let stored = crate::results::read_job_results(conn, id)?
+        .ok_or_else(|| AppError::Internal(format!("job {id}'s results are gone after its IRC {} end was read", status.end.letter())))?;
+    Ok(Some(IrcEndView::of(status, &stored)))
+}
+
 /// `get_geometry`'s answer.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GeometryView {
@@ -299,9 +402,10 @@ pub struct GeometryView {
     pub source_kind: &'static str,
     pub atom_count: usize,
     pub charge_mult: ChargeMultView,
-    /// For an IRC end: its direction and ORCA's verdict for it. Absent for every other source.
+    /// For an IRC end: its direction, ORCA's verdict and the end's detail (or why it is absent).
+    /// Absent for every other source.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub irc_end: Option<IrcEndStatus>,
+    pub irc_end: Option<IrcEndView>,
     /// Standard xyz text: the atom count, a comment line, then `element x y z` per atom, Å.
     pub xyz_ang: String,
 }
@@ -350,7 +454,7 @@ pub fn get_geometry(conn: &Connection, reference: &str) -> Result<GeometryView, 
         source_kind: kind_name(src.kind),
         atom_count: src.atoms.len(),
         charge_mult: ChargeMultView::of(&src.charge_mult, charge_mult_source(&src, &r)),
-        irc_end: src.irc_end,
+        irc_end: irc_end_of(conn, &r, &src)?,
         xyz_ang,
     };
     within_cap(view, RESULT_CAP_BYTES)
@@ -365,21 +469,21 @@ pub struct MeasureView {
     pub elements: Vec<String>,
     #[serde(flatten)]
     pub value: Measured,
-    /// For an IRC end: its direction and ORCA's verdict for it. Absent for every other source.
+    /// For an IRC end: as [`GeometryView::irc_end`]. Absent for every other source.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub irc_end: Option<IrcEndStatus>,
+    pub irc_end: Option<IrcEndView>,
 }
 
 /// `measure`: a distance, angle or dihedral on the source, by 0-based indices.
 pub fn measure(conn: &Connection, reference: &str, indices: &[usize]) -> Result<MeasureView, ToolError> {
-    let (_, src) = read_source(conn, reference)?;
+    let (r, src) = read_source(conn, reference)?;
     let value = measure_atoms(&src.atoms, indices)?;
     let view = MeasureView {
         source: reference.to_string(),
         atom_indices: indices.to_vec(),
         elements: indices.iter().map(|&i| src.atoms[i].element.clone()).collect(),
         value,
-        irc_end: src.irc_end,
+        irc_end: irc_end_of(conn, &r, &src)?,
     };
     within_cap(view, RESULT_CAP_BYTES)
 }

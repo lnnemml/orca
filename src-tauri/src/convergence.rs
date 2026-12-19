@@ -24,6 +24,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::parse::irc::path_summary::{BlockCheck, PathBlock, PathSummaryScan};
 use crate::parse::irc::{IrcBannerScan, IrcSummary};
 use crate::result_extraction::extract_final_energy;
 
@@ -320,12 +321,17 @@ pub struct VerdictScan {
 }
 
 /// Everything the one streamed pass over `output.out` reads: the optimization verdict
-/// ([`VerdictScan`]) and the per-direction IRC verdict ([`IrcSummary`], ADR-029 §2). The IRC part is
-/// filled for any output; `parse_and_store` stores it only for an IRC job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ([`VerdictScan`]), the per-direction IRC verdict ([`IrcSummary`], ADR-029 §2) and the IRC PATH
+/// SUMMARY block ([`PathBlock`], ADR-029 §2a). The IRC parts are filled for any output;
+/// `parse_and_store` stores them only for an IRC job. No `Eq`: the block holds `f64`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutputScan {
     pub verdicts: VerdictScan,
+    /// The verdicts alone; the end details are added by `irc::path_summary::end_details`.
     pub irc: IrcSummary,
+    /// The block, or the block-level check it failed (no block in a non-IRC output is
+    /// `BlockCheck::Blocks { found: 0 }`).
+    pub irc_path: Result<PathBlock, BlockCheck>,
 }
 
 /// Classify a geometry optimization's overall convergence by **streaming** an output line by
@@ -333,7 +339,8 @@ pub struct OutputScan {
 /// optimization to finish), or [`OptVerdict::NotApplicable`] when there is none (SP / GOAT).
 /// The same single pass records whether any not-converged marker was seen, which gives
 /// [`VerdictScan::earlier_not_converged`] (no second read), and feeds every line to the IRC
-/// heading/banner scan ([`IrcBannerScan`]), which gives [`OutputScan::irc`].
+/// heading/banner scan ([`IrcBannerScan`]), which gives [`OutputScan::irc`], and to the IRC PATH
+/// SUMMARY scan ([`PathSummaryScan`], fixed-size state), which gives [`OutputScan::irc_path`].
 ///
 /// Why the whole stream and why the last marker. A large Opt+Freq prints
 /// `*** OPTIMIZATION RUN DONE ***` before the whole frequency section, ~164 KB before the end
@@ -349,13 +356,18 @@ pub fn output_scan_from_reader<R: BufRead>(mut reader: R) -> std::io::Result<Out
     let mut verdict = OptVerdict::NotApplicable;
     let mut saw_not_converged = false;
     let mut irc = IrcBannerScan::default();
+    let mut irc_path = PathSummaryScan::default();
     let mut line = Vec::new();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             // Any not-converged marker precedes a converged last marker by construction.
             let earlier_not_converged = verdict == OptVerdict::Converged && saw_not_converged;
-            return Ok(OutputScan { verdicts: VerdictScan { verdict, earlier_not_converged }, irc: irc.finish() });
+            return Ok(OutputScan {
+                verdicts: VerdictScan { verdict, earlier_not_converged },
+                irc: irc.finish(),
+                irc_path: irc_path.finish(),
+            });
         }
         let text = String::from_utf8_lossy(&line);
         if let Some(v) = line_verdict(&text) {
@@ -363,6 +375,7 @@ pub fn output_scan_from_reader<R: BufRead>(mut reader: R) -> std::io::Result<Out
             verdict = v;
         }
         irc.feed(&text);
+        irc_path.feed(&text);
     }
 }
 

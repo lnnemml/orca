@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::{result_text, size_of_text, CLIENT_SPILL_CHARS, RESULT_CAP_BYTES};
 
 /// The unit suffixes a numeric field may end in (rule #11), and the names of counts and indices.
-const UNIT_SUFFIXES: [&str; 12] = ["_eh", "_ang", "_deg", "_cm1", "_km_mol", "_kcal_mol", "_k", "_s", "_mib", "_kib", "_bytes", "_byte"];
+const UNIT_SUFFIXES: [&str; 13] = ["_eh", "_ang", "_deg", "_cm1", "_km_mol", "_kcal_mol", "_eh_per_bohr", "_k", "_s", "_mib", "_kib", "_bytes", "_byte"];
 const DIMENSIONLESS_SUFFIXES: [&str; 3] = ["_count", "_index", "_indices"];
 
 /// Every object key whose value is a number, or an array of numbers, and whose name carries no unit

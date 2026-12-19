@@ -175,6 +175,18 @@ impl XyzFile {
         parse_comment_energy(&self.frames.first()?.comment)
     }
 
+    /// The number of frames read.
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The last frame's comment-line energy (Eh), the sibling of [`Self::first_frame_energy`]:
+    /// `None` if there is no frame or the comment carried no number. Used by the IRC PATH SUMMARY
+    /// check (`irc::path_summary`): an end row's `E(Eh)` against its trajectory's last frame.
+    pub fn last_frame_energy(&self) -> Option<f64> {
+        parse_comment_energy(&self.frames.last()?.comment)
+    }
+
     /// The first frame's raw comment line (line 2 of the xyz). Exposed so a foreign-format
     /// reader can parse its OWN energy convention — e.g. CREST's `energy: <Eh>` comment
     /// (`crest.rs`), which is a DIFFERENT format from ORCA's `E <Eh>` (kept apart, one

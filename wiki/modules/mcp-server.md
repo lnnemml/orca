@@ -67,14 +67,14 @@ PROPOSED (P5). Nothing reaches SUBMITTED by default.
 | `step_b.rs` | the real step B: `RealStepB<W: SubmitWorld>` (`StepB`), `local_step_b`, `remote_step_b` over `RemoteParts { db, in_flight, remote, memory, sink, data_dir, runner }`, the pure `closing_reason(exiting, gate_open)`; `APP_CLOSING`, `MCP_SWITCHING_OFF` |
 | `create_job_tests.rs`, `step_a_tests.rs`, `step_b_tests.rs`, `create_job_test_support.rs` | the pipeline's tests, step A's and the audit's, the real step B's (over a scratch `SubmitWorld` and the `ssh_backend` fake runners), and their shared world (a profile with known memory facts, a grant on it, a converged source job, `FakeStepB`, `RecordingEmit`) |
 | `resolve.rs` | `SourceRef::parse` (with `IrcFrame`), `resolve_source(&DbState, reference, &dyn SmilesTo3d)`, `resolve_db_conn`, `job_ts_geometry` (E6), `ResolveError`, `header_of_input`; the `SmilesTo3d` seam and `SmilesStructure` |
-| `irc_source_tests.rs` | the IRC sources (ADR-029 G1) on real parsed IRC jobs (`tests/fixtures/irc/`): the grammar, the stored verdict, each R4 reason (E8 multi-step, E9 non-converged OptTS, E10 end = TS included), the reader's refusals through the resolver, P3, the bare-IRC refusal through `create_job` and `get_geometry`, the E6 mode base, and the verdict in the read tools |
+| `irc_source_tests.rs` | the IRC sources (ADR-029 G1) on real parsed IRC jobs (`tests/fixtures/irc/`): the grammar, the stored verdict, each R4 reason (E8 multi-step, E9 non-converged OptTS, E10 end = TS included), the reader's refusals through the resolver, P3, the bare-IRC refusal through `create_job` and `get_geometry`, the E6 mode base, the verdict in the read tools, and each end's detail in them (ADR-029 §2a, G1d): the values beside the verdict with their sign and kcal/mol factor, and an absent detail omitted with its reason |
 | `sidecar_smiles.rs` | `SidecarSmiles: SmilesTo3d` (`from_status(&SidecarStatus)`), `check_reply`; `SMILES_CONNECT_TIMEOUT` (5 s), `SMILES_TIMEOUT` (30 s) |
 | `preflight.rs` | `mcp_maxcore(db, meminfo, data_dir, target) -> McpMaxcore` (= the shared `FittedMaxcore { mib, source, clamped }`), `memory_verdict_for -> MemoryVerdict`, the pure `verdict_of` |
 | `tools/mod.rs` | the read tools' shared core: `ToolError` (`Refused`, `Measure`, `TooLarge`, `App`; `from_app` reads `NotFound` as a refusal), `ToolError::refused` (message ≤ 600 bytes), `echo` (echoed input ≤ 200 bytes), `CLIENT_SPILL_CHARS` (50,000), `RESULT_CAP_BYTES` (40,000), `size_of_text` (UTF-8 bytes), `result_text`, `within_cap` (the size post-condition), `clip` (serialised bytes, escapes counted), `page_limit` |
 | `tools/jobs.rs` | `list_jobs(conn, &JobFilter, offset, limit) -> JobsPage`, `get_job(conn, id) -> JobView`; `JobSummary`, `ChargeMultView`, `ReasonView`; `lineage_fields` (`source_ref`, `source_note`: guarded, then cut to `SOURCE_REF_LIST_BYTES`/`SOURCE_NOTE_LIST_BYTES` or `…_VIEW_BYTES`); the field-level guard (`WITHHELD`, `withheld_fields`) and `tripwire`, the backstop on the serialised view |
 | `tools/header_view.rs` | `reconstruct(input)`: `get_job`'s header built from `parse_header`, the allowlist and the display-only list, never raw text; `coordinate_row(line, Field)` (the tripwire's detector; `Field::Header`/`Text`); `GEOMETRY_BLOCKS`, `DISPLAY_INTEGER_KEYS`, `hides_bang_token` (`is_numeric_token` or `has_decimal_number`), `HIDDEN_TOKEN`, `is_identifier` |
 | `tools/results.rs` | `get_results(conn, id) -> ResultsSummary`; `FrequencySummary`, `ScanSummary`/`ScanPointView`, `NebSummary`/`MepPointView` |
-| `tools/geometry.rs` | `get_geometry(conn, reference) -> GeometryView`, `measure(conn, reference, indices) -> MeasureView`, the pure `measure_atoms -> Result<Measured, MeasureRefusal>`, `ase_dihedral`; `GEOMETRY_MAX_ATOMS` (600), `COINCIDENT_ANG`, `COLLINEAR_SIN` (both 1e-6), `SOURCE_MAX_BYTES` (200) |
+| `tools/geometry.rs` | `get_geometry(conn, reference) -> GeometryView`, `measure(conn, reference, indices) -> MeasureView`, the pure `measure_atoms -> Result<Measured, MeasureRefusal>`, `ase_dihedral`; an IRC end as shown: the pure `IrcEndView::of(IrcEndStatus, &ParsedResults) -> IrcEndView { status, detail: IrcEndDetailView::{Shown, Absent} }` and `irc_end_of(conn, ref, src)` (shared with `compare_geometry`); `GEOMETRY_MAX_ATOMS` (600), `COINCIDENT_ANG`, `COLLINEAR_SIN` (both 1e-6), `SOURCE_MAX_BYTES` (200), `IRC_DETAIL_PARSER_VERSION` (9), `DETAIL_ABSENT_MAX_BYTES` (400) |
 | `tools/output.rs` | `output_path(conn, id)` (the DB read), `read_output_at(job_id, path, &OutputRequest) -> OutputView` (`Tail`/`Search`/`NoOutput`, no lock) |
 | `tools/manual.rs` | `search_manual(conn, query, limit) -> ManualResults` over `manual::index::search_manual` |
 | `tools/targets.rs` | `list_run_targets(conn)`, `list_run_targets_at(conn, local_time, now_min)`, the pure `window_state(window, now_min) -> WindowState`, `local_now`; the `target` resolver `resolve_target(text, &[ProfileName { id, name }]) -> Result<Target, TargetRefusal>` and `resolve_target_conn(conn, text)` |
@@ -1169,11 +1169,34 @@ one without a change visible in the types. `index` and `ident` (the `k` and id r
   `OPT_FAMILY` token (`IrcEndNotConverged`): the Opt finishes the descent.
 - **F and B mean nothing chemical** (`orca/irc.md`): the labels are ORCA's forward / backward, never
   reactant / product.
-- **The read tools report the verdict.** `get_geometry` (`GeometryView.irc_end`), `measure`
-  (`MeasureView.irc_end`) and `compare_geometry` (`CompareView.a_irc_end` / `b_irc_end`) carry, for an
-  `irc:F|B` source, `{"end": "F"|"B", "verdict": "converged"|"max_iterations"|"unknown"}` from the stored
-  results; the field is absent (`skip_serializing_if`) for `irc:TS` and every other source, so no other
-  result changes size.
+- **The read tools report the verdict and the end's detail** (ADR-029 §2, §2a). `get_geometry`
+  (`GeometryView.irc_end`), `measure` (`MeasureView.irc_end`) and `compare_geometry`
+  (`CompareView.a_irc_end` / `b_irc_end`) carry, for an `irc:F|B` source, an `IrcEndView`: `end`
+  (`F` / `B`) and `verdict` (`converged`, `max_iterations`, `unknown`), and beside the verdict either
+  - the stored detail: `frames`, `end_minus_ts_eh`, `end_minus_ts_kcal_mol`, `max_grad_eh_per_bohr`,
+    `rms_grad_eh_per_bohr`. The sign is the end minus the TS: negative means the end lies below the TS.
+    kcal/mol is `end_minus_ts_eh × parse::units::HARTREE_TO_KCAL_MOL`, computed once in `IrcEndView::of`
+    (rule #11), never with `ORCA_IRC_DE_FACTOR` (the parse cross-check's own factor); it differs from
+    ORCA's printed dE by at most ~1.8e-4 kcal at 74 kcal/mol. Of a `max_iterations` end the values describe
+    a point on the path, not a stationary point; the verdict beside them says so; or
+  - no numbers and `detail_absent`, the reason: `parser_version` < 9 → "the end's detail is not stored
+    (parser v8): parsed before v9 — re-parse this job"; else the stored parse warning for that end (its
+    own `end_warning_prefix(d)` entry, else the block-level `BLOCK_WARNING_PREFIX` one), verbatim, cut to
+    `DETAIL_ABSENT_MAX_BYTES` (400); a v9 row with neither says that no parse warning names why.
+
+  The type makes "a number without its verdict" and "an omission without a reason" unrepresentable:
+  `IrcEndDetailView` is `Shown { … }` or `Absent { detail_absent }`, flattened beside the status. A
+  direction that did not run is never an `irc_end`: the resolver refuses the source (`IrcEndAbsent`,
+  "the IRC job ran no B direction …"), and the parse stores no warning for it (ADR-029 E12), so neither
+  `get_results` nor the results card shows "not run" as a parse problem. The resolver carries only the verdict; `irc_end_of`
+  reads the same job's stored results again, on the caller's connection, under the same lock. The field
+  is absent (`skip_serializing_if`) for `irc:TS` and every other source, so no other result changes size;
+  an `irc_end` is ≈ 200–550 bytes, inside `RESULT_CAP_BYTES`, which `within_cap` still checks.
+- **The `get_geometry` description lists the IRC forms and the sign** (`job:<id>/irc:F|B|TS`; the
+  `irc_end` fields; "(end_minus_ts < 0 means the end lies below the TS)"): 629 bytes of `< 700`.
+  `measure` ("source and irc_end as in get_geometry", 466) and `compare_geometry` ("sources, and
+  a_/b_irc_end, as in get_geometry", 631) point to it. Pinned by
+  `get_geometry_describes_the_irc_ends_and_their_sign` (`ctl:desc_geom_irc`).
 - **The `create_job` description lists the IRC forms** (`/goat:<k>, /irc:F|B|TS`): 806 bytes, its cap raised
   800 → 900 for them (ADR-029 G1); the job reads keep their own caps.
 - **The mode base (E6).** `job_ts_geometry(conn, id, label)` is the job's `final_geometry` as a `job:`
@@ -1902,9 +1925,10 @@ panics and never returns a number, for:
 
 A value outside its range after these checks is `OutOfRange`, an internal error, never served.
 
-**Lock span.** For a `scan:`, `neb:` or `goat:` source, `resolve_db_conn` reads files in the job
-directory (`read_scan_geometries`, `read_neb_geometries`, `read_ensemble_text`) on the caller's
-connection, so `get_geometry` and `measure` hold `DbState` across those bounded, size-capped reads,
+**Lock span.** For a `scan:`, `neb:`, `goat:` or `irc:F|B` source, `resolve_db_conn` reads files in the
+job directory (`read_scan_geometries`, `read_neb_geometries`, `read_ensemble_text`, the IRC trajectory)
+on the caller's connection, so `get_geometry` and `measure` hold `DbState` across those bounded,
+size-capped reads (and across the stored-results read of an `irc:F|B` end's detail),
 as the existing commands that read them do. That is allowed (only an `.await` under the lock is
 forbidden), and it stays inside the tool's one blocking task.
 

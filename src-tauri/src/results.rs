@@ -51,7 +51,11 @@ use orcastudio_core::ids::{AtomId, IndexMap, OrcaIndex};
 /// - v8: + `irc` — an IRC job's per-direction convergence verdict ([`IrcSummary`], ADR-029 §2),
 ///   read in the same streamed pass over `output.out`; `#[serde(default)]` (rows from v7 and earlier
 ///   read back `None`, which the IRC source refuses as `IrcVerdictMissing`).
-pub const PARSER_VERSION: u32 = 8;
+/// - v9: + each IRC end's detail (`irc.forward_detail` / `irc.backward_detail`: frames,
+///   `E(end) − E(TS)`, gradient — ADR-029 §2a), read from the `IRC PATH SUMMARY` block in the same
+///   streamed pass and checked against the trajectories; `#[serde(default)]` (a v8 `irc` reads back
+///   with its verdicts and both details `None`). A failed check is a `parse_warnings` entry.
+pub const PARSER_VERSION: u32 = 9;
 
 /// The prefix of the `jobs.error_message` a results-parse failure records — written by the
 /// poller's post-completion parse (`local_backend::parse_results_after_completion`) and by a
@@ -294,13 +298,15 @@ pub struct ParsedResults {
     /// of an IRC job (`is_irc`) it is always `Some` — a run with no heading at all is `Absent` /
     /// `Absent`; `None` for a job that is not an IRC, for an IRC job whose `output.out` could not be
     /// read at parse, and for a row stored before parser v8 (`#[serde(default)]`). Never a guessed
-    /// verdict: an IRC end is a geometry source only through it (`mcp::resolve`).
+    /// verdict: an IRC end is a geometry source only through it (`mcp::resolve`). From v9 it also
+    /// carries each end's detail from the `IRC PATH SUMMARY` block (`irc::path_summary`), `None`
+    /// per end with a `parse_warnings` entry naming the failed check.
     #[serde(default)]
     pub irc: Option<IrcSummary>,
     /// Blocks ORCA emitted that this reader has no accessor for (rule #10).
     pub unknown_blocks: Vec<String>,
     /// Human-readable warnings for AUXILIARY properties that failed to parse but did NOT
-    /// abort the whole results-parse (currently: Mayer bond orders). This is the
+    /// abort the whole results-parse (e.g. Mayer bond orders, orbitals, an IRC end's detail). This is the
     /// honest-or-absent surface (rule #9): when Mayer goes `None` because it FAILED — as
     /// opposed to "was never computed" — the UI shows *why*, rather than silently
     /// dropping it (contrast the orbitals path, which is `eprintln!`-only with no UI
@@ -905,8 +911,20 @@ pub fn parse_and_store(
     results.earlier_not_converged = earlier_not_converged;
     // An IRC job's verdict: `Some` whenever the output was read (a run with no heading is Absent /
     // Absent); `None` only when it could not be — never a fabricated verdict.
-    if crate::commands::si_export::classify::is_irc(input_content) {
-        results.irc = scanned.map(|s| s.irc);
+    // Each end's detail (ADR-029 §2a) comes from the IRC PATH SUMMARY block read in the same pass,
+    // checked against both trajectories (read whole, capped, only when the block passed). A failed
+    // check — a trajectory read error included — is a `None` detail plus a `parse_warnings` entry,
+    // never a failed parse (the Mayer precedent below).
+    let mut irc_warnings: Vec<String> = Vec::new();
+    if let (true, Some(s)) = (crate::commands::si_export::classify::is_irc(input_content), scanned) {
+        use crate::parse::irc::{path_summary, IrcDirection};
+        let (b, f) = match s.irc_path {
+            Ok(_) => (path_summary::read_trj(dir, IrcDirection::B), path_summary::read_trj(dir, IrcDirection::F)),
+            Err(_) => (path_summary::TrjRead::Missing, path_summary::TrjRead::Missing),
+        };
+        let (irc, warnings) = path_summary::end_details(s.irc, &s.irc_path, &b, &f);
+        results.irc = Some(irc);
+        irc_warnings = warnings;
     }
 
     // Drain the orbital-pipeline warnings collected above into the SAME visible sink the
@@ -914,6 +932,7 @@ pub fn parse_and_store(
     // exists (it is assembled from `orbitals`), so the caught-Err warnings are buffered in
     // `orbital_warnings` and folded in here — evaluation order and `None` semantics unchanged.
     results.parse_warnings.append(&mut orbital_warnings);
+    results.parse_warnings.append(&mut irc_warnings);
 
     // Mayer bond orders (`output.out`, streamed — rule #5): the computed authoritative
     // order of the FINAL structure, keyed by the same 0-based atom indices as
